@@ -1,0 +1,49 @@
+[package]
+name = "lollipop-launcher"
+version = "0.2.16"
+edition = "2024"
+rust-version = "1.95"
+license = "BSD-3-Clause"
+build = "build.rs"
+
+[features]
+default = ["ui"]
+ui = ["dep:slint", "dep:slint-build", "dep:rfd", "dep:winresource"]
+
+[dependencies]
+anyhow = "1"
+flate2 = "1"
+open = "5"
+pulldown-cmark = "0.13"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tar = "0.4"
+tempfile = "3"
+uuid = { version = "1", features = ["v4"] }
+walkdir = "2"
+zip = { version = "2.4", default-features = false, features = ["deflate"] }
+slint = { version = "=1.19.1", optional = true, default-features = false, features = ["std", "backend-winit", "renderer-software", "renderer-femtovg", "compat-1-2", "accessibility"] }
+rfd = { version = "0.15", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_Diagnostics_Debug", "Win32_UI_Shell", "Win32_System_Com"] }
+
+[build-dependencies]
+winresource = { version = "0.1", optional = true }
+slint-build = { version = "=1.19.1", optional = true }
+zip = { version = "2.4", default-features = false, features = ["deflate"] }
+walkdir = "2"
+
+[[bin]]
+name = "lollipop-launcher"
+path = "src/main.rs"
+required-features = ["ui"]
+
+[dev-dependencies]
+i-slint-backend-testing = { version = "=1.19.1", features = ["renderer-software"] }
+png = "0.18"

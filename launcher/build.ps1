@@ -6,28 +6,34 @@ param(
     [switch]$Tests
 )
 $ErrorActionPreference = 'Stop'
-$dotnet = & "$PSScriptRoot/scripts/Get-Dotnet.ps1"
-$env:DOTNET_ROOT = Split-Path $dotnet -Parent
-$env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
-$env:DOTNET_NOLOGO = '1'
 $root = Split-Path $PSScriptRoot -Parent
-if (-not $Tests) {
-    & "$PSScriptRoot/scripts/Pack-Sdk.ps1" -SdkDirectory $SdkDirectory -OutputFile (Join-Path $root 'out/launcher/sdk.zip') | Out-Null
-    if (-not $LlvmDirectory) {
-        $compiler = Get-Command clang++.exe -ErrorAction SilentlyContinue
-        $LlvmDirectory = if ($compiler) { Split-Path $compiler.Source -Parent } else { Join-Path $env:ProgramFiles 'LLVM/bin' }
-    }
-    & "$PSScriptRoot/scripts/Pack-Compiler.ps1" -LlvmDirectory $LlvmDirectory -OutputFile (Join-Path $root 'out/launcher/llvm.tar.gz') | Out-Null
+$cargo = (Get-Command cargo -ErrorAction Stop).Source
+if ($Tests) {
+    & $cargo test --locked --target-dir (Join-Path $root 'out/launcher/cargo') --manifest-path (Join-Path $PSScriptRoot 'Cargo.toml')
+    if ($LASTEXITCODE -ne 0) { throw 'Launcher tests failed.' }
+    return
 }
-$project = if ($Tests) { Join-Path $PSScriptRoot 'tests/Lollipop.Launcher.Tests.csproj' } else { Join-Path $PSScriptRoot 'Lollipop.Launcher.csproj' }
-$assembly = if ($Tests) { 'Lollipop.Launcher.Tests.exe' } else { 'Lollipop.Launcher.exe' }
-$publish = Join-Path $root ('out/launcher/publish/' + $(if ($Tests) { 'tests' } else { 'app' }))
-Push-Location $PSScriptRoot
+if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or -not [Environment]::Is64BitProcess) {
+    throw 'Packaged game setup currently requires Windows x64. Use cargo build for the Linux/macOS launcher.'
+}
+& "$PSScriptRoot/scripts/Pack-Sdk.ps1" -SdkDirectory $SdkDirectory -OutputFile (Join-Path $root 'out/launcher/sdk.zip') | Out-Null
+if (-not $LlvmDirectory) {
+    $compiler = Get-Command clang++.exe -ErrorAction SilentlyContinue
+    $LlvmDirectory = if ($compiler) { Split-Path $compiler.Source -Parent } else { Join-Path $env:ProgramFiles 'LLVM/bin' }
+}
+& "$PSScriptRoot/scripts/Pack-Compiler.ps1" -LlvmDirectory $LlvmDirectory -OutputFile (Join-Path $root 'out/launcher/llvm.tar.gz') | Out-Null
+& "$PSScriptRoot/scripts/Get-RustNotices.ps1" -OutputFile (Join-Path $root 'out/launcher/NOTICES.Rust')
+$previousBundle = $env:LOLLIPOP_BUNDLE_WINDOWS
+Push-Location $root
 try {
-    & $dotnet publish $project -c Release --runtime win-x64 --self-contained true --output $publish --nologo
-    if ($LASTEXITCODE -ne 0) { throw 'Launcher publish failed.' }
-} finally { Pop-Location }
+    $env:LOLLIPOP_BUNDLE_WINDOWS = '1'
+    & $cargo build --locked --release --target x86_64-pc-windows-msvc --manifest-path (Join-Path $PSScriptRoot 'Cargo.toml')
+    if ($LASTEXITCODE -ne 0) { throw 'Launcher build failed.' }
+} finally {
+    $env:LOLLIPOP_BUNDLE_WINDOWS = $previousBundle
+    Pop-Location
+}
 $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputFile)
 [IO.Directory]::CreateDirectory((Split-Path $destination -Parent)) | Out-Null
-Copy-Item -LiteralPath (Join-Path $publish $assembly) -Destination $destination -Force
+Copy-Item -LiteralPath (Join-Path $root 'out/launcher/cargo/x86_64-pc-windows-msvc/release/lollipop-launcher.exe') -Destination $destination -Force
 Write-Output $destination

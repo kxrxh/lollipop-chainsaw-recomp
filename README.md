@@ -15,13 +15,15 @@ Download the [latest launcher](https://github.com/kxrxh/lollipop-chainsaw-recomp
 and run it. Requires Windows x64, internet for setup, and an ISO of the
 [supported Xbox 360 disc](docs/BUILDING.md#supported-game).
 
+<a href="https://slint.dev"><img src="https://raw.githubusercontent.com/slint-ui/slint/v1.19.1/logo/MadeWithSlint-logo-whitebg.png" alt="Made with Slint" width="160"></a>
+
 ## Updates
 
 When a new stable release is available, the launcher shows a notice at startup.
-Select the notice to read the release notes.
+Select the notice to open Updates; **Release notes** opens the notes in a dialog.
 
 - To update the launcher, select **Updates → Update launcher**.
-- To update the game, select **Manage game → Apply launcher build / Repair**.
+- After updating the launcher, select **Updates → Update game** to apply its bundled game build.
 
 Updates keep your saves and settings.
 
@@ -40,11 +42,11 @@ Updates keep your saves and settings.
 
 ## DLC
 
-Install your own Xbox 360 costume DLC from **Costumes & DLC** in the launcher.
+Install your own Xbox 360 costume DLC from **DLC** in the launcher.
 Choose one or more ZIPs, or a folder containing the original packages, review the
 detected packs, then select **Install**. Restart the game to use your costumes.
 Existing packs and saves are kept. Older installations need
-**Manage game → Apply launcher build / Repair** once to add the DLC reader.
+**Updates → Update game** once to add the DLC reader.
 
 ## Help
 

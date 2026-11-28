@@ -13,9 +13,8 @@ for controls and known issues. Run commands from the repository folder.
 | `src/settings/` | PC settings and persistence |
 | `src/ui/` | Settings page, exit flow and shader loading |
 | `src/testing/` | Local control bridge |
-| `launcher/App.xaml`, `launcher/Views/`, `launcher/Styles/` | WPF startup, compiled XAML and shared theme |
-| `launcher/Presentation/` | Window interaction, graphics settings controls and Markdown rendering |
-| `launcher/Services/`, `launcher/Infrastructure/`, `launcher/Models/` | Installation, releases, persistence, build tools and data |
+| `launcher/src/main.rs`, `launcher/src/ui.rs`, `launcher/ui/` | Rust startup, Slint UI and window interaction |
+| `launcher/src/` | Installation, releases, persistence, build tools, settings and DLC |
 | `launcher/assets/` | Launcher artwork, shared app icon and dependency notices |
 | `launcher/scripts/`, `launcher/tests/` | Source-kit packaging, pinned SDK bootstrap and launcher checks |
 | `scripts/`, `tests/` | Development tools and checks |
@@ -43,18 +42,20 @@ full test suite, header checks and shader tool. Player installations configure
 and skip CTest. Launcher payloads omit
 test sources.
 
-The standalone launcher checks include synthetic DLC metadata, nested ZIP/folder
-imports, duplicate detection, and safe archive paths. To exercise the native reader
-and review/install UI with your own two costume ZIPs, run:
+Run the Rust launcher checks independently of the game SDK:
 
-```powershell
-./out/build/win-amd64-release/lollipop_setup_test.exe --costume-preview `
-    out/costume-import-check out/build/win-amd64-release 'path/to/Ash Outfit.zip' 'path/to/Costumes.zip'
+```sh
+cargo test --locked --manifest-path launcher/Cargo.toml
+cargo clippy --locked --manifest-path launcher/Cargo.toml --all-targets -- -D warnings
+cargo fmt --manifest-path launcher/Cargo.toml --check
 ```
 
-This creates an isolated installation, captures the normal and minimum-size UI,
-and checks installation locks, duplicate imports, and save preservation. Use a new
-output directory for each run. DLC packages and captures stay outside Git.
+Core checks use synthetic disc metadata, DLC packages, settings and installation
+folders; they never use player saves. The Slint test exercises navigation and
+settings, and renders all five pages and dialogs at 900×640, 1200×780 and 1600×1000 under
+`out/launcher/screenshots/`. Game operations are rejected on unsupported hosts.
+CMake's `lollipop_standalone_setup` test runs Cargo and passes the native settings
+loader through `LOLLIPOP_SETTINGS_TEST` for profile compatibility validation.
 
 Launcher builds use `out/build/game-compile/` and the stable source copy in
 `out/source/`. Unchanged sources and manifests retain their timestamps. ReXGlue
@@ -78,25 +79,29 @@ file version prevents launcher downgrades independently of the recomp version.
 A copy of the current launcher waits for the old process to exit, replaces its
 EXE atomically and restarts it. State stays beside the original EXE.
 
-Tests cover source-path migration, future-dated configuration, object/PCH reuse, changed
-headers, reproducible packages, invalid downloads, locked files and updater restart.
+`launcher/src/settings.rs` edits `user/pc-settings.toml`. It preserves unrelated
+settings and comments, migrates the legacy FPS key, rejects malformed profiles and
+detects external changes. Writes are atomic and hold the installation lock. On
+Windows, the launcher refuses to save settings or replace game files while the
+executable or runtime DLLs are in use.
 
-`launcher/Services/GameSettings.cs` edits `user/pc-settings.toml`. It preserves
-unrelated settings and comments, migrates the legacy FPS key, rejects malformed
-profiles and detects external changes. Writes are atomic and use the installation
-lock. Settings cannot be saved while the game is running. Tests pass a launcher
-profile to the C++ loader to check compatibility and native setting imports.
+The launcher is Rust with Slint 1.19.1, pinned in Cargo.toml and Cargo.lock.
+`build.rs` compiles the existing artwork and Slint UI, and packages the native game
+sources. `launcher/build.ps1` packages the Windows SDK and compiler, then embeds
+those archives into the release executable. `-Tests` runs the Rust test suite.
+Inter 4.1 and JetBrains Mono 2.304 are embedded with the UI, so interface text and
+logs use the same fonts on each platform without a font installation.
 
-The SDK-style launcher targets .NET 10 WPF, with the SDK pinned by
-`launcher/global.json` and NuGet versions recorded in each project's lockfile.
-`launcher/build.ps1 -Tests -OutputFile out/launcher/launcher-tests.exe` publishes
-the standalone check executable; pass the checkout path and optional native
-`lollipop_settings_test.exe` path when running it. CMake builds and runs this
-project as part of the normal development checks.
+Downloads, builds and game processes run on worker threads. A UI timer consumes
+progress and completion events; workers never access Slint components. Window close
+is disabled while an operation or the game is running.
 
-Release notes use Markdig and native WPF document elements. Web links open in the
-browser; HTML stays inert and image alt text is shown without fetching remote images.
-The game source kit contains native runtime sources and required resources only.
+Release notes use CommonMark parsing and Slint text elements. Headings keep their
+hierarchy; code and tables use separate text blocks. Web links open in the browser;
+HTML stays inert and no remote images are fetched. Slint attribution uses the badge
+on the public project README under section 2(b) of its royalty-free license. Publish
+the README badge with launcher releases; the license is retained in
+`launcher/assets/LICENSE.Slint`. The project's source remains BSD-3-Clause.
 
 Use an isolated save directory for game checks; copy existing saves there if needed.
 

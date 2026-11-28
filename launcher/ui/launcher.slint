@@ -1,0 +1,470 @@
+import { ScrollView, ComboBox, CheckBox, TextEdit, Palette } from "std-widgets.slint";
+import "../assets/fonts/Inter-Regular.ttf";
+import "../assets/fonts/Inter-SemiBold.ttf";
+import "../assets/fonts/Inter-Bold.ttf";
+import "../assets/fonts/JetBrainsMono-Regular.ttf";
+
+export struct SettingRow { label: string, help: string, choices: [string], selected: int }
+export struct PackRow { name: string, detail: string }
+export struct NoteBlock { content: styled-text, size: int, code: bool }
+
+component ActionButton inherits Rectangle {
+    in property <string> text;
+    in property <string> detail;
+    in property <string> trailing-text;
+    in property <string> accessible-name: root.text;
+    in property <bool> enabled: true;
+    in property <bool> primary: false;
+    in property <bool> quiet: false;
+    in property <bool> prominent: false;
+    in property <bool> compact: false;
+    in property <bool> elide: false;
+    in property <bool> selected: false;
+    in property <image> icon;
+    property <bool> pointer-focus: false;
+    property <bool> focus-visible: focus.has-focus && !root.pointer-focus;
+    property <length> horizontal-padding: root.compact ? 10px : root.detail != "" ? 20px : 16px;
+    property <length> content-width: button-label.preferred-width + trailing-label.preferred-width + (root.icon.width > 0 ? 28px : 0px) + (root.trailing-text == "" ? 0px : 12px) + 2 * root.horizontal-padding;
+    callback clicked();
+    min-height: root.detail != "" ? 78px : root.prominent ? 48px : root.compact ? 28px : 40px;
+    max-height: root.min-height;
+    horizontal-stretch: 0;
+    min-width: root.elide ? 0px : max(72px, root.content-width);
+    preferred-width: root.elide ? min(320px, root.content-width) : root.min-width;
+    border-radius: root.prominent ? 24px : 10px;
+    background: root.primary ? (touch.pressed ? #e6cedb : touch.has-hover && root.enabled ? #f5d6e8 : #fff9fd) : touch.pressed ? #3a2a3b : root.selected ? #493044 : (touch.has-hover && root.enabled) || root.focus-visible ? #302735ef : root.quiet ? #00000000 : #211b29dc;
+    border-width: root.focus-visible ? 2px : root.quiet ? 0px : 1px;
+    border-color: root.focus-visible ? #ff91c3 : root.primary ? #fff9fd : #534a5a80;
+    opacity: root.enabled ? 1 : 0.45;
+    forward-focus: focus;
+    accessible-enabled: root.enabled;
+    accessible-role: button;
+    accessible-label: root.accessible-name;
+    accessible-description: root.detail;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    VerticalLayout {
+        alignment: center;
+        padding-left: root.horizontal-padding; padding-right: root.horizontal-padding;
+        padding-top: root.detail != "" ? 17px : root.compact ? 5px : 10px;
+        padding-bottom: root.detail != "" ? 17px : root.compact ? 5px : 10px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: root.trailing-text == "" ? 0px : 12px;
+            if root.icon.width > 0: Rectangle {
+                width: 28px; background: transparent;
+                Image { x: 0px; y: (parent.height - self.height) / 2; width: 18px; height: 18px; source: root.icon; colorize: #ff91c3; }
+            }
+            button-label := Text {
+                min-width: 0px; vertical-stretch: 0; horizontal-stretch: 1;
+                text: root.text; color: root.primary ? #141018 : #f5f3f7;
+                font-size: root.prominent ? 16px : root.compact ? 13px : 14px;
+                font-weight: root.prominent && root.primary ? 700 : root.primary || root.detail != "" ? 600 : 400;
+                vertical-alignment: center;
+                horizontal-alignment: root.detail != "" || root.trailing-text != "" ? left : center;
+                overflow: root.elide ? TextOverflow.elide : TextOverflow.clip;
+            }
+            trailing-label := Text { text: root.trailing-text; color: #ff91c3; font-size: 13px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 0; vertical-stretch: 0; }
+        }
+        if root.detail != "": Text { vertical-stretch: 0; text: root.detail; color: #c1b7c7; font-size: 13px; wrap: word-wrap; }
+    }
+    focus := FocusScope {
+        enabled: root.enabled;
+        changed has-focus => { if !self.has-focus { root.pointer-focus = false; } }
+        key-pressed(event) => { root.pointer-focus = false; if event.text == "\n" || event.text == " " { root.clicked(); return accept; } return reject; }
+    }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { focus.focus(); root.pointer-focus = true; root.clicked(); } }
+    if root.elide: Tooltip { text: @markdown("\{root.text}"); }
+}
+component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    in property <string> caption;
+    callback clicked();
+    property <bool> pointer-focus: false;
+    width: 48px; height: 48px; border-radius: min(self.width, self.height) / 2;
+    background: root.active ? #342337 : touch.has-hover || focus.has-focus ? #24212b : #00000000;
+    border-width: focus.has-focus && !root.pointer-focus ? 1px : 0px; border-color: #ff91c3;
+    opacity: root.enabled ? 1 : 0.4;
+    forward-focus: focus;
+    accessible-enabled: root.enabled;
+    accessible-role: button; accessible-label: root.label;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    Image { x: (parent.width - self.width) / 2; y: root.caption == "" ? (parent.height - self.height) / 2 : (parent.height - 44px) / 2; width: 18px; height: 18px; source: root.icon; colorize: root.active ? #ff91c3 : #e0d6e3; }
+    if root.caption != "": Text { y: (parent.height - 44px) / 2 + 27px; width: parent.width; text: root.caption; color: root.active ? #ffb2d4 : #d1c5d4; font-size: 11px; font-weight: root.active ? 600 : 400; horizontal-alignment: center; }
+    focus := FocusScope { enabled: root.enabled; changed has-focus => { if !self.has-focus { root.pointer-focus = false; } } key-pressed(event) => { root.pointer-focus = false; if event.text == "\n" || event.text == " " { root.clicked(); return accept; } return reject; } }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { focus.focus(); root.pointer-focus = true; root.clicked(); } }
+    if root.enabled && root.caption == "": Tooltip { text: @markdown("\{root.label}"); }
+}
+component BodyText inherits Text { vertical-stretch: 0; color: #bcb3c4; font-size: 13px; wrap: word-wrap; }
+component PageTitle inherits Text { vertical-stretch: 0; color: #f5f3f7; font-size: 24px; font-weight: 600; }
+component UpdateRow inherits Rectangle {
+    in property <string> title;
+    in property <string> version;
+    in property <string> hint;
+    in property <string> action-text;
+    in property <string> action-name: root.action-text;
+    in property <bool> enabled;
+    in property <bool> primary;
+    callback clicked();
+    background: transparent;
+    min-height: 104px;
+    HorizontalLayout { padding-top: 16px; padding-bottom: 16px; spacing: 24px;
+        VerticalLayout { alignment: center; spacing: 6px;
+            Text { text: root.title; color: #f5f3f7; font-size: 14px; font-weight: 600; vertical-stretch: 0; }
+            BodyText { text: root.version; color: #ded6e3; }
+            BodyText { text: root.hint; }
+        }
+        Rectangle { width: 160px; background: transparent;
+            ActionButton { y: (parent.height - self.height) / 2; width: parent.width; height: 40px; text: root.action-text; accessible-name: root.action-name; primary: root.primary; enabled: root.enabled; clicked => { root.clicked(); } }
+        }
+    }
+}
+component StepMarker inherits Rectangle {
+    in property <int> number;
+    in property <bool> complete;
+    width: 28px; height: 28px; border-radius: 14px;
+    background: root.complete ? #4b3044 : #28232f;
+    Text { width: 100%; height: 100%; text: root.number; color: root.complete ? #ffb2d4 : #c7bece; font-size: 13px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+}
+
+export component MainWindow inherits Window {
+    title: "Lollipop Chainsaw Recomp — Launcher";
+    preferred-width: 1200px; preferred-height: 780px; min-width: 900px; min-height: 640px;
+    background: transparent; no-frame: true;
+    default-font-family: "Inter"; default-font-size: 14px;
+    icon: @image-url("../assets/lollipop.png");
+    init => { Palette.color-scheme = dark; }
+    in-out property <int> page: 0;
+    in-out property <bool> help-open: false;
+    in-out property <bool> desktop-shortcut: true;
+    in-out property <int> settings-tab: 0;
+    property <bool> setup-details: false;
+    property <bool> maintenance-open: false;
+    in-out property <bool> release-notes-open: false;
+    property <int> help-topic: 0;
+    in property <bool> busy;
+    in property <bool> checking;
+    in property <bool> game-supported;
+    in property <bool> ready;
+    in property <bool> repairable;
+    in property <bool> shaders-available;
+    in property <bool> settings-available;
+    in property <bool> settings-dirty;
+    in property <bool> primary-enabled: true;
+    in property <bool> update-badge;
+    in property <bool> update-notice;
+    in property <string> update-notice-text;
+    in property <string> destination: "Select a game folder";
+    in property <string> iso-name: "Select an ISO file";
+    in property <string> status: "Not installed";
+    in property <string> heading: "Your game starts here.";
+    in property <string> description: "Install your Xbox 360 copy, or locate a game you've already installed.";
+    in property <string> primary-label: "Set up game";
+    in property <string> secondary-label: "Locate game";
+    in property <string> detail;
+    in property <string> elapsed;
+    in property <int> progress: -1;
+    in property <string> game-version;
+    in property <string> launcher-version;
+    in property <string> installed-version: "Not installed";
+    in property <string> settings-status;
+    in property <string> costume-status;
+    in property <string> update-status: "Check for the latest stable release on GitHub.";
+    in property <string> update-detail;
+    in property <string> notes-heading: "What's new in this build";
+    in property <string> log-text;
+    in property <[SettingRow]> fields;
+    in property <[PackRow]> candidates;
+    in property <[PackRow]> installed-packs;
+    in property <[NoteBlock]> notes;
+    callback action(string);
+    callback field-changed(int, int);
+    callback web-link(string);
+    callback window-action(string);
+    callback window-drag(float, float);
+    callback window-resize(float, float);
+    property <[string]> page-titles: ["Overview", "Manage game", "DLC", "Game settings", "Updates"];
+    property <bool> modal-open: root.help-open || root.release-notes-open;
+    property <bool> interactive: !root.busy && !root.modal-open;
+
+    frame := Rectangle {
+        border-radius: 24px; border-width: 1px; border-color: #46404f; clip: true;
+        Image { x: (parent.width - self.width) / 2; y: -self.height * 0.27; width: max(parent.width, parent.height * 1122 / 981.4); height: self.width * 1402 / 1122; source: @image-url("../assets/hero.png"); image-fit: fill; }
+        Rectangle { width: parent.width; height: parent.height; background: @linear-gradient(90deg, #101117fb 0%, #14131cdf 25%, #19132260 58%, #17132170 100%); }
+        Rectangle { width: parent.width; height: parent.height; background: @linear-gradient(180deg, #100e1680 0%, #100e1600 25%, #100e1600 58%, #090c10f5 100%); }
+        Image { x: 28px; y: 22px; width: 44px; height: 44px; source: @image-url("../assets/lollipop.png"); image-fit: contain; }
+        Rectangle {
+            x: 16px; y: 100px; width: 88px; height: 416px; border-radius: 44px; background: #090c10ed;
+            VerticalLayout { padding: 6px; spacing: 6px;
+                IconButton { width: 76px; height: 76px; caption: "Home"; icon: @image-url("icons/home.svg"); label: "Overview"; active: root.page == 0; enabled: root.interactive; clicked => { root.page = 0; } }
+                IconButton { width: 76px; height: 76px; caption: "Game"; icon: @image-url("icons/manage.svg"); label: "Manage game"; active: root.page == 1; enabled: root.interactive; clicked => { root.page = 1; } }
+                IconButton { width: 76px; height: 76px; caption: "DLC"; icon: @image-url("icons/dlc.svg"); label: "DLC"; active: root.page == 2; enabled: root.interactive; clicked => { root.page = 2; } }
+                IconButton { width: 76px; height: 76px; caption: "Settings"; icon: @image-url("icons/settings.svg"); label: "Game settings"; active: root.page == 3; enabled: root.interactive; clicked => { root.page = 3; } }
+                Rectangle { background: transparent;
+                    updates-nav := IconButton { width: 76px; height: 76px; caption: "Updates"; icon: @image-url("icons/updates.svg"); label: "Updates"; active: root.page == 4; enabled: root.interactive; clicked => { root.page = 4; } }
+                    if root.update-badge: Rectangle { x: 56px; y: 12px; width: 8px; height: 8px; border-radius: 4px; background: #ff8fc1; }
+                }
+            }
+        }
+        help-nav := IconButton { x: 22px; y: parent.height - 100px; width: 76px; height: 76px; caption: "Help"; icon: @image-url("icons/help.svg"); label: "Help and support"; enabled: !root.modal-open; clicked => { root.help-open = true; } }
+        TouchArea { x: 96px; y: 0px; width: parent.width - 380px; height: 80px;
+            moved => { if self.pressed { root.window-drag((self.mouse-x - self.pressed-x)/1px,(self.mouse-y - self.pressed-y)/1px); } }
+            double-clicked => { root.window-action("maximize"); }
+        }
+        Text { vertical-stretch: 0; x: 124px; y: 34px; text: "LOLLIPOP / " + root.page-titles[root.page]; color: #f5f3f7; font-size: 11px; }
+        if root.update-notice: HorizontalLayout {
+            x: 124px; y: 54px; width: 290px; height: 30px; spacing: 3px;
+            ActionButton { compact: true; elide: true; horizontal-stretch: 1; text: root.update-notice-text; enabled: root.interactive; clicked => { root.page = 4; } }
+            IconButton { width: 28px; height: 28px; icon: @image-url("icons/close.svg"); label: "Dismiss update notice"; enabled: root.interactive; clicked => { root.action("dismiss-update"); } }
+        }
+        Rectangle { x: parent.width - 338px; y: 25px; width: 170px; height: 40px; border-radius: 22px; background: #090c10e6;
+            Rectangle { x: 16px; y: 17px; width: 6px; height: 6px; border-radius: 3px; background: root.ready ? #7fe3b0 : #ff85ba; }
+            Text { vertical-stretch: 0; x: 31px; width: parent.width - 40px; height: parent.height; text: root.status; color: #f5f3f7; font-size: 12px; vertical-alignment: center; overflow: elide; }
+        }
+        HorizontalLayout { x: parent.width - 162px; y: 21px; width: 144px; height: 48px; spacing: 0px;
+            IconButton { icon: @image-url("icons/minimize.svg"); label: "Minimize"; enabled: !root.modal-open; clicked => { root.window-action("minimize"); } }
+            IconButton { icon: @image-url("icons/maximize.svg"); label: "Maximize or restore"; enabled: !root.modal-open; clicked => { root.window-action("maximize"); } }
+            IconButton { icon: @image-url("icons/close.svg"); label: "Close"; enabled: !root.busy && !root.modal-open; clicked => { root.window-action("close"); } }
+        }
+        body := Rectangle {
+            x: 124px; y: 100px; width: parent.width - 152px; height: parent.height - (root.busy ? 332px : 232px); background: transparent;
+            if root.page == 0 && root.log-text == "": Rectangle {
+                background: transparent;
+                Image { x: 0px; y: 22px; width: min(400px, parent.width - 310px); height: parent.height - 44px; source: @image-url("../assets/title-logo.png"); image-fit: contain; }
+                Rectangle { x: parent.width - 300px; y: (parent.height - self.height) / 2; width: 300px; height: 306px; background: #14131cf2; border-radius: 16px;
+                    VerticalLayout { padding: 16px; spacing: 8px;
+                        ActionButton { icon: @image-url("icons/manage.svg"); text: root.ready || root.repairable ? "Manage game" : "Set up your game"; detail: root.ready || root.repairable ? "Files, saves & maintenance" : "Choose a folder and your disc"; quiet: true; enabled: root.interactive; clicked => { root.page = 1; } }
+                        ActionButton { icon: @image-url("icons/settings.svg"); text: "Game settings"; detail: "Display, quality & effects"; quiet: true; enabled: root.interactive; clicked => { root.page = 3; } }
+                        ActionButton { icon: @image-url("icons/updates.svg"); text: "Updates"; detail: root.update-badge ? "A new build is available" : "Launcher & game builds"; quiet: true; enabled: root.interactive; clicked => { root.page = 4; } }
+                    }
+                }
+            }
+            if root.log-text != "": Rectangle { background: #12141ced; border-radius: 16px;
+                VerticalLayout { padding: 24px; spacing: 12px;
+                    PageTitle { text: "Launcher log"; }
+                    TextEdit { text: root.log-text; read-only: true; font-family: "JetBrains Mono"; font-size: 11px; }
+                }
+            }
+            if root.page == 1 && root.log-text == "": Rectangle { background: #12141cf2; border-radius: 16px;
+                ScrollView { VerticalLayout { alignment: start; padding: 24px; spacing: 12px;
+                    PageTitle { text: root.ready || root.repairable ? "Your game" : "Set up your game"; }
+                    if !root.ready && !root.repairable: BodyText { text: root.game-supported ? "Choose a folder and your Xbox 360 disc." : "Setup unlocks with the native port. You can still locate an existing folder."; }
+                    if root.ready || root.repairable: VerticalLayout { spacing: 8px;
+                        Text { text: "Game folder"; color: #f5f3f7; font-weight: 600; vertical-stretch: 0; }
+                        ActionButton { text: root.destination; accessible-name: "Choose install folder"; trailing-text: "Browse"; elide: true; horizontal-stretch: 1; enabled: root.interactive; clicked => { root.action("choose-folder"); } }
+                    }
+                    if !root.ready && !root.repairable: HorizontalLayout { spacing: 20px;
+                        VerticalLayout { spacing: 10px; horizontal-stretch: 1;
+                            HorizontalLayout { alignment: start; spacing: 10px; StepMarker { number: 1; complete: root.destination != "Select a game folder"; } Text { text: "Game folder"; color: #f5f3f7; font-weight: 600; vertical-alignment: center; } }
+                            ActionButton { text: root.destination; accessible-name: "Choose install folder"; trailing-text: "Browse"; elide: true; horizontal-stretch: 1; enabled: root.interactive; clicked => { root.action("choose-folder"); } }
+                        }
+                        VerticalLayout { spacing: 10px; horizontal-stretch: 1;
+                            HorizontalLayout { alignment: start; spacing: 10px; StepMarker { number: 2; complete: root.iso-name != "Select an ISO file"; } Text { text: "Xbox 360 disc image"; color: #f5f3f7; font-weight: 600; vertical-alignment: center; } }
+                            ActionButton { text: root.iso-name; accessible-name: "Choose Xbox 360 disc image"; trailing-text: "Browse"; elide: true; horizontal-stretch: 1; enabled: root.interactive && root.game-supported; clicked => { root.action("choose-iso"); } }
+                        }
+                    }
+                    if !root.ready: CheckBox { text: "Add a desktop shortcut"; checked <=> root.desktop-shortcut; enabled: root.interactive && root.game-supported; }
+                    if !root.ready && !root.repairable: VerticalLayout { spacing: 10px;
+                        if root.game-supported: StyledText { text: @markdown("Installing accepts the [C++ tools](https://visualstudio.microsoft.com/license-terms/vs2022-ga-diagnosticbuildtools/) and [Windows SDK](https://aka.ms/WinSDKLicense) terms."); default-color: #bdb3c4; link-color: #ffb2d4; default-font-size: 12px; default-font-family: "Inter"; link-clicked(url) => { root.web-link(url); } }
+                        HorizontalLayout { alignment: start; ActionButton { text: root.setup-details ? "Hide setup details" : "Setup details"; compact: true; quiet: true; enabled: root.interactive; clicked => { root.setup-details = !root.setup-details; } } }
+                        if root.setup-details: BodyText { text: "Use the original Xbox 360 disc: media ID 31BE13D9, version 0.0.0.2. Setup builds the game locally and downloads missing tools into the game folder. No system components or administrator access are needed."; }
+                    }
+                    if root.ready || root.repairable: HorizontalLayout { alignment: start; spacing: 10px;
+                        ActionButton { icon: @image-url("icons/manage.svg"); text: "Game folder"; enabled: root.interactive; clicked => { root.action("open-game"); } }
+                        ActionButton { text: "Saves folder"; enabled: root.interactive; clicked => { root.action("open-saves"); } }
+                        ActionButton { text: "Updates"; quiet: true; enabled: root.interactive; clicked => { root.page = 4; } }
+                    }
+                    if root.ready || root.repairable: VerticalLayout { spacing: 12px;
+                        HorizontalLayout { alignment: start; ActionButton { text: root.maintenance-open ? "Hide maintenance" : "Maintenance & shortcuts"; quiet: true; enabled: root.interactive; clicked => { root.maintenance-open = !root.maintenance-open; } } }
+                        if root.maintenance-open: VerticalLayout { spacing: 10px;
+                            HorizontalLayout { alignment: start; spacing: 10px;
+                                ActionButton { text: "Prepare shaders"; enabled: root.interactive && root.shaders-available && root.game-supported; clicked => { root.action("shaders"); } }
+                                ActionButton { text: "Desktop shortcut"; enabled: root.interactive && root.game-supported; clicked => { root.action("shortcut"); } }
+                            }
+                            BodyText { text: "Shader preparation reduces compilation pauses. Saves and settings stay in your game folder."; }
+                        }
+                    }
+                } }
+            }
+            if root.page == 2 && root.log-text == "": Rectangle { background: #12141cf2; border-radius: 16px;
+                VerticalLayout { alignment: start; padding: 24px; spacing: 16px;
+                    PageTitle { text: "DLC"; }
+                    HorizontalLayout { alignment: start; spacing: 10px;
+                        ActionButton { text: "Add ZIPs"; primary: root.ready; enabled: root.interactive && root.ready; clicked => { root.action("dlc-zips"); } }
+                        ActionButton { text: "Add folder"; enabled: root.interactive && root.ready; clicked => { root.action("dlc-folder"); } }
+                        ActionButton { text: "Refresh"; quiet: true; enabled: root.interactive; clicked => { root.action("dlc-refresh"); } }
+                    }
+                    if root.installed-packs.length == 0 && root.candidates.length == 0: VerticalLayout { alignment: center; vertical-stretch: 1; spacing: 12px;
+                        HorizontalLayout { alignment: center; Image { height: 44px; width: 44px; source: @image-url("icons/dlc.svg"); colorize: #bca5c0; } }
+                        Text { text: "Make it your own"; font-size: 20px; font-weight: 600; color: #f5f3f7; horizontal-alignment: center; vertical-stretch: 0; }
+                        BodyText { text: root.ready ? "Add Xbox 360 DLC packs from a ZIP or folder." : "Install the game to add DLC packs."; horizontal-alignment: center; }
+                    }
+                    if root.candidates.length > 0 || root.installed-packs.length > 0: ScrollView { VerticalLayout { alignment: start; spacing: 16px;
+                        if root.candidates.length > 0: Text { text: "Ready to install · " + root.candidates.length; color: #ffb2d4; font-size: 16px; font-weight: 600; vertical-stretch: 0; }
+                        for pack in root.candidates: HorizontalLayout { spacing: 12px;
+                            Image { width: 20px; height: 20px; source: @image-url("icons/dlc.svg"); colorize: #ffb2d4; }
+                            VerticalLayout { spacing: 4px; Text { text: pack.name; color: #f5f3f7; font-weight: 600; wrap: word-wrap; vertical-stretch: 0; } BodyText { text: pack.detail; } }
+                        }
+                        if root.installed-packs.length > 0: Text { text: "Installed · " + root.installed-packs.length; color: #f5f3f7; font-size: 16px; font-weight: 600; vertical-stretch: 0; }
+                        for pack in root.installed-packs: HorizontalLayout { spacing: 12px;
+                            Image { width: 20px; height: 20px; source: @image-url("icons/dlc.svg"); colorize: #bca5c0; }
+                            VerticalLayout { spacing: 4px; Text { text: pack.name; color: #f5f3f7; wrap: word-wrap; vertical-stretch: 0; } BodyText { text: pack.detail; } }
+                        }
+                    } }
+                    if root.costume-status != "": BodyText { text: root.costume-status; }
+                    if root.candidates.length > 0: HorizontalLayout { alignment: start; spacing: 10px;
+                        ActionButton { text: "Install DLC"; primary: true; enabled: root.interactive && root.ready; clicked => { root.action("dlc-install"); } }
+                        ActionButton { text: "Clear selection"; quiet: true; enabled: root.interactive; clicked => { root.action("dlc-clear"); } }
+                    }
+                    if root.ready: BodyText { text: "Restart the game after adding DLC. Saves and existing packs are kept."; }
+                }
+            }
+            if root.page == 3 && root.log-text == "": Rectangle { background: #12141cf2; border-radius: 16px;
+                VerticalLayout { padding: 24px; spacing: 12px;
+                    PageTitle { text: "Game settings"; }
+                    HorizontalLayout { alignment: start; spacing: 8px;
+                        ActionButton { text: "Display"; compact: true; selected: root.settings-tab == 0; enabled: root.interactive; clicked => { root.settings-tab = 0; } }
+                        ActionButton { text: "Quality"; compact: true; selected: root.settings-tab == 1; enabled: root.interactive; clicked => { root.settings-tab = 1; } }
+                        ActionButton { text: "Effects"; compact: true; selected: root.settings-tab == 2; enabled: root.interactive; clicked => { root.settings-tab = 2; } }
+                    }
+                    ScrollView { VerticalLayout { alignment: start; spacing: 0px;
+                        for field[index] in root.fields: VerticalLayout { if (root.settings-tab == 0 && index < 4) || (root.settings-tab == 1 && index >= 4 && index < 9) || (root.settings-tab == 2 && index >= 9): HorizontalLayout { spacing: 20px; padding-top: 4px; padding-bottom: 4px;
+                            VerticalLayout { alignment: center; spacing: 4px;
+                                Text { text: field.label; color: #f5f3f7; font-weight: 600; wrap: word-wrap; vertical-stretch: 0; }
+                                BodyText { text: field.help; }
+                            }
+                            Rectangle { width: 260px; min-height: 36px; background: transparent;
+                                ComboBox { y: (parent.height - self.height) / 2; width: parent.width; height: 36px; model: field.choices; current-index: field.selected; enabled: root.settings-available && root.interactive; accessible-label: field.label; accessible-description: field.help; selected(value) => { root.field-changed(index,self.current-index); } }
+                            }
+                        } }
+                    } }
+                    BodyText { text: root.settings-status; }
+                    HorizontalLayout { alignment: start; spacing: 10px;
+                        ActionButton { text: "Save settings"; primary: true; enabled: root.interactive && root.settings-available && root.settings-dirty; clicked => { root.action("settings-save"); } }
+                        ActionButton { text: "Reload"; enabled: root.interactive && root.destination != "Select a game folder"; clicked => { root.action("settings-reload"); } }
+                        ActionButton { text: "Recommended"; quiet: true; enabled: root.interactive && root.settings-available; clicked => { root.action("settings-recommended"); } }
+                    }
+                }
+            }
+            if root.page == 4 && root.log-text == "": Rectangle {
+                x: 0px; y: 0px;
+                width: min(parent.width, 960px); height: min(parent.height, 416px);
+                background: #12141cf2; border-radius: 16px;
+                ScrollView { VerticalLayout { alignment: start; padding: 24px; spacing: 16px;
+                    Rectangle { height: 40px; background: transparent;
+                        updates-title := PageTitle { x: 0px; y: 0px; width: parent.width - 184px; height: parent.height; text: "Updates"; vertical-alignment: center; }
+                        ActionButton { x: parent.width - self.width; width: 160px; height: 40px; text: root.checking ? "Checking…" : "Check for updates"; enabled: root.interactive && !root.checking; clicked => { root.action("check-updates"); } }
+                    }
+                    VerticalLayout { spacing: 0px;
+                        UpdateRow {
+                            title: "Launcher";
+                            version: "Installed " + root.launcher-version + " · Includes game " + root.game-version;
+                            hint: root.checking ? "Checking for a new release…" : root.update-status;
+                            action-text: root.game-supported ? "Update launcher" : "Coming soon";
+                            action-name: "Update launcher";
+                            enabled: root.interactive && !root.checking && root.game-supported;
+                            primary: root.update-badge && root.game-supported;
+                            clicked => { root.action("update-launcher"); }
+                        }
+                        Rectangle { height: 1px; background: #5b4b5b50; }
+                        UpdateRow {
+                            title: "Game";
+                            version: "Installed " + root.installed-version + " · Included " + root.game-version;
+                            hint: !root.game-supported ? "Requires the native game port." : !root.repairable ? "Install or locate your game first." : root.update-badge ? "Update the launcher first to get the newest game build." : "Apply the included build. Saves, settings and DLC are kept.";
+                            action-text: root.installed-version != root.game-version ? "Update game" : "Repair game";
+                            enabled: root.interactive && root.game-supported && root.repairable;
+                            primary: root.installed-version != root.game-version && root.repairable && root.game-supported;
+                            clicked => { root.action("repair"); }
+                        }
+                    }
+                    if root.update-detail != "": BodyText { text: root.update-detail; }
+                    HorizontalLayout { alignment: start; spacing: 12px;
+                        ActionButton { text: "Release notes"; enabled: root.interactive; clicked => { root.release-notes-open = true; } }
+                        ActionButton { text: "View release"; quiet: true; enabled: root.interactive; clicked => { root.action("view-release"); } }
+                    }
+                } }
+            }
+        }
+        footer := Rectangle {
+            x: 124px; y: parent.height - (root.busy ? 212px : 112px); width: parent.width - 152px; height: root.busy ? 188px : 88px; background: transparent;
+            footer-divider := Rectangle { x: 0px; y: 0px; height: 1px; width: parent.width; background: #5b4b5b50; }
+            VerticalLayout { x: 0px; y: 22px; width: footer-actions.x - 24px; spacing: 6px; alignment: start;
+                Text { text: root.heading; color: #f5f3f7; font-size: 16px; font-weight: 600; wrap: word-wrap; vertical-stretch: 0; }
+                BodyText { text: root.description; color: #d0c7d2; }
+            }
+            footer-actions := HorizontalLayout { x: parent.width - self.width; y: 22px; width: footer-secondary.preferred-width + 172px; height: 48px; alignment: end; spacing: 12px;
+                footer-secondary := ActionButton { prominent: true; text: root.secondary-label; quiet: true; enabled: root.interactive; clicked => { root.action("secondary"); } }
+                footer-primary := ActionButton { width: 160px; prominent: true; text: root.primary-label; primary: true; enabled: root.primary-enabled && !root.busy && !root.modal-open; clicked => { root.action("primary"); } }
+            }
+            if root.busy: VerticalLayout { x: 0px; y: 106px; width: parent.width; spacing: 10px;
+                Text { text: root.detail; color: #d0c7d2; font-size: 12px; overflow: elide; vertical-stretch: 0; }
+                Rectangle { height: 5px; background: #39313f; border-radius: 3px;
+                    Rectangle { x: 0px; y: 0px; height: parent.height; width: root.progress < 0 ? parent.width / 3 : parent.width * root.progress / 100; background: #f98ebe; border-radius: 3px; }
+                }
+                BodyText { text: root.elapsed; color: #f1accf; }
+            }
+        }
+        if root.modal-open: Rectangle {
+            background: #07090fbe;
+            TouchArea {}
+            dialog := Rectangle {
+                x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+                width: min(660px,parent.width - 56px); height: min(640px,parent.height - 56px); border-radius: 16px; background: #1b1924fa; border-width: 1px; border-color: #5b4c6364;
+                help-focus := FocusScope {
+                    width: 100%; height: 100%;
+                    init => { self.focus(); }
+                    key-pressed(event) => { if event.text == Key.Escape { if root.release-notes-open { root.release-notes-open = false; updates-nav.focus(); } else { root.help-open = false; help-nav.focus(); } return accept; } return reject; }
+                    VerticalLayout { padding: 28px; spacing: 18px;
+                    PageTitle { text: root.release-notes-open ? root.notes-heading : "Help & support"; wrap: word-wrap; }
+                    if root.help-open: HorizontalLayout { spacing: 22px; vertical-stretch: 1;
+                        VerticalLayout { alignment: start; width: 156px; height: 100%; spacing: 8px;
+                            for title[index] in ["Install game", "Play", "Updates & repair", "Saves & settings", "About"]: ActionButton { text: title; compact: true; selected: root.help-topic == index; clicked => { root.help-topic = index; } }
+                        }
+                        ScrollView { height: 100%; VerticalLayout { alignment: start; spacing: 14px;
+                            Text { text: ["Install your game", "Ready to play", "Update in two steps", "Your saves & settings", "About the launcher"][root.help-topic]; color: #f5f3f7; font-size: 18px; font-weight: 600; wrap: word-wrap; vertical-stretch: 0; }
+                            if root.help-topic == 0: VerticalLayout { spacing: 14px;
+                                BodyText { text: "1. Open Game and choose a game folder."; }
+                                BodyText { text: "2. Choose your original Xbox 360 ISO: media ID 31BE13D9, version 0.0.0.2."; }
+                                BodyText { text: "3. Select Install game. Keep the launcher open while setup finishes."; }
+                                BodyText { text: "Missing tools download into the game folder. Nothing is installed system-wide; no administrator rights are needed."; }
+                            }
+                            if root.help-topic == 1: VerticalLayout { spacing: 14px;
+                                BodyText { text: "Select Play. The launcher remembers your game folder."; }
+                                BodyText { text: "Use Locate game to switch installations. You can add a desktop shortcut from Game → Maintenance & shortcuts."; }
+                            }
+                            if root.help-topic == 2: VerticalLayout { spacing: 14px;
+                                BodyText { text: "1. Open Updates and select Update launcher. It downloads the latest launcher and its bundled game sources, then restarts."; }
+                                BodyText { text: "2. Select Update game to build and apply those sources to your installation. Your imported disc is reused."; }
+                                BodyText { text: "Saves, PC settings and DLC packs are kept. If the versions already match, Repair game rebuilds the bundled version."; }
+                            }
+                            if root.help-topic == 3: VerticalLayout { spacing: 14px;
+                                BodyText { text: "Saves and PC settings live in your game's user folder. Keep this folder when moving your game."; }
+                                BodyText { text: "Choose Save settings or Play to save display and graphics changes. They apply on the next launch."; }
+                                BodyText { text: "Audio and controls are in the game's Options menu."; }
+                            }
+                            if root.help-topic == 4: VerticalLayout { spacing: 14px;
+                                BodyText { text: "Lollipop Chainsaw Recomp by kxrxh. Original code: BSD-3-Clause. Dependency and artwork notices are in THIRD_PARTY.md."; }
+                                ActionButton { text: "Third-party notices"; compact: true; clicked => { root.action("notices"); } }
+                            }
+                        } }
+                    }
+                    if root.release-notes-open: ScrollView { VerticalLayout { alignment: start; spacing: 16px;
+                        for block in root.notes: Rectangle { background: block.code ? #2d2634 : #00000000; border-radius: 8px; min-height: note.preferred-height + 16px;
+                            note := StyledText { x: 8px; y: 8px; width: parent.width - 16px; text: block.content; default-color: #ded6e3; default-font-size: max(14, block.size) * 1px; default-font-family: block.code ? "JetBrains Mono" : "Inter"; link-color: #ffb2d4; selectable: true; link-clicked(url) => { root.web-link(url); } }
+                        }
+                    } }
+                    HorizontalLayout { Rectangle { background: transparent; horizontal-stretch: 1; }
+                        ActionButton { text: root.release-notes-open ? "Close" : "Got it"; accessible-name: root.release-notes-open ? "Close release notes" : "Got it"; primary: true;
+                            clicked => { if root.release-notes-open { root.release-notes-open = false; updates-nav.focus(); } else { root.help-open = false; help-nav.focus(); } }
+                        }
+                    }
+
+                }
+                }
+            }
+        }
+        TouchArea { x: parent.width - 12px; y: parent.height - 12px; width: 12px; height: 12px; enabled: !root.modal-open; mouse-cursor: nwse-resize; moved => { if self.pressed { root.window-resize((self.mouse-x - self.pressed-x)/1px,(self.mouse-y - self.pressed-y)/1px); } } }
+    }
+}

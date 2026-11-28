@@ -51,3 +51,5 @@ launcher-data/
 .idea/
 .DS_Store
 Thumbs.db
+
+/launcher/target/

@@ -267,21 +267,17 @@ if(LOLLIPOP_SCRIPT_TESTS)
             -LlvmDirectory "${lollipop_compiler_directory}")
 endif()
 
-if(WIN32)
-    find_program(POWERSHELL_EXECUTABLE NAMES pwsh powershell REQUIRED)
-    file(GLOB_RECURSE setup_sources CONFIGURE_DEPENDS
-        launcher/*.cs launcher/*.xaml launcher/*.csproj launcher/*.props
-        launcher/*.json launcher/*.ps1 launcher/assets/*)
-    set(setup_test "${CMAKE_CURRENT_BINARY_DIR}/lollipop_setup_test.exe")
-    add_custom_command(OUTPUT "${setup_test}"
-        COMMAND "${POWERSHELL_EXECUTABLE}" -NoProfile -File
-            "${CMAKE_CURRENT_SOURCE_DIR}/launcher/build.ps1" -Tests -OutputFile "${setup_test}"
-        DEPENDS ${setup_sources} launcher/VERSION VERSION
-        VERBATIM)
-    add_custom_target(lollipop_setup_check ALL DEPENDS "${setup_test}")
-    add_dependencies(lollipop_setup_check lollipop_settings_test)
-    add_test(NAME lollipop_standalone_setup COMMAND "${setup_test}" "${CMAKE_CURRENT_SOURCE_DIR}"
-        "$<TARGET_FILE:lollipop_settings_test>" "${CMAKE_COMMAND}" "${CMAKE_MAKE_PROGRAM}"
-        "${CMAKE_CXX_COMPILER}")
-    set_tests_properties(lollipop_standalone_setup PROPERTIES TIMEOUT 120)
-endif()
+find_program(CARGO_EXECUTABLE NAMES cargo REQUIRED)
+add_custom_target(lollipop_setup_check ALL
+    COMMAND "${CARGO_EXECUTABLE}" test --locked --no-run
+        --manifest-path "${CMAKE_CURRENT_SOURCE_DIR}/launcher/Cargo.toml"
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    VERBATIM)
+add_dependencies(lollipop_setup_check lollipop_settings_test)
+add_test(NAME lollipop_standalone_setup
+    COMMAND "${CMAKE_COMMAND}" -E env
+        "LOLLIPOP_SETTINGS_TEST=$<TARGET_FILE:lollipop_settings_test>"
+        "${CARGO_EXECUTABLE}" test --locked
+        --manifest-path "${CMAKE_CURRENT_SOURCE_DIR}/launcher/Cargo.toml" -- --include-ignored)
+set_tests_properties(lollipop_standalone_setup PROPERTIES
+    TIMEOUT 180 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")

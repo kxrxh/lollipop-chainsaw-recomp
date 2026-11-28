@@ -10,25 +10,53 @@ play instructions, see the [README](../README.md).
 ./launcher/build.ps1
 ```
 
-Output: `out/launcher/Lollipop Chainsaw Launcher.exe`, a self-contained Windows x64
-app with the patched ReXGlue SDK, runtime DLLs, minimal LLVM 20.1.8 and dependency
-notices. Players do not need .NET installed.
+Install Rust 1.95 or newer with Cargo and the platform's native build tools.
+For a Windows player package, run the commands above with the MSVC Rust toolchain.
+Output: `out/launcher/Lollipop Chainsaw Launcher.exe`, containing the patched
+ReXGlue SDK, runtime DLLs, minimal LLVM 20.1.8, source kit and dependency notices.
+Players do not need Rust or .NET installed.
 
-The script downloads the pinned .NET SDK into `out/tools/` and restores locked NuGet
-packages into `out/nuget/`. Pass `-SdkDirectory <folder>` for an existing patched SDK,
-or `-LlvmDirectory <LLVM bin or root>` if LLVM is not on PATH or under Program Files.
+Cargo dependencies are recorded in `launcher/Cargo.lock`. Pass
+`-SdkDirectory <folder>` for an existing patched SDK, or
+`-LlvmDirectory <LLVM bin or root>` if LLVM is not on PATH or under Program Files.
 The SDK's patch identity must match the game sources.
 
-Open [Lollipop.Launcher.slnx](../launcher/Lollipop.Launcher.slnx) in an IDE for the
-WPF application and its test project. Build and publish output stays under `out/launcher/`.
-UI-only IDE builds and launcher tests can run without an SDK; installing a game
-requires the packaged launcher produced by `launcher/build.ps1`.
+For development on Windows, Linux or macOS:
+
+```sh
+cargo run --locked --manifest-path launcher/Cargo.toml
+cargo test --locked --manifest-path launcher/Cargo.toml
+```
+
+On macOS, create an app bundle with its Finder and Dock icon after building:
+
+```sh
+cargo build --locked --release --manifest-path launcher/Cargo.toml
+sh launcher/scripts/Pack-Macos.sh
+```
+
+Output: `out/launcher/Lollipop Chainsaw Launcher.app`. The packaging script also
+accepts an executable path and an output app path as its two optional arguments.
+
+Build output stays under `out/launcher/cargo/`. On Linux, install the native
+build dependencies for `winit` (X11/Wayland and xkbcommon), fontconfig, OpenSSL development headers and the XDG
+portal file picker used by `rfd`. macOS requires the Xcode command-line tools;
+Windows requires the Visual Studio C++ build tools. Windows release packaging also
+requires `rustup component add rust-docs` to include the Rust runtime notices. The launcher uses Slint's
+OpenGL renderer for transparent window corners and native file dialogs. Headless UI
+checks use the software renderer.
+
+Development builds omit the SDK and compiler payloads. Installing or repairing a
+Windows game requires the packaged launcher produced by `launcher/build.ps1`.
+Linux/macOS can navigate the launcher, read releases and manage an existing settings
+profile; game installation, Play, shaders, DLC installation, shortcuts and launcher
+self-update remain unavailable until native game tools and release packages exist.
 
 `VERSION` sets the bundled recomp version; `launcher/VERSION` sets the launcher
 version. Stable release tags use `vMAJOR.MINOR.PATCH`; development builds use `-dev`.
 
 Setup installs the launcher in the game folder. Create a desktop shortcut during
-setup or from **Manage game → Create desktop shortcut**. The shortcut opens the
+setup or from **Game → Maintenance & shortcuts → Desktop shortcut**. The shortcut opens the
 launcher; select **Play** to start the game.
 
 The selected game folder is saved in `launcher-data/game-location.txt` beside the
@@ -37,7 +65,7 @@ are imported from LocalAppData. Use **Locate game** if the saved folder has move
 
 ### Portable player setup
 
-The **Costumes & DLC** page imports Xbox 360 STFS costume packages for title
+The **DLC** page imports Xbox 360 STFS costume packages for title
 `565707D0`, from ZIPs or recursively from folders (including Xbox content-tree
 folders). Imports are staged in `out/launcher/dlc/`, validated with the bundled
 ReXGlue container reader, and installed under
@@ -53,15 +81,18 @@ on repair. It compiles the game locally from your disc; Git and an SDK build are
 not required. The launcher contains no game files or generated translations.
 
 Compatible installed tools are reused. Bundled LLVM is extracted into
-`out/tools/packages/` by the launcher's bundled .NET runtime, without requiring
+`out/tools/packages/` by the Rust launcher, without requiring
 `tar.exe` or `xz` on the player's computer. Missing CMake, Ninja, Microsoft C++
 headers/libraries and Windows SDK files are downloaded there from pinned official
 packages. Runtime DLLs are copied beside the game and SDK executables. No system
 installers or administrator rights are required. Microsoft license terms are linked in setup.
 
 Keep the launcher in a writable folder. `launcher-data/` holds its source cache and
-preferences; game files, saves and settings stay in the selected installation. The
-.NET runtime may extract files to the Windows temporary directory.
+preferences on Windows; game files, saves and settings stay in the selected
+installation. macOS stores launcher data in
+`~/Library/Application Support/Lollipop Chainsaw Recomp/launcher/`; Linux uses
+`$XDG_DATA_HOME/lollipop-chainsaw-recomp/launcher/` or
+`~/.local/share/lollipop-chainsaw-recomp/launcher/`.
 
 ## Supported game
 
@@ -183,7 +214,7 @@ Setup writes its log to `out/launcher/latest.log` in the installation folder.
 
 | Symptom | What to try |
 | --- | --- |
-| Setup stopped halfway | Reopen the launcher and select the same destination. If the disc was imported, choose **Manage game → Apply launcher build / Repair**. Otherwise, select the same ISO again. |
+| Setup stopped halfway | Reopen the launcher and select the same destination. If the disc was imported, choose **Updates → Update game** (or **Repair game** when the versions match). Otherwise, select the same ISO again. |
 | Preparing game tools failed | Download a fresh copy of the launcher and retry. |
 | A tool download failed | Check your connection and free disk space, then retry. Setup reuses verified downloads. |
 | Install folder rejected | For a new install, choose an empty, writable folder. Close the game and any other launcher windows. |
@@ -213,7 +244,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./launcher/build.ps1
 ## Updating or removing an installation
 
 1. Close the game. In **Updates**, select **Update launcher**. The launcher verifies the download and restarts. On launcher 0.2.4 or earlier, download the latest launcher manually and use **Locate game** to select your installation.
-2. Select **Manage game → Apply launcher build / Repair** to update the game itself. Repair reuses the imported disc and preserves saves, settings and bindings. If interrupted, run Repair again.
+2. Select **Updates → Update game** (or **Repair game** when the versions match) to update the game itself. Repair reuses the imported disc and preserves saves, settings and bindings. If interrupted, run Repair again.
 
 A new SDK or compiler may require a full rebuild. Keep `out/source/`,
 `out/generated/` and `out/build/game-compile/` to reuse previous build work.
