@@ -15,9 +15,6 @@ Download the [latest launcher](https://github.com/kxrxh/lollipop-chainsaw-recomp
 and run it. Requires Windows x64, internet for setup, and an ISO of the
 [supported Xbox 360 disc](docs/BUILDING.md#supported-game).
 
-Setup supplies the build tools. No separate Visual Studio, LLVM, Rust or .NET
-installation is needed.
-
 ## Updates
 
 When a new stable release is available, the launcher shows a notice at startup.
