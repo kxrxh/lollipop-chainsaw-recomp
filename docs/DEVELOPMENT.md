@@ -139,9 +139,9 @@ is disabled while an operation or the game is running.
 
 Release notes use CommonMark parsing and Slint text elements. Headings keep their
 hierarchy; code and tables use separate text blocks. Web links open in the browser;
-HTML stays inert and no remote images are fetched. Slint attribution uses the badge
-on the public project README under section 2(b) of its royalty-free license. Publish
-the README badge with launcher releases; the license is retained in
+HTML stays inert and no remote images are fetched. Slint attribution uses the
+`AboutSlint` widget in **Help → About** under section 2(a) of its royalty-free
+license. The widget is bundled with the launcher; the license is retained in
 `launcher/assets/LICENSE.Slint`. The project's source remains BSD-3-Clause.
 
 Use an isolated save directory for game checks; copy existing saves there if needed.

@@ -14,7 +14,7 @@ def collect(output, target=None):
         command += ["--filter-platform", target]
     packages = json.loads(run(command, cwd=ROOT, capture=True).stdout)["packages"]
     text = ["Rust launcher dependency notices",
-            "Slint is used under the Slint Royalty-free Desktop, Mobile, and Web Applications License; see LICENSE.Slint, section 2(b), and the attribution badge on the public project README at https://github.com/kxrxh/lollipop-chainsaw-recomp#readme."]
+            "Slint is used under the Slint Royalty-free Desktop, Mobile, and Web Applications License; see LICENSE.Slint, section 2(a), and the AboutSlint widget in the launcher's Help > About page."]
     for package in sorted(packages, key=lambda p: (p["name"], p["version"])):
         if package["name"] == "lollipop-launcher":
             continue

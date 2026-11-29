@@ -1,4 +1,4 @@
-import { ScrollView, ComboBox, CheckBox, TextEdit, Palette } from "std-widgets.slint";
+import { ScrollView, ComboBox, CheckBox, TextEdit, Palette, AboutSlint } from "std-widgets.slint";
 import "../assets/fonts/Inter-Regular.ttf";
 import "../assets/fonts/Inter-SemiBold.ttf";
 import "../assets/fonts/Inter-Bold.ttf";
@@ -449,6 +449,7 @@ export component MainWindow inherits Window {
                             if root.help-topic == 4: VerticalLayout { spacing: 14px;
                                 BodyText { text: "Lollipop Chainsaw Recomp by kxrxh. Original code: BSD-3-Clause. Dependency and artwork notices are in THIRD_PARTY.md."; }
                                 ActionButton { text: "Third-party notices"; compact: true; clicked => { root.action("notices"); } }
+                                AboutSlint { height: 128px; vertical-stretch: 0; }
                             }
                         } }
                     }
