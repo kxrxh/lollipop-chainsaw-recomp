@@ -349,11 +349,11 @@ export component MainWindow inherits Window {
                     }
                 }
             }
-            if root.page == 4 && root.log-text == "": Rectangle {
+            if root.page == 4 && root.log-text == "": updates-panel := Rectangle {
                 x: 0px; y: 0px;
                 width: min(parent.width, 960px); height: min(parent.height, 416px);
                 background: #12141cf2; border-radius: 16px;
-                ScrollView { VerticalLayout { alignment: start; padding: 24px; spacing: 16px;
+                ScrollView { VerticalLayout { alignment: start; padding: 24px; spacing: 12px;
                     Rectangle { height: 40px; background: transparent;
                         updates-title := PageTitle { x: 0px; y: 0px; width: parent.width - 184px; height: parent.height; text: "Updates"; vertical-alignment: center; }
                         ActionButton { x: parent.width - self.width; width: 160px; height: 40px; text: root.checking ? "Checking…" : "Check for updates"; enabled: root.interactive && !root.checking; clicked => { root.action("check-updates"); } }
@@ -383,7 +383,7 @@ export component MainWindow inherits Window {
                     BodyText { text: "Updates and repairs keep your saves, settings and DLC."; }
                     if root.update-detail != "": BodyText { text: root.update-detail; }
                     HorizontalLayout { alignment: start; spacing: 12px;
-                        ActionButton { text: "Release notes"; enabled: root.interactive; clicked => { root.release-notes-open = true; } }
+                        if root.notes.length > 0: ActionButton { text: "Release notes"; enabled: root.interactive; clicked => { root.release-notes-open = true; } }
                         ActionButton { text: "View release"; quiet: true; enabled: root.interactive; clicked => { root.action("view-release"); } }
                     }
                 } }

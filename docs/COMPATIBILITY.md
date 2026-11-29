@@ -16,7 +16,7 @@ For setup, disc import or compiler errors, see [setup and build problems](BUILDI
 
 ### Shader preparation
 
-The first Direct3D 12 ROV launch can spend several minutes preparing shaders. Later launches reuse the cache. To run preparation separately, select **Manage game → Prepare shaders**. From a source checkout, run `./run.ps1 -PrecompileShaders`.
+The first Direct3D 12 ROV launch can spend several minutes preparing shaders. Later launches reuse the cache. To run preparation separately, select **Manage game → Prepare shaders**. From a source checkout, run `python tools.py run --precompile-shaders`.
 
 ### Shader coverage
 
@@ -35,16 +35,16 @@ Attach `stage-pipelines.txt` to the issue. On older installations without the to
 Check `cache/shader-precompile.log` after using **Prepare shaders**. Preparation requires D3D12 ROV and shader storage. To test from a source checkout, choose an unused cache directory so your existing cache stays intact.
 
 ```powershell
-./run.ps1 -CacheDirectory out/cache-check -PrecompileShaders --render_target_path_d3d12=rov --store_shaders=true
+python tools.py run --cache-directory out/cache-check --precompile-shaders -- --render_target_path_d3d12=rov --store_shaders=true
 ```
 
 ### Graphics crash or slow scenes
 
-Try 60 FPS and a lower **Render resolution**. For a repeatable crash, a source checkout can collect D3D12 diagnostics with `./run.ps1 --d3d12_debug=true --gpu_debug_markers=true`. Debug logging can slow rendering. To compare the RTV renderer, run `./run.ps1 --render_target_path_d3d12=rtv --readback_memexport=true`.
+Try 60 FPS and a lower **Render resolution**. For a repeatable crash, a source checkout can collect D3D12 diagnostics with `python tools.py run -- --d3d12_debug=true --gpu_debug_markers=true`. Debug logging can slow rendering. To compare the RTV renderer, run `python tools.py run -- --render_target_path_d3d12=rtv --readback_memexport=true`.
 
 ### Keyboard and controller prompts do not update
 
-Restart the game after rebinding keys. For mixed keyboard and controller input, run `./run.ps1 --readback_memexport=true --readback_memexport_fast=false` from a source checkout. For the original Xbox button artwork, use `./run.ps1 --no-mnk_mode`.
+Restart the game after rebinding keys. For mixed keyboard and controller input, run `python tools.py run -- --readback_memexport=true --readback_memexport_fast=false` from a source checkout. For the original Xbox button artwork, use `python tools.py run -- --no-mnk_mode`.
 
 ### PC settings are unusable or do not persist
 

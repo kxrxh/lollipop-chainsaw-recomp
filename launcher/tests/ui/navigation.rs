@@ -244,7 +244,7 @@ fn launcher_keeps_navigation_drafts_settings_and_platform_guards() {
                     }
                 }
                 4 => {
-                    assert_button_row(window, &["Release notes", "View release"], width);
+                    assert_button_row(window, &["View release"], width);
                     let title = i_slint_backend_testing::ElementHandle::find_by_element_id(
                         window,
                         "MainWindow::updates-title",

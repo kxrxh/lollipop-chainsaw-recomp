@@ -4,8 +4,12 @@ use slint::{ModelRc, VecModel};
 use std::sync::mpsc;
 
 pub(super) fn set_notes(window: &MainWindow, markdown: &str) {
+    let blocks = notes::blocks(markdown);
+    if blocks.is_empty() {
+        window.set_release_notes_open(false);
+    }
     window.set_notes(ModelRc::new(VecModel::from(
-        notes::blocks(markdown)
+        blocks
             .into_iter()
             .map(|b| NoteBlock {
                 content: slint::StyledText::from_markdown(&b.markdown)
@@ -22,6 +26,7 @@ pub(super) fn check_release(window: &MainWindow, tx: &mpsc::Sender<Event>) {
         return;
     }
     window.set_checking(true);
+    window.set_update_detail("".into());
     let tx = tx.clone();
     std::thread::spawn(move || {
         let _ = tx.send(Event::Release(outcome(releases::latest())));

@@ -1,6 +1,67 @@
 use super::*;
 
 #[test]
+fn release_notes_require_loaded_content_and_success_clears_errors() {
+    init_ui();
+    let temp = tempfile::tempdir().unwrap();
+    let controller = create(
+        temp.path().join("launcher.exe"),
+        Some(temp.path().join("launcher-data/game-location.txt")),
+        false,
+    )
+    .unwrap();
+    let window = &controller.window;
+    window.set_page(4);
+    window.show().unwrap();
+    let has_notes = || {
+        window.window().take_snapshot().unwrap();
+        i_slint_backend_testing::ElementHandle::find_by_accessible_label(window, "Release notes")
+            .next()
+            .is_some()
+    };
+    assert!(!has_notes());
+    receive(
+        window,
+        &mut controller.state.borrow_mut(),
+        Event::Release(Err(
+            "GitHub limited update checks. Try again later or use View release.".into(),
+        )),
+    );
+    assert!(!has_notes());
+    assert!(!window.get_release_notes_open());
+    for body in [Some("- Fixed an issue."), Some("  \n"), None] {
+        receive(
+            window,
+            &mut controller.state.borrow_mut(),
+            Event::Release(Ok(Some(Release {
+                tag: "v999.0.0".into(),
+                body: body.map(str::to_owned),
+                ..Default::default()
+            }))),
+        );
+        assert!(window.get_update_detail().is_empty());
+        assert_eq!(
+            has_notes(),
+            body.is_some_and(|text| !text.trim().is_empty())
+        );
+        if has_notes() {
+            window.set_release_notes_open(true);
+        } else {
+            assert!(!window.get_release_notes_open());
+        }
+    }
+    receive(
+        window,
+        &mut controller.state.borrow_mut(),
+        Event::Release(Ok(None)),
+    );
+    assert!(!has_notes());
+    assert!(!window.get_update_badge());
+    assert!(controller.state.borrow().latest.is_none());
+    window.hide().unwrap();
+}
+
+#[test]
 fn updates_dot_tracks_available_versions_and_survives_opening_updates() {
     init_ui();
     let temp = tempfile::tempdir().unwrap();

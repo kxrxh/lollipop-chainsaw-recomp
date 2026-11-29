@@ -1,0 +1,74 @@
+"""Run the native game, or prepare shaders without starting gameplay."""
+
+import argparse
+from pathlib import Path
+import re
+import subprocess
+import time
+
+from .build import default_build
+from .build_tools import ROOT, WINDOWS, executable, run
+from .test_control import read_text
+
+
+def launch_arguments(game, user, cache, arguments, precompile=False):
+    defaults = {"game_data_root": str(Path(game).resolve()), "user_data_root": str(Path(user).resolve()),
+                "cache_root": str(Path(cache).resolve())}
+    if WINDOWS:
+        defaults.update(d3d12_pipeline_creation_threads=4, render_target_path_d3d12="rov")
+    if precompile:
+        defaults["log_file"] = str(Path(cache).resolve() / "shader-precompile.log")
+    for argument in arguments:
+        match = re.match(r"^--(?:no-)?([^=]+)(?:=|$)", argument)
+        if match:
+            defaults.pop(match[1], None)
+    return [f"--{key}={value}" for key, value in defaults.items()] + list(arguments)
+
+
+def add_arguments(parser):
+    parser.add_argument("--game-directory", type=Path, default=ROOT / "game")
+    parser.add_argument("--user-directory", type=Path, default=ROOT / "user")
+    parser.add_argument("--cache-directory", type=Path, default=ROOT / "cache")
+    parser.add_argument("--build-directory", type=Path, default=default_build())
+    parser.add_argument("--precompile-shaders", action="store_true")
+    parser.add_argument("game_arguments", nargs=argparse.REMAINDER, help="Runtime flags after --.")
+
+
+def main(args):
+    build = args.build_directory.resolve()
+    program = build / executable("lollipop")
+    if not program.is_file():
+        raise RuntimeError("Game executable not found. Run python tools.py build first.")
+    arguments = args.game_arguments
+    if arguments[:1] == ["--"]:
+        arguments = arguments[1:]
+    arguments = launch_arguments(args.game_directory, args.user_directory, args.cache_directory,
+                                 arguments, args.precompile_shaders)
+    if not args.precompile_shaders:
+        run([program, *arguments])
+        return
+    if not (build / "shader-precompile-v1.ready").is_file():
+        raise RuntimeError("Update or rebuild this installation before preparing shaders.")
+    cache = args.cache_directory.resolve()
+    cache.mkdir(parents=True, exist_ok=True)
+    report = cache / "shader-precompile-progress.txt"
+    report.write_bytes(b"")
+    arguments += ["--lollipop_precompile_only=true", f"--lollipop_shader_progress={report}"]
+    if (build / "shader-precompile-headless-v1.ready").is_file():
+        arguments += ["--ui.driver=none"]
+    else:
+        arguments += ["--window_hidden=true"]
+    options = {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {}
+    with subprocess.Popen([str(program), *arguments], **options) as process:
+        previous = ""
+        while process.poll() is None:
+            status = read_text(report)
+            if status != previous and re.fullmatch(r"\d+ \d+ \d+ [^\n]+\n", status):
+                print("LollipopShaders " + status.strip(), flush=True)
+                previous = status
+            time.sleep(0.1)
+        status = read_text(report)
+        if process.returncode or not re.fullmatch(r"\d+ \d+ 0 Complete\n", status):
+            print("\n".join(read_text(cache / "shader-precompile.log").splitlines()[-30:]))
+            raise RuntimeError("Shader preparation did not finish. Check the runtime log before retrying.")
+    print("Shaders ready")

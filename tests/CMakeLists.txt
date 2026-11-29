@@ -147,22 +147,25 @@ foreach(target IN LISTS lollipop_targets)
     endif()
 endforeach()
 
-option(LOLLIPOP_SCRIPT_TESTS "Run development PowerShell script checks" ON)
+option(LOLLIPOP_SCRIPT_TESTS "Run development Python script checks" ON)
 if(LOLLIPOP_SCRIPT_TESTS)
-    find_program(POWERSHELL_EXECUTABLE NAMES pwsh powershell REQUIRED)
+    find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
     get_filename_component(lollipop_compiler_directory "${CMAKE_CXX_COMPILER}" DIRECTORY)
     add_test(NAME lollipop_frame_analysis
-        COMMAND "${POWERSHELL_EXECUTABLE}" -NoProfile -File
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/perf_analysis_test.ps1")
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools.py"
+            check --pattern perf_analysis_test.py)
     add_test(NAME lollipop_game_import
-        COMMAND "${POWERSHELL_EXECUTABLE}" -NoProfile -File
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/prepare_game_test.ps1")
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools.py"
+            check --pattern prepare_game_test.py)
+    add_test(NAME lollipop_portable_tooling
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools.py"
+            check --pattern tooling_test.py)
     add_test(NAME lollipop_project_paths
-        COMMAND "${POWERSHELL_EXECUTABLE}" -NoProfile -File
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/project_paths_test.ps1"
-            -RexGlueDirectory "${rexglue_DIR}"
-            -GeneratedDirectory "${LOLLIPOP_GENERATED_DIR}"
-            -LlvmDirectory "${lollipop_compiler_directory}")
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools.py" check-project
+            --rexglue-directory "${rexglue_DIR}"
+            --generated-directory "${LOLLIPOP_GENERATED_DIR}"
+            --llvm-directory "${lollipop_compiler_directory}")
+    set_tests_properties(lollipop_project_paths PROPERTIES TIMEOUT 1200)
 endif()
 
 find_program(CARGO_EXECUTABLE NAMES cargo REQUIRED)

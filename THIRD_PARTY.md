@@ -19,7 +19,7 @@ redistributions must retain the copyright notice, license terms and disclaimer.
 | [PM.RAZOR / SSX-RexGlue](https://github.com/pmrazor/SSX-RexGlue) | Adapted texture-copy bounds and scaled-wrapper fixes | [BSD notice](patches/SSX-RexGlue-LICENSE.txt) |
 | [LLVM 20.1.8](https://github.com/llvm/llvm-project/releases/tag/llvmorg-20.1.8) | Bundled minimal C++ toolchain | [LLVM notice](launcher/assets/LICENSE.LLVM), [Clang notice](launcher/assets/LICENSE.Clang), [LLD notice](launcher/assets/LICENSE.LLD) |
 | [extract-xiso](https://github.com/XboxDev/extract-xiso) | Disc extraction | [Upstream license](https://github.com/XboxDev/extract-xiso/blob/master/LICENSE.TXT) |
-| [PowerShell](https://github.com/PowerShell/PowerShell) | Build, packaging and development scripts | [Upstream license](https://github.com/PowerShell/PowerShell/blob/master/LICENSE.txt) |
+| [Python](https://www.python.org/) | Build, packaging and development scripts | [Upstream license](https://docs.python.org/3/license.html) |
 | [Fluent System Icons](https://github.com/microsoft/fluentui-system-icons/tree/a3de63245b4fa49c30e20d9838593a105affe774) | Launcher navigation and window icons | [MIT license](launcher/assets/LICENSE.Fluent), [notices](launcher/assets/NOTICES.Fluent) |
 | [Inter 4.1](https://github.com/rsms/inter/releases/tag/v4.1) | Embedded launcher typeface on Windows, Linux and macOS | [SIL Open Font License 1.1](launcher/assets/fonts/LICENSE.txt) |
 | [JetBrains Mono 2.304](https://github.com/JetBrains/JetBrainsMono/tree/v2.304) | Embedded launcher log and release-note code font | [SIL Open Font License 1.1](launcher/assets/fonts/LICENSE.JetBrainsMono) |

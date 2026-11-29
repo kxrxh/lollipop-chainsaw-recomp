@@ -14,7 +14,7 @@ set(LOLLIPOP_GAME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/game"
 set(LOLLIPOP_GENERATED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/out/generated"
     CACHE PATH "Local ReXGlue codegen output")
 if(NOT EXISTS "${LOLLIPOP_GENERATED_DIR}/sources.cmake")
-    message(FATAL_ERROR "Run rexglue codegen lollipop_manifest.toml first, or use build.ps1")
+    message(FATAL_ERROR "Run rexglue codegen lollipop_manifest.toml first, or use python tools.py build")
 endif()
 include("${LOLLIPOP_GENERATED_DIR}/sources.cmake")
 

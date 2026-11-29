@@ -20,6 +20,7 @@ pub(super) fn receive(window: &MainWindow, state: &mut State, event: Event) {
         }
         Event::Release(result) => {
             window.set_checking(false);
+            window.set_update_detail("".into());
             match result {
                 Ok(Some(release)) => {
                     let newer = releases::is_newer(&release.tag, releases::GAME_VERSION.trim())
@@ -40,22 +41,19 @@ pub(super) fn receive(window: &MainWindow, state: &mut State, event: Event) {
                         .into(),
                     );
                     window.set_notes_heading(format!("What's new in {}", release.tag).into());
-                    set_notes(
-                        window,
-                        release
-                            .body
-                            .as_deref()
-                            .unwrap_or("No release notes were published."),
-                    );
+                    set_notes(window, release.body.as_deref().unwrap_or(""));
                     state.latest = Some(release);
                 }
-                Ok(None) => window.set_update_status("No stable release is available yet.".into()),
+                Ok(None) => {
+                    state.latest = None;
+                    set_notes(window, "");
+                    window.set_update_badge(false);
+                    window.set_update_notice(false);
+                    window.set_update_status("No stable release is available yet.".into());
+                }
                 Err(e) => {
                     window.set_update_status("Couldn't check for updates.".into());
-                    window.set_update_detail(
-                        format!("Check your connection and try again, or browse releases. {e}")
-                            .into(),
-                    );
+                    window.set_update_detail(e.into());
                 }
             }
         }

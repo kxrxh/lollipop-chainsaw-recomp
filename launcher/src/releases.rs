@@ -62,11 +62,33 @@ pub fn latest() -> Result<Option<Release>> {
         .build()?
         .get(ENDPOINT)
         .header("Accept", "application/vnd.github+json")
-        .send()?;
+        .send()
+        .map_err(request_error)?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);
     }
-    Ok(Some(parse(&response.error_for_status()?.text()?)?))
+    Ok(Some(parse(
+        &response
+            .error_for_status()
+            .map_err(request_error)?
+            .text()
+            .map_err(request_error)?,
+    )?))
+}
+
+fn request_error(error: reqwest::Error) -> anyhow::Error {
+    match error.status() {
+        Some(reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS) => {
+            anyhow::anyhow!("GitHub limited update checks. Try again later or use View release.")
+        }
+        Some(status) => anyhow::anyhow!(
+            "GitHub returned HTTP {}. Try again later or use View release.",
+            status.as_u16()
+        ),
+        None => {
+            anyhow::anyhow!("Couldn't reach GitHub. Check your connection or use View release.")
+        }
+    }
 }
 pub fn installed_version(destination: &Path) -> String {
     fs::read_to_string(platform::build_directory(destination).join("recomp-version.txt"))
@@ -108,4 +130,46 @@ pub fn verify_download(path: &Path, asset: &Asset, digest: &str) -> Result<()> {
         "The launcher download failed its integrity check. The current launcher was kept."
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    #[test]
+    fn update_errors_are_short_and_do_not_expose_request_urls() {
+        for status in [403, 429, 500] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                assert!(stream.read(&mut [0; 4096]).unwrap() > 0);
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+            });
+            let error = reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(2))
+                .no_proxy()
+                .build()
+                .unwrap()
+                .get(format!("http://{address}/releases/latest"))
+                .send()
+                .unwrap()
+                .error_for_status()
+                .unwrap_err();
+            let message = request_error(error).to_string();
+            server.join().unwrap();
+            assert!(message.len() < 100 && !message.contains("http"));
+            assert!(message.contains("View release"));
+            if status == 403 || status == 429 {
+                assert!(message.contains("limited update checks"));
+            } else {
+                assert!(message.contains("HTTP 500"));
+            }
+        }
+    }
 }

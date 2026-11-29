@@ -1,6 +1,59 @@
 use super::*;
 
 #[test]
+fn failed_update_check_keeps_release_link_visible_without_empty_notes() {
+    init_ui();
+    let window = lollipop_launcher::ui::MainWindow::new().unwrap();
+    window.set_page(4);
+    window.set_game_supported(true);
+    window.set_launcher_version("0.2.16".into());
+    window.set_game_version("0.1.12".into());
+    window.set_update_status("Couldn't check for updates.".into());
+    window.set_update_detail(
+        "GitHub limited update checks. Try again later or use View release.".into(),
+    );
+    window.show().unwrap();
+    for (width, height) in [(900.0, 640.0), (1200.0, 780.0)] {
+        window
+            .window()
+            .set_size(slint::LogicalSize::new(width, height));
+        window.window().take_snapshot().unwrap();
+        assert!(
+            i_slint_backend_testing::ElementHandle::find_by_accessible_label(
+                &window,
+                "Release notes"
+            )
+            .next()
+            .is_none()
+        );
+        let link = i_slint_backend_testing::ElementHandle::find_by_accessible_label(
+            &window,
+            "View release",
+        )
+        .next()
+        .unwrap();
+        let panel = i_slint_backend_testing::ElementHandle::find_by_element_id(
+            &window,
+            "MainWindow::updates-panel",
+        )
+        .next()
+        .unwrap();
+        assert!(
+            link.absolute_position().y + link.size().height
+                <= panel.absolute_position().y + panel.size().height - 8.0,
+            "The release link requires scrolling at {width}×{height}"
+        );
+        let screenshots = Path::new(env!("CARGO_MANIFEST_DIR")).join("../out/launcher/screenshots");
+        fs::create_dir_all(&screenshots).unwrap();
+        save(
+            &window,
+            &screenshots.join(format!("update-error-{}.png", width as i32)),
+        );
+    }
+    window.hide().unwrap();
+}
+
+#[test]
 fn game_update_is_available_from_updates_and_preserves_the_repair_action() {
     init_ui();
     let window = lollipop_launcher::ui::MainWindow::new().unwrap();

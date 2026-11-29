@@ -17,9 +17,9 @@ for controls and known issues. Run commands from the repository folder.
 | `launcher/src/game/` | Installation recovery, disc validation, game builds and launch commands |
 | `launcher/src/` | Installation, releases, persistence, build tools, settings and DLC |
 | `launcher/assets/` | Launcher artwork, shared app icon and dependency notices |
-| `launcher/scripts/`, `launcher/tests/core/`, `launcher/tests/ui/` | Source-kit packaging, pinned SDK bootstrap, core checks and UI flows |
+| `launcher/tests/core/`, `launcher/tests/ui/` | Rust core checks and UI flows |
 | `launcher/src/ui/tests/`, `tests/CMakeLists.txt` | Controller regression checks and native test registration |
-| `scripts/`, `tests/` | Development tools and checks |
+| `tools.py`, `scripts/`, `tests/` | Portable Python commands, packaging, SDK bootstrap and checks |
 
 Follow [AGENTS.md](../AGENTS.md). Regenerate `out/generated/` after manifest
 changes; hook symbols and signatures must match `lollipop_manifest.toml`.
@@ -28,16 +28,15 @@ Retain upstream notices when editing SDK patches.
 
 ## Build and tests
 
-`./build.ps1` updates generated code, builds changed sources and runs CTest.
+`python tools.py build` updates generated code, builds changed sources and runs CTest.
 To test an existing build:
 
-```powershell
-. ./scripts/build-tools.ps1
-$tools = Get-BuildTools
-& $tools.CTest --test-dir out/build/win-amd64-release --output-on-failure
+```sh
+ctest --test-dir out/build/win-amd64-release --output-on-failure
+python tools.py check
 ```
 
-Pass `-LlvmDirectory` to `Get-BuildTools` if LLVM is not on PATH. Headers compile
+Pass `--llvm-directory` to `python tools.py build` if LLVM is not on PATH. Headers compile
 independently. Development builds enable `BUILD_TESTING` by default and build the
 full test suite, header checks and shader tool. Player installations configure
 `BUILD_TESTING=OFF`, build `lollipop`, `lollipop_shader_tool` and `lollipop_dlc_tool`,
@@ -65,6 +64,13 @@ Shared fixtures stay in each suite's `main.rs`; controller tests live beside the
 implementation. Run one group with `cargo test --locked --manifest-path launcher/Cargo.toml --test core settings::`
 or `--test ui updates::`. Native checks are registered in `tests/CMakeLists.txt`;
 player builds omit that file and disable `BUILD_TESTING`.
+
+The Python checks use standard-library `unittest` and synthetic fixtures. Run a group
+with `python tools.py check --pattern prepare_game_test.py`. CTest registers import,
+frame-analysis and portable-tooling checks separately. `python tools.py check-project`
+also packages the Windows launcher and configures its source kit from a path containing
+spaces, brackets and Unicode, with developer tests disabled. This integration check
+requires the native SDK and compiler; the portable checks need only Python 3.10+.
 
 After packaging the SDK and compiler, verify the player build tools from an empty
 cache without discovering installed Visual Studio, Windows SDK, CMake or Ninja:
@@ -122,8 +128,8 @@ executable or runtime DLLs are in use.
 
 The launcher is Rust with Slint 1.19.1, pinned in Cargo.toml and Cargo.lock.
 `build.rs` compiles the existing artwork and Slint UI, and packages the native game
-sources. `launcher/build.ps1` packages the Windows SDK and compiler, then embeds
-those archives into the release executable. `-Tests` runs the Rust test suite.
+sources. `python tools.py launcher --package` packages the Windows SDK and compiler,
+then embeds those archives into the release executable. `--tests` runs the Rust test suite.
 Inter 4.1 and JetBrains Mono 2.304 are embedded with the UI, so interface text and
 logs use the same fonts on each platform without a font installation.
 
@@ -145,7 +151,7 @@ Use an isolated save directory for game checks; copy existing saves there if nee
 - D3D12 ROV uses descriptor tables by default. Cache-pressure replays of the Zed
   encounter reproduced NVIDIA GPU timeouts with bindless resources enabled.
   `--gpu.d3d12.bindless=true` overrides this default for diagnostics. The shader
-  startup check accepts `-Bindless` to verify that override with cold and warm caches.
+  startup check accepts `--bindless` to verify that override with cold and warm caches.
 - `src/settings/pc_settings.cpp` validates and atomically saves the PC profile.
   Command-line and environment values override it. `lollipop_60fps` migrates to
   `lollipop_fps`.
@@ -194,11 +200,11 @@ Use an isolated save directory for game checks; copy existing saves there if nee
 
 ## Shader preparation and collection
 
-Run `./tests/shader_startup_test.ps1 -GameDirectory <disc> -BuildDirectory <build>`
+Run `python tools.py test-shaders --game-directory <disc> --build-directory <build>`
 to check automatic preparation with a new cache and isolated saves, then a warm
 relaunch. It checks that preparation runs only once per launch and captures a
 guest frame after the handoff. Evidence stays under a unique `out/` directory.
-Add `-PrepareOnly` to check cold and warm background preparation, including successful
+Add `--prepare-only` to check cold and warm background preparation, including successful
 completion without starting the UI or guest gameplay.
 Builds advertise this mode with `shader-precompile-headless-v1.ready`. The launcher
 uses a hidden window for older builds that only have `shader-precompile-v1.ready`.
@@ -211,8 +217,8 @@ use and cached under `cache/shaders/`. Damaged local caches are rebuilt. See
 
 Collect with a copied save and separate cache:
 
-```powershell
-./run.ps1 -UserDirectory out/user-collection -CacheDirectory out/cache-collection
+```sh
+python tools.py run --user-directory out/user-collection --cache-directory out/cache-collection
 ```
 
 Play the required scenes, close the game, then collect:
@@ -229,7 +235,7 @@ cache. Watch `pipeline_cache_misses` for combinations compiled during play.
 To search across playthroughs, close the game and collect
 `cache/shaders/shareable/565707D0.rov.d3d12.xpso` from each recording. This
 file contains pipeline descriptions and shader fingerprints. Compare one or more
-recordings with the current inventory from PowerShell 7:
+recordings with the current inventory:
 
 ```powershell
 ./out/build/win-amd64-release/lollipop_shader_tool.exe discover assets/shaders/pipelines.txt `
@@ -248,9 +254,8 @@ If the tester exported a [full text report](COMPATIBILITY.md#shader-coverage),
 combine it with the current inventory in a scratch file. This retains new shader
 recipes as well as pipeline states. Review the additions before rebuilding.
 
-```powershell
-Get-Content assets/shaders/pipelines.txt, out/stage-pipelines.txt |
-    Select-Object -Unique | Set-Content -Encoding utf8NoBOM out/candidate.txt
+```sh
+python -c "from pathlib import Path; lines = [line for name in ('assets/shaders/pipelines.txt', 'out/stage-pipelines.txt') for line in Path(name).read_text(encoding='utf-8').splitlines()]; Path('out/candidate.txt').write_text('\n'.join(dict.fromkeys(lines)) + '\n', encoding='utf-8')"
 ```
 
 Prioritize effects that appear briefly, including boss transformations, explosions
@@ -312,20 +317,18 @@ is unsupported.
 
 ## Background control bridge
 
-```powershell
-./run.ps1 -UserDirectory out/user-test --lollipop_test_directory=out/test-control `
-    --window_hidden=true --fullscreen=false --audio_mute=true --no-mnk_mode `
-    --perf_log_csv=out/lab-frames.csv
+```sh
+python tools.py run --user-directory out/user-test -- --lollipop_test_directory=out/test-control --window_hidden=true --fullscreen=false --audio_mute=true --no-mnk_mode --perf_log_csv=out/lab-frames.csv
 ```
 
-From another PowerShell window:
+From another terminal:
 
-```powershell
-./scripts/test-control.ps1 -Command 'input 4096 0 0 0 0 150'
+```sh
+python tools.py control "input 4096 0 0 0 0 150"
 ```
 
 Supplying the bridge directory enables local file commands without desktop focus.
-Injected input shares player 1 with real devices. Use `-Directory` with the control
+Injected input shares player 1 with real devices. Use `--directory` with the control
 script for a different bridge path.
 
 | Command | Purpose |
@@ -360,24 +363,24 @@ saves for console travel and `--cl` launch arguments.
 
 ## Frame and engine measurements
 
-Run `./tests/live_settings_test.ps1 -GameDirectory <disc> -BuildDirectory <build>`
+Run `python tools.py test-settings --game-directory <disc> --build-directory <build>`
 to verify 720p / 1440p / 4K switching, frame-rate changes, FXAA, dithering, shadow quality,
 applying and restoring the three post-processing effects, and
 display rollback with Cheats open in one D3D12 process. Saves and captures stay in a new
 `out/` directory.
-Use `-SaveDirectory <save-folder>` to test a copy of an existing save.
+Use `--save-directory <save-folder>` to test a copy of an existing save.
 
-```powershell
-./run.ps1 --perf_log_csv=out/frames.csv --lollipop_tick_trace_csv=out/ticks.csv
-./scripts/measure-frames.ps1 -Path out/frames.csv -TargetFPS 60
+```sh
+python tools.py run -- --perf_log_csv=out/frames.csv --lollipop_tick_trace_csv=out/ticks.csv
+python tools.py frames out/frames.csv --target-fps 60
 ```
 
 Frame logs measure guest swap intervals, not monitor presentation or GPU duration.
 Hidden PC settings, achievement toasts and the F3 debug overlay update with guest
 frames without extra host presents, so RTSS / MSI Afterburner tracks the game's frame
 rate during normal play. Settings, the console and loading screens repaint independently.
-Group tick records by engine object. `measure-frames.ps1` supports `-LastFrames`,
-`-AfterFrame`, and timed windows with `-StartHostUs` / `-EndHostUs` in Windows
+Group tick records by engine object. `python tools.py frames` supports `--last-frames`,
+`--after-frame`, and timed windows with `--start-host-us` / `--end-host-us` in Windows
 Stopwatch microseconds. Only complete intervals count.
 
 Verify native pause before leaving combat unattended: Start may open a skip

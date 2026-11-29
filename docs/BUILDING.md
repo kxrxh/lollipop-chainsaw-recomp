@@ -1,42 +1,48 @@
 # Build guide
 
-Run commands from the repository folder on Windows x64. For installation and
-play instructions, see the [README](../README.md).
+The project commands use Python 3.10 or newer with no pip dependencies. Run them
+from the repository folder, or pass the full path to `tools.py` from any directory.
+Use `python3` instead of `python` where that is your interpreter's name.
+For installation and play instructions, see the [README](../README.md).
+
+The tooling runs on Windows, Linux and macOS. The playable game currently requires
+Windows x64: the native game APIs, renderer and player tool bundles still need a
+Linux/macOS port. The Rust launcher can be built on all three platforms.
 
 ## Build the launcher
 
-```powershell
-./build-sdk.ps1
-./launcher/build.ps1
+```sh
+python tools.py sdk
+python tools.py launcher --package
 ```
 
 Install Rust 1.95 or newer with Cargo and the platform's native build tools.
 For a Windows player package, run the commands above with the MSVC Rust toolchain.
 Output: `out/launcher/Lollipop Chainsaw Launcher.exe`, containing the patched
 ReXGlue SDK, runtime DLLs, minimal LLVM 20.1.8, source kit and dependency notices.
-Players do not need Visual Studio, LLVM, Rust or .NET installed.
+Players do not need Visual Studio, LLVM, Rust, Python or .NET installed.
 
 Cargo dependencies are recorded in `launcher/Cargo.lock`. Pass
-`-SdkDirectory <folder>` for an existing patched SDK, or
-`-LlvmDirectory <LLVM bin or root>` if LLVM is not on PATH or under Program Files.
+`--sdk-directory <folder>` for an existing patched SDK, or
+`--llvm-directory <LLVM bin or root>` if LLVM is not on PATH.
 The SDK's patch identity must match the game sources.
 
 For development on Windows, Linux or macOS:
 
 ```sh
 cargo run --locked --manifest-path launcher/Cargo.toml
-cargo test --locked --manifest-path launcher/Cargo.toml
+python tools.py launcher --tests
 ```
 
 On macOS, create an app bundle with its Finder and Dock icon after building:
 
 ```sh
-cargo build --locked --release --manifest-path launcher/Cargo.toml
-sh launcher/scripts/Pack-Macos.sh
+python tools.py launcher
+python tools.py package-macos
 ```
 
 Output: `out/launcher/Lollipop Chainsaw Launcher.app`. The packaging script also
-accepts an executable path and an output app path as its two optional arguments.
+accepts `--executable <path>` and `--output <app path>`.
 
 Build output stays under `out/launcher/cargo/`. On Linux, install the native
 build dependencies for `winit` (X11/Wayland and xkbcommon), fontconfig, OpenSSL development headers and the XDG
@@ -47,7 +53,7 @@ OpenGL renderer for transparent window corners and native file dialogs. Headless
 checks use the software renderer.
 
 Development builds omit the SDK and compiler payloads. Installing or repairing a
-Windows game requires the packaged launcher produced by `launcher/build.ps1`.
+Windows game requires the packaged launcher produced by `python tools.py launcher --package`.
 Linux/macOS can navigate the launcher, read releases and manage an existing settings
 profile; game installation, Play, shaders, DLC installation, shortcuts and launcher
 self-update remain unavailable until native game tools and release packages exist.
@@ -110,40 +116,42 @@ Setup and manual builds reject other executables.
 
 ### Requirements
 
-- PowerShell 7.2 or newer (`pwsh`) and Git on PATH.
+- Python 3.10 or newer and Git on PATH.
 - Visual Studio 2022 Build Tools: x64 C++ tools, Windows SDK, CMake and Ninja.
 - [LLVM 20.1.8](https://github.com/llvm/llvm-project/releases/tag/llvmorg-20.1.8).
-- Python 3 on PATH for the SDK shader toolchain. Pass `-PythonExecutable` if needed.
 - The supported disc files.
 
 The scripts initialize the Visual Studio environment. If LLVM is not on PATH,
-pass `-LlvmDirectory "C:/Program Files/LLVM/bin"` to either build script.
+pass `--llvm-directory "C:/Program Files/LLVM/bin"` to `sdk` or `build`.
+The SDK shader toolchain uses the same Python interpreter that runs `tools.py`.
+On Linux/macOS the SDK command discovers native Clang, CMake and Ninja on PATH;
+install those and the SDK's platform development libraries before building it.
 
 ### Import the game
 
 For an extracted folder containing `default.xex`, `AshGame/` and `Engine/`:
 
-```powershell
-./prepare-game.ps1 -InputPath "D:/Disc Dumps/Lollipop Chainsaw"
+```sh
+python tools.py import-game --input "D:/Disc Dumps/Lollipop Chainsaw"
 ```
 
 For an ISO, install [extract-xiso](https://github.com/XboxDev/extract-xiso):
 
-```powershell
-./prepare-game.ps1 -InputPath "D:/Disc Dumps/Lollipop Chainsaw.iso" -ExtractXiso "D:/Tools/extract-xiso.exe"
+```sh
+python tools.py import-game --input "D:/Disc Dumps/Lollipop Chainsaw.iso" --extract-xiso "D:/Tools/extract-xiso.exe"
 ```
 
 The importer validates the executable and writes to `game/`. It preserves the
 source and refuses to overwrite an existing destination. Partial imports stay
 in an `import-*` folder beside the destination. Unpack archives before importing.
-To validate an existing import, run `./prepare-game.ps1 -InputPath ./game`.
+To validate an existing import, run `python tools.py import-game --input ./game`.
 
 ### Build and run
 
-```powershell
-./build-sdk.ps1
-./build.ps1
-./run.ps1
+```sh
+python tools.py sdk
+python tools.py build
+python tools.py run
 ```
 
 The SDK script downloads ReXGlue 0.11.0 at
@@ -151,7 +159,7 @@ The SDK script downloads ReXGlue 0.11.0 at
 and installs to `out/sdk-0.11.0/`. It fetches the pinned Vulkan 1.4.313 headers
 and Vulkan Memory Allocator 3.3.0 for the Windows SDK build. The new
 versioned SDK source, build and install directories leave earlier checkouts
-and caches intact. `build.ps1` validates the executable, updates generated
+and caches intact. `python tools.py build` validates the executable, updates generated
 C++, builds changed sources and runs CTest. Unchanged translations and compiled
 objects are reused. For launch behavior and shader caches, see
 [shader preparation](COMPATIBILITY.md#shader-preparation).
@@ -164,23 +172,28 @@ the EXE.
 
 ### Custom paths
 
-```powershell
-./build.ps1 -GameDirectory "E:/Games/My Disc Dump" -SdkDirectory "E:/SDKs/rexglue"
-./run.ps1 -GameDirectory "E:/Games/My Disc Dump"
+```sh
+python tools.py build --game-directory "E:/Games/My Disc Dump" --sdk-directory "E:/SDKs/rexglue"
+python tools.py run --game-directory "E:/Games/My Disc Dump"
 ```
 
-| Script | Path parameters |
+| Command after `python tools.py` | Path parameters |
 | --- | --- |
-| `prepare-game.ps1` | `-InputPath`, `-Destination`, `-ExtractXiso` |
-| `build-sdk.ps1` | `-SourceDirectory`, `-InstallDirectory`, `-BuildDirectory`, `-LlvmDirectory`, `-PythonExecutable` |
-| `build.ps1` | `-GameDirectory`, `-SdkDirectory`, `-GeneratedDirectory`, `-BuildDirectory`, `-LlvmDirectory` |
-| `run.ps1` | `-GameDirectory`, `-UserDirectory`, `-CacheDirectory`, `-BuildDirectory` |
+| `import-game` | `--input`, `--destination`, `--extract-xiso` |
+| `sdk` | `--source-directory`, `--install-directory`, `--build-directory`, `--llvm-directory` |
+| `build` | `--game-directory`, `--sdk-directory`, `--generated-directory`, `--build-directory`, `--llvm-directory` |
+| `run` | `--game-directory`, `--user-directory`, `--cache-directory`, `--build-directory` |
+| `launcher` | `--output`, `--sdk-directory`, `--llvm-directory` |
 
-Use the same `-BuildDirectory` for build and launch. Append runtime flags after
-path options, for example `./run.ps1 --lollipop_fps=60`.
+Use the same `--build-directory` for build and launch. Separate runtime flags with
+`--`, for example `python tools.py run -- --lollipop_fps=60`.
+Defaults are checkout-relative; explicit paths are relative to your current directory.
+Game build output is `out/build/<host>-release/`; SDK installs use
+`out/sdk-0.11.0/` on Windows and `out/sdk-0.11.0-<host>/` on other hosts.
+Use `python tools.py --help` or `python tools.py <command> --help` for all options.
 
 Direct CMake builds need `rexglue_DIR`, `LOLLIPOP_GAME_DIR`,
-`LOLLIPOP_GENERATED_DIR` and `LOLLIPOP_MANIFEST`. `build.ps1` writes a manifest
+`LOLLIPOP_GENERATED_DIR` and `LOLLIPOP_MANIFEST`. `python tools.py build` writes a manifest
 with the chosen paths into its build directory.
 
 ## Files and logs
@@ -223,22 +236,15 @@ Setup writes its log to `out/launcher/latest.log` in the installation folder.
 
 ### Manual builds
 
-- **Missing compiler.** Check the [required tools](#requirements). If LLVM is installed elsewhere, pass its path with `-LlvmDirectory`.
-- **Paths point to an old checkout.** Rerun `build.ps1`. If you moved the SDK, build it in a fresh build directory.
+- **Missing compiler.** Check the [required tools](#requirements). If LLVM is installed elsewhere, pass its path with `--llvm-directory`.
+- **Paths point to an old checkout.** Rerun `python tools.py build`. If you moved the SDK, build it in a fresh build directory.
 - **Ninja keeps regenerating `build.ninja`.** Check Windows date and time synchronization. Files dated in the future can trigger this loop.
 
 If an SDK patch fails to apply, build in fresh directories to keep the existing checkout intact.
 
-```powershell
-./build-sdk.ps1 -SourceDirectory out/tools/rexglue-clean -BuildDirectory out/build/sdk-clean
-./build.ps1
-```
-
-If PowerShell blocks a script, use a process-local execution-policy override.
-
-```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File ./build.ps1
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./launcher/build.ps1
+```sh
+python tools.py sdk --source-directory out/tools/rexglue-clean --build-directory out/build/sdk-clean
+python tools.py build
 ```
 
 ## Updating or removing an installation

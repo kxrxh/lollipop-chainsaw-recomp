@@ -9,7 +9,7 @@ use actions::handle;
 use events::receive;
 use pages::{refresh_costumes, refresh_home};
 use settings_page::{refresh_fields, reload_settings};
-use updates::{check_release, set_notes};
+use updates::check_release;
 
 use crate::{
     dlc, files, game, notes, platform,
@@ -133,10 +133,6 @@ pub fn create(
     reload_settings(&window, &mut state.borrow_mut());
     refresh_home(&window, &mut state.borrow_mut());
     refresh_costumes(&window, &state.borrow());
-    set_notes(
-        &window,
-        "Release notes are loaded from the latest stable GitHub release.",
-    );
     let weak = window.as_weak();
     let action_state = state.clone();
     let action_tx = tx.clone();

@@ -53,3 +53,5 @@ launcher-data/
 Thumbs.db
 
 /launcher/target/
+__pycache__/
+*.pyc
