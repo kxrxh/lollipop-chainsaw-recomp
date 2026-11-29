@@ -14,7 +14,7 @@ Install Rust 1.95 or newer with Cargo and the platform's native build tools.
 For a Windows player package, run the commands above with the MSVC Rust toolchain.
 Output: `out/launcher/Lollipop Chainsaw Launcher.exe`, containing the patched
 ReXGlue SDK, runtime DLLs, minimal LLVM 20.1.8, source kit and dependency notices.
-Players do not need Rust or .NET installed.
+Players do not need Visual Studio, LLVM, Rust or .NET installed.
 
 Cargo dependencies are recorded in `launcher/Cargo.lock`. Pass
 `-SdkDirectory <folder>` for an existing patched SDK, or
@@ -56,12 +56,12 @@ self-update remain unavailable until native game tools and release packages exis
 version. Stable release tags use `vMAJOR.MINOR.PATCH`; development builds use `-dev`.
 
 Setup installs the launcher in the game folder. Create a desktop shortcut during
-setup or from **Game → Maintenance & shortcuts → Desktop shortcut**. The shortcut opens the
+setup or from **Game → Launch from your desktop → Create shortcut**. The shortcut opens the
 launcher; select **Play** to start the game.
 
 The selected game folder is saved in `launcher-data/game-location.txt` beside the
-launcher. A launcher inside an installation uses that game folder. Older preferences
-are imported from LocalAppData. Use **Locate game** if the saved folder has moved.
+launcher. A launcher inside an installation uses that game folder.
+Use **Locate game** to select an installation or if the saved folder has moved.
 
 ### Portable player setup
 

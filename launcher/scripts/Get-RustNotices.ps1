@@ -31,9 +31,16 @@ foreach ($package in $packages) {
 $sysroot = & rustc --print sysroot
 if ($LASTEXITCODE -ne 0) { throw 'Could not locate the Rust runtime notices.' }
 foreach ($name in 'COPYRIGHT','LICENSE-MIT','LICENSE-APACHE') {
-    $file = Join-Path $sysroot "share/doc/rust/$name"
-    if (-not [IO.File]::Exists($file)) { $file = Join-Path $sysroot $name }
-    if (-not [IO.File]::Exists($file)) { throw "Rust runtime notice is missing: $name. Install the rust-docs component before packaging." }
+    $current = switch ($name) {
+        'COPYRIGHT' { 'COPYRIGHT.html' }
+        'LICENSE-MIT' { 'licenses/MIT.txt' }
+        'LICENSE-APACHE' { 'licenses/Apache-2.0.txt' }
+    }
+    $file = @("share/doc/rust/$name", $name, "share/doc/rust/$current") |
+        ForEach-Object { Join-Path $sysroot $_ } |
+        Where-Object { [IO.File]::Exists($_) } |
+        Select-Object -First 1
+    if (-not $file) { throw "Rust runtime notice is missing: $name. Install the rust-docs component before packaging." }
     [void]$text.AppendLine("`n--- Rust runtime / $name ---")
     [void]$text.AppendLine([IO.File]::ReadAllText($file))
 }

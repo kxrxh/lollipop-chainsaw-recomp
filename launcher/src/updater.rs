@@ -10,6 +10,37 @@ use std::{
     process::Command,
 };
 
+const SHORTCUT_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+$desktop = [Environment]::GetFolderPath('DesktopDirectory')
+if (-not [IO.Directory]::Exists($desktop)) { throw 'Your desktop folder could not be found.' }
+$target = $env:LOLLIPOP_SHORTCUT_TARGET
+$directory = $env:LOLLIPOP_SHORTCUT_DIRECTORY
+$path = [IO.Path]::Combine($desktop,'Lollipop Chainsaw Recomp.lnk')
+$temporary = [IO.Path]::Combine($desktop,[Guid]::NewGuid().ToString('N') + '.lnk')
+$shell = New-Object -ComObject WScript.Shell
+try {
+    if ([IO.File]::Exists($path)) {
+        $old = $shell.CreateShortcut($path)
+        $previous = $old.TargetPath
+        [Runtime.InteropServices.Marshal]::FinalReleaseComObject($old) | Out-Null
+        if ($previous -ine $target) { throw 'A different desktop shortcut already uses this name. Rename it, then try again.' }
+    }
+    $shortcut = $shell.CreateShortcut($temporary)
+    $shortcut.TargetPath = $target
+    $shortcut.Arguments = ''
+    $shortcut.WorkingDirectory = $directory
+    $shortcut.IconLocation = $target + ',0'
+    $shortcut.Description = 'Open the Lollipop Chainsaw Recomp launcher'
+    $shortcut.Save()
+    [Runtime.InteropServices.Marshal]::FinalReleaseComObject($shortcut) | Out-Null
+    if ([IO.File]::Exists($path)) { [IO.File]::Replace($temporary,$path,[NullString]::Value) } else { [IO.File]::Move($temporary,$path) }
+} finally {
+    if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
+    [Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) | Out-Null
+}
+"#;
+
 pub const FINISH: &str = "--finish-launcher-update";
 pub struct Request {
     pub target: PathBuf,
@@ -55,12 +86,14 @@ fn powershell(script: &str) -> Command {
         .unwrap_or_else(|| PathBuf::from("C:/Windows"))
         .join("System32/WindowsPowerShell/v1.0/powershell.exe");
     let mut command = Command::new(path);
+    let script =
+        format!("trap {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}\n{script}");
     command.args([
         "-NoLogo",
         "-NoProfile",
         "-NonInteractive",
         "-Command",
-        script,
+        &script,
     ]);
     #[cfg(windows)]
     {
@@ -179,36 +212,10 @@ pub fn create_shortcut(destination: &Path, executable: &Path) -> Result<()> {
         crate::game::install_launcher(executable, destination)?;
     }
     let target = destination.join(platform::LAUNCHER_NAME);
-    let output = powershell(r#"
-$ErrorActionPreference = 'Stop'
-$desktop = [Environment]::GetFolderPath('DesktopDirectory')
-if (-not [IO.Directory]::Exists($desktop)) { throw 'Your desktop folder could not be found.' }
-$target = $env:LOLLIPOP_SHORTCUT_TARGET
-$directory = $env:LOLLIPOP_SHORTCUT_DIRECTORY
-$path = [IO.Path]::Combine($desktop,'Lollipop Chainsaw Recomp.lnk')
-$temporary = [IO.Path]::Combine($desktop,[Guid]::NewGuid().ToString('N') + '.lnk')
-$shell = New-Object -ComObject WScript.Shell
-try {
-    if ([IO.File]::Exists($path)) {
-        $old = $shell.CreateShortcut($path)
-        $previous = $old.TargetPath
-        [Runtime.InteropServices.Marshal]::FinalReleaseComObject($old) | Out-Null
-        if ($previous -ine $target -and $previous -ine [IO.Path]::Combine($directory,'Play Lollipop Chainsaw.exe')) { throw 'A different desktop shortcut already uses this name. Rename it, then try again.' }
-    }
-    $shortcut = $shell.CreateShortcut($temporary)
-    $shortcut.TargetPath = $target
-    $shortcut.Arguments = ''
-    $shortcut.WorkingDirectory = $directory
-    $shortcut.IconLocation = $target + ',0'
-    $shortcut.Description = 'Open the Lollipop Chainsaw Recomp launcher'
-    $shortcut.Save()
-    [Runtime.InteropServices.Marshal]::FinalReleaseComObject($shortcut) | Out-Null
-    if ([IO.File]::Exists($path)) { [IO.File]::Replace($temporary,$path,$null) } else { [IO.File]::Move($temporary,$path) }
-} finally {
-    if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
-    [Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) | Out-Null
-}
-"#).env("LOLLIPOP_SHORTCUT_TARGET",target).env("LOLLIPOP_SHORTCUT_DIRECTORY",destination).output()?;
+    let output = powershell(SHORTCUT_SCRIPT)
+        .env("LOLLIPOP_SHORTCUT_TARGET", target)
+        .env("LOLLIPOP_SHORTCUT_DIRECTORY", destination)
+        .output()?;
     ensure!(
         output.status.success(),
         "Couldn't create the desktop shortcut. {}",
@@ -224,4 +231,74 @@ pub fn replace_verified(source: &Path, target: &Path, hash: &str) -> Result<()> 
         "The downloaded launcher changed before replacement. The current launcher was kept."
     );
     files::atomic_write(target, &bytes)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    #[test]
+    fn shortcuts_keep_other_targets_and_can_update_the_current_launcher() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = crate::platform::canonical_path(temp.path()).unwrap();
+        let target = root.join(crate::platform::LAUNCHER_NAME);
+        let retired = root.join("Play Lollipop Chainsaw.exe");
+        let link = root.join("Lollipop Chainsaw Recomp.lnk");
+        std::fs::write(&target, "current launcher").unwrap();
+        std::fs::write(&retired, "retired launcher").unwrap();
+        let output = super::powershell(
+            r#"$shell = New-Object -ComObject WScript.Shell
+$shortcut = $shell.CreateShortcut($env:LOLLIPOP_TEST_LINK)
+$shortcut.TargetPath = $env:LOLLIPOP_TEST_RETIRED
+$shortcut.Save()
+"#,
+        )
+        .env("LOLLIPOP_TEST_LINK", &link)
+        .env("LOLLIPOP_TEST_RETIRED", &retired)
+        .output()
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let original = std::fs::read(&link).unwrap();
+        let script = super::SHORTCUT_SCRIPT.replace(
+            "[Environment]::GetFolderPath('DesktopDirectory')",
+            "$env:LOLLIPOP_TEST_DESKTOP",
+        );
+        let run = || {
+            super::powershell(&script)
+                .env("LOLLIPOP_TEST_DESKTOP", &root)
+                .env("LOLLIPOP_SHORTCUT_TARGET", &target)
+                .env("LOLLIPOP_SHORTCUT_DIRECTORY", &root)
+                .output()
+                .unwrap()
+        };
+        let output = run();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("different desktop shortcut"));
+        assert_eq!(std::fs::read(&link).unwrap(), original);
+        std::fs::remove_file(&link).unwrap();
+        for _ in 0..2 {
+            let output = run();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(link.is_file());
+        }
+    }
+
+    #[test]
+    fn powershell_errors_keep_the_reason_without_a_stack_trace() {
+        let output =
+            super::powershell("throw 'A different desktop shortcut already uses this name.'")
+                .output()
+                .unwrap();
+        assert!(!output.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr).trim(),
+            "A different desktop shortcut already uses this name."
+        );
+    }
 }

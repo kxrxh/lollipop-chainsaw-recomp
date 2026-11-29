@@ -37,7 +37,7 @@ std::span<const pc_setting> pc_settings() {
        1,
        {{"0", "Original"}, {"256", "256 x 256"}, {"512", "512 x 512"}, {"1024", "1024 x 1024"}}},
       {"lollipop_fps", "Frame rate", "Maximum frame rate.", "60", 1,
-       {{"30", "Original  /  30 FPS"}, {"60", "60 FPS"}, {"90", "90 FPS"}, {"120", "120 FPS"}}},
+       {{"30", "Original  /  30 FPS"}, {"60", "60 FPS"}}},
       {"present_dither", "Color dithering", "Reduces color banding.", "false", 1,
        {{"false", "Off"}, {"true", "On"}}},
       {"lollipop_film_grain", "Film grain", "Shows the original grain in rendered scenes.", "true", 5,
@@ -135,12 +135,27 @@ bool save_pc_settings(const std::filesystem::path& path, const pc_values& values
     for (const auto& [name, value] : values)
       file << name << " = " << std::quoted(value) << '\n';
     file.close();
-    if (!file || !MoveFileExW(temporary.c_str(), path.c_str(),
-                             MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    if (!file) {
       error = "Could not save settings. Check that your user folder is writable.";
       return false;
     }
-    return true;
+    for (unsigned attempt = 0;; ++attempt) {
+      if (MoveFileExW(temporary.c_str(), path.c_str(),
+                      MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        error.clear();
+        return true;
+      }
+      const auto code = GetLastError();
+      // Windows also reports Access denied while a reader temporarily blocks replacement.
+      if (attempt == 9 || (code != ERROR_SHARING_VIOLATION && code != ERROR_LOCK_VIOLATION &&
+                           code != ERROR_ACCESS_DENIED)) {
+        REXLOG_ERROR("Could not replace PC settings (Windows error {}): {}", code, path.string());
+        error = "Could not save settings. Previous settings were kept. Check that your user "
+                "folder is writable and the settings file is not locked.";
+        return false;
+      }
+      Sleep(25);
+    }
   } catch (const std::exception&) {
     error = "Could not save settings. Check that your user folder is writable.";
     return false;
@@ -179,6 +194,8 @@ void configure_pc_settings(const std::filesystem::path& path) {
         name = "lollipop_fps";
         value = value == "true" ? "60" : "30";
       }
+      if (name == "lollipop_fps" && (value == "90" || value == "120"))
+        value = "60";
       // Ignore the retired renderer setting without discarding other saved options.
       if (name == "lollipop_gpu_backend") {
         if ((value != "any" && value != "d3d12" && value != "vulkan") ||

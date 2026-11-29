@@ -52,7 +52,7 @@ Check that the installation folder is writable and that a launch argument or env
 
 ## Frame rate and display
 
-- **Frame rate.** The default is 60 FPS. You can switch to 30, 90 or 120 FPS during play. Physics, QTEs and cutscenes have limited testing above 60 FPS. Prerecorded movies may run at 30 FPS.
+- **Frame rate.** The default is 60 FPS. You can switch to the original 30 FPS during play. Old 90 and 120 FPS profile selections fall back to 60 FPS. Prerecorded movies may run at 30 FPS.
 - **Resolution.** Borderless fullscreen uses your desktop resolution. **Window resolution** sets the window size. **Render resolution** sets the resolution used to draw the game.
 - **Shadows.** **Original** keeps the game’s character shadows, normally capped at 128. The 256, 512 and 1024 settings add detail and increase GPU load. You can switch during play.
 

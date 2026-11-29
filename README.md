@@ -15,13 +15,17 @@ Download the [latest launcher](https://github.com/kxrxh/lollipop-chainsaw-recomp
 and run it. Requires Windows x64, internet for setup, and an ISO of the
 [supported Xbox 360 disc](docs/BUILDING.md#supported-game).
 
+Setup supplies the build tools. No separate Visual Studio, LLVM, Rust or .NET
+installation is needed.
+
 ## Updates
 
 When a new stable release is available, the launcher shows a notice at startup.
 Select the notice to open Updates; **Release notes** opens the notes in a dialog.
+A dot on the Updates icon stays visible while a launcher or game update is available.
 
 - To update the launcher, select **Updates → Update launcher**.
-- After updating the launcher, select **Updates → Update game** to apply its bundled game build.
+- If a game update is available, select **Updates → Update game**. The launcher shows your installed version and the available update.
 
 Updates keep your saves and settings.
 

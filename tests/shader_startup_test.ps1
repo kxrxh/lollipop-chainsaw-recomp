@@ -3,7 +3,8 @@ param(
     [string]$GameDirectory = (Join-Path $PSScriptRoot '../game'),
     [string]$BuildDirectory = (Join-Path $PSScriptRoot '../out/build/win-amd64-release'),
     [string]$OutputDirectory = (Join-Path $PSScriptRoot ('../out/shader-startup-' + [Guid]::NewGuid().ToString('N'))),
-    [switch]$Bindless
+    [switch]$Bindless,
+    [switch]$PrepareOnly
 )
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath($OutputDirectory)
@@ -19,22 +20,35 @@ foreach ($pass in @('cold', 'warm')) {
     $arguments = @(
         "--game_data_root=$game", "--user_data_root=$root/user", "--cache_root=$root/cache",
         "--log_file=$log", "--lollipop_shader_progress=$report", "--lollipop_test_directory=$control",
-        '--lollipop_gpu_backend=d3d12', '--render_target_path_d3d12=rov', '--store_shaders=true',
+        '--gpu.driver=d3d12', '--render_target_path_d3d12=rov', '--store_shaders=true',
         '--d3d12_pipeline_creation_threads=4', '--window_hidden=true', '--fullscreen=false', '--audio_mute=true'
     )
+    if ($PrepareOnly) { $arguments += '--ui.driver=none', '--lollipop_precompile_only=true' }
     if ($Bindless) { $arguments += '--gpu.d3d12.bindless=true' }
     $quoted = $arguments | ForEach-Object { '"' + $_ + '"' }
     $process = Start-Process -FilePath (Join-Path $build 'lollipop.exe') -ArgumentList $quoted -WindowStyle Hidden -PassThru
     try {
         $deadline = [DateTime]::UtcNow.AddMinutes(10)
         do {
-            if ($process.HasExited) { throw "$pass launch exited before gameplay; see $log" }
+            if ($process.HasExited -and -not $PrepareOnly) { throw "$pass launch exited before gameplay; see $log" }
             if ([DateTime]::UtcNow -ge $deadline) { throw "$pass launch timed out; see $log" }
             Start-Sleep -Milliseconds 250
             $status = if (Test-Path -LiteralPath $report) { Get-Content -LiteralPath $report -Raw }
             $text = if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Raw }
             if ($status -match '^\d+ \d+ [1-9]\d* ') { throw "Shader preparation failed; see $log" }
-        } until ($status -match '^\d+ \d+ 0 Complete\r?\n$' -and $text -match 'Frame output')
+            if ($PrepareOnly -and $process.HasExited -and $status -notmatch '^\d+ \d+ 0 Complete\r?\n$') {
+                throw "$pass shader preparation exited without completing; see $log"
+            }
+        } until ($status -match '^\d+ \d+ 0 Complete\r?\n$' -and
+                 $(if ($PrepareOnly) { $process.HasExited } else { $text -match 'Frame output' }))
+        if ($PrepareOnly) {
+            if (-not $process.WaitForExit(10000) -or $process.ExitCode -ne 0 -or
+                $text -match 'SDL video driver:|Frame output|Original game settings imported') {
+                throw "$pass background preparation opened the UI, started the game or failed; see $log"
+            }
+            Write-Output "$pass background preparation completed without opening a game window."
+            continue
+        }
         if ([regex]::Matches($text, 'Created \d+ graphics pipelines .*from the storage').Count -ne 1) {
             throw "Expected exactly one pipeline preparation before gameplay; see $log"
         }

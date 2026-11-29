@@ -38,6 +38,13 @@ public:
   lollipop_app() : TitleApp("lollipop", kPPCImageConfig) {}
 
 protected:
+  rex::AppSysRequirements GetRequirements() const override {
+    auto needs = TitleApp::GetRequirements();
+    if (settings::Query<bool>("lollipop_precompile_only"))
+      needs.ui = false;
+    return needs;
+  }
+
   rex::Result<void> OnConfigure(rex::SettingsRegistry& registry) override {
     settings::register_settings();
     constexpr auto layer = rex::SettingLayer::kTitle;
@@ -66,6 +73,8 @@ protected:
     const auto config = REX_PATHS().user_root.Get() / "pc-settings.toml";
     configure_pc_settings(config);
     configure_frame_rate();
+    if (settings::Query<bool>("lollipop_precompile_only"))
+      return rex::Ok();
     configure_keyboard_controls();
     configure_settings_fonts(&ui.GetFonts());
     register_cheats_hotkey(ui);
@@ -80,13 +89,14 @@ protected:
     try {
       const auto game = title.GetTitlePaths().game_root.Get();
       const auto cache = REX_PATHS().cache_root.Get();
-      install_game_ui_assets(title, game, cache);
-      install_live_prompt_updates(title);
-      set_game_ui_memory(title.GetMembase().GetBase());
-      rex::platform::SetCSVLogPath(settings::GetFlagByName("perf_log_csv"));
-      prefetch_recompiled_code();
-
       const bool prepare_only = settings::Query<bool>("lollipop_precompile_only");
+      if (!prepare_only) {
+        install_game_ui_assets(title, game, cache);
+        install_live_prompt_updates(title);
+        set_game_ui_memory(title.GetMembase().GetBase());
+        rex::platform::SetCSVLogPath(settings::GetFlagByName("perf_log_csv"));
+        prefetch_recompiled_code();
+      }
       const bool can_prepare = GetGraphics().GetDriverName() == "d3d12" &&
                                settings::Query<bool>("store_shaders") && !cache.empty() &&
                                settings::GetFlagByName("render_target_path_d3d12") == "rov";

@@ -13,10 +13,12 @@ for controls and known issues. Run commands from the repository folder.
 | `src/settings/` | PC settings and persistence |
 | `src/ui/` | Settings page, exit flow and shader loading |
 | `src/testing/` | Local control bridge |
-| `launcher/src/main.rs`, `launcher/src/ui.rs`, `launcher/ui/` | Rust startup, Slint UI and window interaction |
+| `launcher/src/main.rs`, `launcher/src/ui/`, `launcher/ui/` | Rust startup, Slint UI controller, pages, actions and worker events |
+| `launcher/src/game/` | Installation recovery, disc validation, game builds and launch commands |
 | `launcher/src/` | Installation, releases, persistence, build tools, settings and DLC |
 | `launcher/assets/` | Launcher artwork, shared app icon and dependency notices |
-| `launcher/scripts/`, `launcher/tests/` | Source-kit packaging, pinned SDK bootstrap and launcher checks |
+| `launcher/scripts/`, `launcher/tests/core/`, `launcher/tests/ui/` | Source-kit packaging, pinned SDK bootstrap, core checks and UI flows |
+| `launcher/src/ui/tests/`, `tests/CMakeLists.txt` | Controller regression checks and native test registration |
 | `scripts/`, `tests/` | Development tools and checks |
 
 Follow [AGENTS.md](../AGENTS.md). Regenerate `out/generated/` after manifest
@@ -54,15 +56,48 @@ Core checks use synthetic disc metadata, DLC packages, settings and installation
 folders; they never use player saves. The Slint test exercises navigation and
 settings, and renders all five pages and dialogs at 900×640, 1200×780 and 1600×1000 under
 `out/launcher/screenshots/`. Game operations are rejected on unsupported hosts.
-CMake's `lollipop_standalone_setup` test runs Cargo and passes the native settings
-loader through `LOLLIPOP_SETTINGS_TEST` for profile compatibility validation.
+CMake's `lollipop_standalone_setup` test runs Cargo. The separate
+`lollipop_launcher_native_settings` check passes the native settings loader through
+`LOLLIPOP_SETTINGS_TEST` for profile compatibility validation.
+
+The `core` and `ui` Cargo suites group tests by responsibility under `launcher/tests/`.
+Shared fixtures stay in each suite's `main.rs`; controller tests live beside the UI
+implementation. Run one group with `cargo test --locked --manifest-path launcher/Cargo.toml --test core settings::`
+or `--test ui updates::`. Native checks are registered in `tests/CMakeLists.txt`;
+player builds omit that file and disable `BUILD_TESTING`.
+
+After packaging the SDK and compiler, verify the player build tools from an empty
+cache without discovering installed Visual Studio, Windows SDK, CMake or Ninja:
+
+```powershell
+$env:LOLLIPOP_BUNDLE_WINDOWS = '1'
+cargo test --locked --manifest-path launcher/Cargo.toml --lib toolchain::tests::packaged_tools_build_without_installed_development_tools -- --ignored --nocapture
+Remove-Item Env:LOLLIPOP_BUNDLE_WINDOWS
+```
+
+This opt-in check downloads the pinned packages, builds and runs a C++23 program
+using Windows resources and the bundled SDK, and keeps evidence under
+`out/launcher/toolchain-smoke-*/`. It requires internet access; routine tests skip it.
+
+Set `LOLLIPOP_IGNORE_INSTALLED_TOOLS=1` to force launcher setup to use bundled LLVM
+and pinned downloads instead of discovering installed development tools. The
+opt-in `ui::tests::installation::full_fresh_iso_installation_downloads_builds_and_plays`
+test exercises the actual Install and Play actions. Build its test runner with
+`LOLLIPOP_BUNDLE_WINDOWS=1`, then run it with `--ignored --nocapture` and set
+`LOLLIPOP_TEST_ISO`, `LOLLIPOP_TEST_INSTALL_ROOT` (a new folder), and
+`LOLLIPOP_TEST_LAUNCHER` (the packaged launcher executable). It keeps its isolated
+installation, setup log, game log and frame capture for inspection.
+
+Installation paths support spaces and square brackets. The launcher fixes CMake's
+compiler-module glob escaping in its private package without modifying installed
+tools. Repair refreshes CMake caches left with an unidentified compiler.
 
 Launcher builds use `out/build/game-compile/` and the stable source copy in
 `out/source/`. Unchanged sources and manifests retain their timestamps. ReXGlue
 skips unchanged translations; Ninja reuses objects and precompiled headers. Fixed
 SDK/compiler archive timestamps keep package cache paths stable. CMake starts fresh
-only when migrating an older source path. Automatic regeneration is disabled for
-launcher builds to avoid loops from archived timestamps.
+when source or compiler paths change, or compiler detection failed. Automatic
+regeneration is disabled for launcher builds to avoid loops from archived timestamps.
 
 Runtime files are staged in `out/build/game-staging/` and checked before replacing
 the playable build. Recovery records in `out/launcher/` protect directory swaps.
@@ -163,6 +198,10 @@ Run `./tests/shader_startup_test.ps1 -GameDirectory <disc> -BuildDirectory <buil
 to check automatic preparation with a new cache and isolated saves, then a warm
 relaunch. It checks that preparation runs only once per launch and captures a
 guest frame after the handoff. Evidence stays under a unique `out/` directory.
+Add `-PrepareOnly` to check cold and warm background preparation, including successful
+completion without starting the UI or guest gameplay.
+Builds advertise this mode with `shader-precompile-headless-v1.ready`. The launcher
+uses a hidden window for older builds that only have `shader-precompile-v1.ready`.
 
 `assets/shaders/pipelines.txt` stores pipeline state and shader fingerprints.
 Programs come from the user's disc or executable, except the engine loading copy

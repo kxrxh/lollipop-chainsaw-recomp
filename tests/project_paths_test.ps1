@@ -59,15 +59,19 @@ try {
     } finally { Pop-Location }
     if (-not (Test-Path -LiteralPath $installer)) { throw 'Standalone launcher was not published.' }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $archive = [IO.Compression.ZipFile]::OpenRead("$root/out/launcher/kit.zip")
+    $kit = Get-ChildItem -LiteralPath "$root/out/launcher/cargo/x86_64-pc-windows-msvc/release/build" -Filter kit.zip -File -Recurse |
+        Where-Object FullName -Match '[/\\]lollipop-launcher(?:-|[/\\])' |
+        Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+    if (-not $kit) { throw 'The Rust launcher source kit was not generated.' }
+    $archive = [IO.Compression.ZipFile]::OpenRead($kit.FullName)
     try {
         foreach ($name in 'CMakeLists.txt','launcher/assets/lollipop.ico','src/main.cpp','VERSION','THIRD_PARTY.md',
-                          'launcher/assets/LICENSE.Markdig','launcher/assets/LICENSE.NET',
+                          'launcher/assets/LICENSE.Slint','launcher/assets/LICENSE.Fluent',
                           'launcher/assets/LICENSE.LLVM','launcher/assets/LICENSE.Clang','launcher/assets/LICENSE.LLD',
                           'patches/rexglue-input.patch','patches/rexglue-game.patch') {
             if (-not $archive.GetEntry($name)) { throw "Game source kit is missing $name" }
         }
-        if ($archive.Entries.FullName -match '^(game|user|cache|out|generated|tests|launcher/tests)/|\.ps1$|\.cs$|\.xaml$|default\.xex$') {
+        if ($archive.Entries.FullName -match '^(game|user|cache|out|generated|tests|launcher/tests)/|\.ps1$|\.(?:cs|csproj|xaml)$|default\.xex$|launcher/assets/(?:LICENSE\.(?:NET|Markdig)|NOTICES\.NET)$') {
             throw 'Launcher payload contains private data, tests or development scripts'
         }
         $playerSource = Join-Path $temporary 'player source kit'
@@ -98,7 +102,7 @@ try {
         }
     }
     $commands = (& $tools.Ninja -C $playerBuild -t commands lollipop lollipop_shader_tool lollipop_dlc_tool) -join "`n"
-    if ($LASTEXITCODE -ne 0 -or $commands -match 'tests[/\\][a-z_]+_test\.(cpp|cs)|header-check|setup_test\.cs') {
+    if ($LASTEXITCODE -ne 0 -or $commands -match 'tests[/\\][a-z_]+_test\.cpp|header-check') {
         throw 'Player compilation plan includes developer tests.'
     }
 } finally {

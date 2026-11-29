@@ -5,6 +5,7 @@
 #include <iterator>
 #include <memory>
 #include <stdexcept>
+#include <windows.h>
 
 #include <rex/path_settings.h>
 
@@ -12,8 +13,34 @@
 
 #include "settings_fixture.h"
 
+namespace {
+using move_file = decltype(&MoveFileExW);
+std::unique_ptr<void, decltype(&CloseHandle)> held_settings(nullptr, CloseHandle);
+unsigned replace_calls = 0, release_after = 0;
+DWORD forced_error = 0;
+
+BOOL WINAPI replace_settings(LPCWSTR from, LPCWSTR to, DWORD flags) {
+  ++replace_calls;
+  if (release_after && replace_calls == release_after)
+    held_settings.reset();
+  if (forced_error) {
+    SetLastError(forced_error);
+    return FALSE;
+  }
+  static const auto replace =
+      reinterpret_cast<move_file>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "MoveFileExW"));
+  return replace(from, to, flags);
+}
+} // namespace
+
+// Observe this executable's Win32 call so the lock can be released on a known attempt.
+extern "C" {
+move_file __imp_MoveFileExW = replace_settings;
+}
+
 static void check(bool value, const char* message) {
-  if (!value) throw std::runtime_error(message);
+  if (!value)
+    throw std::runtime_error(message);
 }
 
 using lollipop::pc_settings;
@@ -42,16 +69,57 @@ int main(int argc, char** argv) try {
     check(values.at(name) == "true" && lollipop::settings::Query<bool>(name),
           "Missing effect settings preserve the original rendering");
   const std::filesystem::path path = argv[1];
+  if (argc == 3 && std::string_view(argv[2]) == "--save-locks") {
+    std::string error;
+    check(save_pc_settings(path, values, error), "Create the initial settings file");
+    auto read = [&] {
+      std::ifstream file(path);
+      return std::string(std::istreambuf_iterator<char>(file), {});
+    };
+    auto lock = [&] {
+      const auto handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+      check(handle != INVALID_HANDLE_VALUE, "Hold a settings reader without delete sharing");
+      held_settings.reset(handle);
+      replace_calls = 0;
+    };
+    const auto original = read();
+    values["lollipop_fps"] = "30";
+    lock();
+    release_after = 4;
+    check(save_pc_settings(path, values, error), "Saving must survive a temporary reader lock");
+    check(replace_calls >= 4 && error.empty() &&
+              read().find("lollipop_fps = \"30\"") != std::string::npos,
+          "One save publishes the new settings after the lock clears");
+    check(read() != original, "The requested changes were saved");
+    const auto saved = read();
+    values["lollipop_fps"] = "60";
+    lock();
+    release_after = 0;
+    check(!save_pc_settings(path, values, error) && replace_calls == 10,
+          "A persistent lock stops after the bounded retry budget");
+    check(read() == saved, "A persistent lock preserves the previous file");
+    held_settings.reset();
+    forced_error = ERROR_DISK_FULL;
+    replace_calls = 0;
+    check(!save_pc_settings(path, values, error) && replace_calls == 1 && read() == saved,
+          "Permanent errors preserve the previous file without retrying");
+    forced_error = 0;
+    check(save_pc_settings(path, values, error) && error.empty(),
+          "A later successful save clears the previous error");
+    return 0;
+  }
   if (argc == 3 && std::string_view(argv[2]) == "--launcher-profile") {
     configure_pc_settings(path);
-    const pc_values expected{{"window_width", "1920"},       {"window_height", "1080"},
-                             {"fullscreen", "false"},        {"vsync", "false"},
-                             {"present_letterbox", "false"}, {"resolution_scale", "3"},
-                             {"swap_post_effect", "fxaa"},   {"anisotropic_override", "4"},
-                             {"lollipop_fps", "90"},         {"present_dither", "true"},
-                             {"lollipop_music_volume", "6"}, {"lollipop_shadow_resolution", "512"},
-                             {"lollipop_film_grain", "false"}, {"lollipop_depth_of_field", "true"},
-                             {"lollipop_vignette", "false"}};
+    const pc_values expected{
+        {"window_width", "1920"},         {"window_height", "1080"},
+        {"fullscreen", "false"},          {"vsync", "false"},
+        {"present_letterbox", "false"},   {"resolution_scale", "3"},
+        {"swap_post_effect", "fxaa"},     {"anisotropic_override", "4"},
+        {"lollipop_fps", "60"},           {"present_dither", "true"},
+        {"lollipop_music_volume", "6"},   {"lollipop_shadow_resolution", "512"},
+        {"lollipop_film_grain", "false"}, {"lollipop_depth_of_field", "true"},
+        {"lollipop_vignette", "false"}};
     for (const auto& [name, value] : expected)
       check(lollipop::settings::GetFlagByName(name) == value,
             ("Launcher setting not applied: " + name + " = " +
@@ -84,12 +152,17 @@ int main(int argc, char** argv) try {
     const bool duplicate = std::string_view(argv[2]) == "--duplicate";
     const bool legacy60 = std::string_view(argv[2]) == "--legacy-60";
     const bool precedence = std::string_view(argv[2]) == "--fps-precedence";
+    const bool retired =
+        std::string_view(argv[2]) == "--retired-90" || std::string_view(argv[2]) == "--retired-120";
     if (precedence)
-      lollipop::settings::SetFlagFromCommandLine("lollipop_fps", "120");
+      lollipop::settings::SetFlagFromCommandLine("lollipop_fps", "60");
     {
       std::ofstream file(path);
       file << "vsync = \"false\"\n";
       if (duplicate) file << "lollipop_music_volume = \"6\"\nlollipop_music_volume = \"4\"\n";
+      else if (retired)
+        file << "lollipop_fps = \"" << (std::string_view(argv[2]) == "--retired-90" ? "90" : "120")
+             << "\"\n";
       else file << "lollipop_60fps = \"" << (legacy60 ? "true" : "false") << "\"\n";
     }
     configure_pc_settings(path);
@@ -99,9 +172,10 @@ int main(int argc, char** argv) try {
                   lollipop::settings::Source::kDefault,
           "Missing game settings stay eligible for native import; duplicate profiles cannot "
           "partially apply");
-    check(lollipop::settings::GetFlagByName("lollipop_fps") == (precedence              ? "120"
-                                                                : legacy60 || duplicate ? "60"
-                                                                                        : "30"),
+    check(lollipop::settings::GetFlagByName("lollipop_fps") == (precedence ? "60"
+                                                                : legacy60 || duplicate || retired
+                                                                    ? "60"
+                                                                    : "30"),
           "Legacy FPS profiles migrate; explicit FPS launch flag wins");
     return 0;
   }
@@ -119,7 +193,7 @@ int main(int argc, char** argv) try {
 
   std::string error;
   check(save_pc_settings(path, values, error), "Can write settings");
-  for (const char* fps : {"30", "60", "90", "120"}) {
+  for (const char* fps : {"30", "60"}) {
     auto selected = values;
     selected["lollipop_fps"] = fps;
     check(save_pc_settings(path, selected, error), "All frame limits can be saved");
@@ -140,6 +214,8 @@ int main(int argc, char** argv) try {
       {"lollipop_music_volume", "5.5"},
       {"lollipop_subtitles", "maybe"},
       {"lollipop_fps", "45"},
+      {"lollipop_fps", "90"},
+      {"lollipop_fps", "120"},
       {"lollipop_fps", "121"},
       {"lollipop_fps", "90.5"},
       {"lollipop_shadow_resolution", "-1"},

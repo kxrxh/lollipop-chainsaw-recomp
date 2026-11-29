@@ -2,6 +2,7 @@ use crate::{
     packages,
     tools::{Package, Tools},
 };
+mod cmake;
 use anyhow::{Context, Result};
 use std::{
     env, fs,
@@ -93,12 +94,28 @@ pub fn prepare(
     destination: &Path,
     runtime: &Path,
 ) -> Result<Toolchain> {
+    let discover_installed = env::var_os("LOLLIPOP_IGNORE_INSTALLED_TOOLS").as_deref()
+        != Some(std::ffi::OsStr::new("1"));
+    prepare_with_discovery(tools, cache, destination, runtime, discover_installed)
+}
+
+fn prepare_with_discovery(
+    tools: &mut Tools,
+    cache: &Path,
+    destination: &Path,
+    runtime: &Path,
+    discover_installed: bool,
+) -> Result<Toolchain> {
     crate::platform::require_game_support()?;
     fs::create_dir_all(cache)?;
-    let inherited = env::var_os("PATH").unwrap_or_default();
+    let inherited = if discover_installed {
+        env::var_os("PATH").unwrap_or_default()
+    } else {
+        Default::default()
+    };
     let mut search = vec![runtime.to_owned()];
     let mut visual_studios = Vec::new();
-    if let Some(program_files) = env::var_os("ProgramFiles(x86)") {
+    if discover_installed && let Some(program_files) = env::var_os("ProgramFiles(x86)") {
         let finder =
             PathBuf::from(program_files).join("Microsoft Visual Studio/Installer/vswhere.exe");
         if finder.is_file()
@@ -132,8 +149,12 @@ pub fn prepare(
     search.extend(env::split_paths(&inherited));
     tools.env.insert("PATH".into(), env::join_paths(search)?);
     let compiler = packages::install_compiler(tools, cache)?;
-    let cmake = get_tool(tools, &C_MAKE, cache)?;
-    let ninja = get_tool(tools, &NINJA, cache)?;
+    let cmake = cmake::prepare(tools, cache, discover_installed)?;
+    let ninja = if discover_installed {
+        get_tool(tools, &NINJA, cache)?
+    } else {
+        tools.get(&NINJA, cache, None)?
+    };
     let mut vcs = Vec::new();
     for vs in &visual_studios {
         if let Ok(entries) = fs::read_dir(vs.join("VC/Tools/MSVC")) {
@@ -165,8 +186,9 @@ pub fn prepare(
     let sdk: Option<PathBuf> = None;
     #[cfg(windows)]
     {
-        if let Ok(roots) = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
-            .open_subkey("SOFTWARE\\Microsoft\\Windows Kits\\Installed Roots")
+        if discover_installed
+            && let Ok(roots) = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
+                .open_subkey("SOFTWARE\\Microsoft\\Windows Kits\\Installed Roots")
             && let Ok(path) = roots.get_value::<String, _>("KitsRoot10")
         {
             let candidate = PathBuf::from(path);
@@ -301,3 +323,6 @@ pub fn prepare(
         arguments,
     })
 }
+
+#[cfg(all(test, windows))]
+mod tests;

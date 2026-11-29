@@ -24,8 +24,7 @@ struct game_options final : rex::SettingOwner {
               rex::Allowed{"0", "256", "512", "1024"});
   REX_SETTING(bool, legacy_60fps, true, "Legacy 30/60 FPS switch; use lollipop_fps instead",
               rex::kRestart);
-  REX_SETTING(int32_t, fps, 60, "Frame limit: 30, 60, 90 or 120 FPS",
-              rex::Allowed{"30", "60", "90", "120"});
+  REX_SETTING(int32_t, fps, 60, "Frame limit: 30 or 60 FPS", rex::Allowed{"30", "60"});
   REX_SETTING(std::string, tick_trace_csv, "", "Opt-in candidate engine Tick timing log",
               rex::kStartupOnly);
   REX_SETTING(std::string, test_directory, "", "Opt-in local console and controller test directory",

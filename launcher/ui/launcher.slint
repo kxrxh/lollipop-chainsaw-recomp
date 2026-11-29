@@ -78,6 +78,7 @@ component ActionButton inherits Rectangle {
 component IconButton inherits Rectangle {
     in property <image> icon;
     in property <string> label;
+    in property <string> description;
     in property <bool> active: false;
     in property <bool> enabled: true;
     in property <string> caption;
@@ -89,7 +90,7 @@ component IconButton inherits Rectangle {
     opacity: root.enabled ? 1 : 0.4;
     forward-focus: focus;
     accessible-enabled: root.enabled;
-    accessible-role: button; accessible-label: root.label;
+    accessible-role: button; accessible-label: root.label; accessible-description: root.description;
     accessible-action-default => { if root.enabled { root.clicked(); } }
     Image { x: (parent.width - self.width) / 2; y: root.caption == "" ? (parent.height - self.height) / 2 : (parent.height - 44px) / 2; width: 18px; height: 18px; source: root.icon; colorize: root.active ? #ff91c3 : #e0d6e3; }
     if root.caption != "": Text { y: (parent.height - 44px) / 2 + 27px; width: parent.width; text: root.caption; color: root.active ? #ffb2d4 : #d1c5d4; font-size: 11px; font-weight: root.active ? 600 : 400; horizontal-alignment: center; }
@@ -99,7 +100,7 @@ component IconButton inherits Rectangle {
 }
 component BodyText inherits Text { vertical-stretch: 0; color: #bcb3c4; font-size: 13px; wrap: word-wrap; }
 component PageTitle inherits Text { vertical-stretch: 0; color: #f5f3f7; font-size: 24px; font-weight: 600; }
-component UpdateRow inherits Rectangle {
+component ActionRow inherits Rectangle {
     in property <string> title;
     in property <string> version;
     in property <string> hint;
@@ -109,15 +110,15 @@ component UpdateRow inherits Rectangle {
     in property <bool> primary;
     callback clicked();
     background: transparent;
-    min-height: 104px;
+    min-height: root.version == "" ? 80px : 104px;
     HorizontalLayout { padding-top: 16px; padding-bottom: 16px; spacing: 24px;
         VerticalLayout { alignment: center; spacing: 6px;
             Text { text: root.title; color: #f5f3f7; font-size: 14px; font-weight: 600; vertical-stretch: 0; }
-            BodyText { text: root.version; color: #ded6e3; }
+            if root.version != "": BodyText { text: root.version; color: #ded6e3; }
             BodyText { text: root.hint; }
         }
         Rectangle { width: 160px; background: transparent;
-            ActionButton { y: (parent.height - self.height) / 2; width: parent.width; height: 40px; text: root.action-text; accessible-name: root.action-name; primary: root.primary; enabled: root.enabled; clicked => { root.clicked(); } }
+            ActionButton { y: (parent.height - self.height) / 2; width: parent.width; height: 40px; text: root.action-text; accessible-name: root.action-name; quiet: root.version == ""; primary: root.primary; enabled: root.enabled; clicked => { root.clicked(); } }
         }
     }
 }
@@ -141,7 +142,6 @@ export component MainWindow inherits Window {
     in-out property <bool> desktop-shortcut: true;
     in-out property <int> settings-tab: 0;
     property <bool> setup-details: false;
-    property <bool> maintenance-open: false;
     in-out property <bool> release-notes-open: false;
     property <int> help-topic: 0;
     in property <bool> busy;
@@ -154,6 +154,8 @@ export component MainWindow inherits Window {
     in property <bool> settings-dirty;
     in property <bool> primary-enabled: true;
     in property <bool> update-badge;
+    in property <bool> game-update-available;
+    out property <bool> updates-available: root.update-badge || root.game-update-available;
     in property <bool> update-notice;
     in property <string> update-notice-text;
     in property <string> destination: "Select a game folder";
@@ -203,13 +205,13 @@ export component MainWindow inherits Window {
                 IconButton { width: 76px; height: 76px; caption: "DLC"; icon: @image-url("icons/dlc.svg"); label: "DLC"; active: root.page == 2; enabled: root.interactive; clicked => { root.page = 2; } }
                 IconButton { width: 76px; height: 76px; caption: "Settings"; icon: @image-url("icons/settings.svg"); label: "Game settings"; active: root.page == 3; enabled: root.interactive; clicked => { root.page = 3; } }
                 Rectangle { background: transparent;
-                    updates-nav := IconButton { width: 76px; height: 76px; caption: "Updates"; icon: @image-url("icons/updates.svg"); label: "Updates"; active: root.page == 4; enabled: root.interactive; clicked => { root.page = 4; } }
-                    if root.update-badge: Rectangle { x: 56px; y: 12px; width: 8px; height: 8px; border-radius: 4px; background: #ff8fc1; }
+                    updates-nav := IconButton { width: 76px; height: 76px; caption: "Updates"; icon: @image-url("icons/updates.svg"); label: "Updates"; description: root.updates-available ? "Update available" : ""; active: root.page == 4; enabled: root.interactive; clicked => { root.page = 4; } }
+                    updates-dot := Rectangle { visible: root.updates-available; x: 46px; y: 10px; width: 10px; height: 10px; border-radius: 5px; background: #ff8fc1; border-width: 2px; border-color: #090c10; }
                 }
             }
         }
         help-nav := IconButton { x: 22px; y: parent.height - 100px; width: 76px; height: 76px; caption: "Help"; icon: @image-url("icons/help.svg"); label: "Help and support"; enabled: !root.modal-open; clicked => { root.help-open = true; } }
-        TouchArea { x: 96px; y: 0px; width: parent.width - 380px; height: 80px;
+        TouchArea { x: 96px; y: 0px; width: parent.width - 258px; height: 80px;
             moved => { if self.pressed { root.window-drag((self.mouse-x - self.pressed-x)/1px,(self.mouse-y - self.pressed-y)/1px); } }
             double-clicked => { root.window-action("maximize"); }
         }
@@ -218,10 +220,6 @@ export component MainWindow inherits Window {
             x: 124px; y: 54px; width: 290px; height: 30px; spacing: 3px;
             ActionButton { compact: true; elide: true; horizontal-stretch: 1; text: root.update-notice-text; enabled: root.interactive; clicked => { root.page = 4; } }
             IconButton { width: 28px; height: 28px; icon: @image-url("icons/close.svg"); label: "Dismiss update notice"; enabled: root.interactive; clicked => { root.action("dismiss-update"); } }
-        }
-        Rectangle { x: parent.width - 338px; y: 25px; width: 170px; height: 40px; border-radius: 22px; background: #090c10e6;
-            Rectangle { x: 16px; y: 17px; width: 6px; height: 6px; border-radius: 3px; background: root.ready ? #7fe3b0 : #ff85ba; }
-            Text { vertical-stretch: 0; x: 31px; width: parent.width - 40px; height: parent.height; text: root.status; color: #f5f3f7; font-size: 12px; vertical-alignment: center; overflow: elide; }
         }
         HorizontalLayout { x: parent.width - 162px; y: 21px; width: 144px; height: 48px; spacing: 0px;
             IconButton { icon: @image-url("icons/minimize.svg"); label: "Minimize"; enabled: !root.modal-open; clicked => { root.window-action("minimize"); } }
@@ -237,23 +235,34 @@ export component MainWindow inherits Window {
                     VerticalLayout { padding: 16px; spacing: 8px;
                         ActionButton { icon: @image-url("icons/manage.svg"); text: root.ready || root.repairable ? "Manage game" : "Set up your game"; detail: root.ready || root.repairable ? "Files, saves & maintenance" : "Choose a folder and your disc"; quiet: true; enabled: root.interactive; clicked => { root.page = 1; } }
                         ActionButton { icon: @image-url("icons/settings.svg"); text: "Game settings"; detail: "Display, quality & effects"; quiet: true; enabled: root.interactive; clicked => { root.page = 3; } }
-                        ActionButton { icon: @image-url("icons/updates.svg"); text: "Updates"; detail: root.update-badge ? "A new build is available" : "Launcher & game builds"; quiet: true; enabled: root.interactive; clicked => { root.page = 4; } }
+                        ActionButton { icon: @image-url("icons/updates.svg"); text: "Updates"; detail: root.updates-available ? "Update available" : "Launcher & game builds"; quiet: true; enabled: root.interactive; clicked => { root.page = 4; } }
                     }
                 }
             }
             if root.log-text != "": Rectangle { background: #12141ced; border-radius: 16px;
                 VerticalLayout { padding: 24px; spacing: 12px;
                     PageTitle { text: "Launcher log"; }
-                    TextEdit { text: root.log-text; read-only: true; font-family: "JetBrains Mono"; font-size: 11px; }
+                    BodyText { text: "Recent output. Open launcher log to view the complete file."; }
+                    TextEdit { text: root.log-text; wrap: no-wrap; read-only: true; font-family: "JetBrains Mono"; font-size: 11px; }
                 }
             }
             if root.page == 1 && root.log-text == "": Rectangle { background: #12141cf2; border-radius: 16px;
                 ScrollView { VerticalLayout { alignment: start; padding: 24px; spacing: 12px;
                     PageTitle { text: root.ready || root.repairable ? "Your game" : "Set up your game"; }
                     if !root.ready && !root.repairable: BodyText { text: root.game-supported ? "Choose a folder and your Xbox 360 disc." : "Setup unlocks with the native port. You can still locate an existing folder."; }
-                    if root.ready || root.repairable: VerticalLayout { spacing: 8px;
-                        Text { text: "Game folder"; color: #f5f3f7; font-weight: 600; vertical-stretch: 0; }
-                        ActionButton { text: root.destination; accessible-name: "Choose install folder"; trailing-text: "Browse"; elide: true; horizontal-stretch: 1; enabled: root.interactive; clicked => { root.action("choose-folder"); } }
+                    if root.ready || root.repairable: Rectangle { height: 108px; background: #201c29b0; border-radius: 12px; border-width: 1px; border-color: #534a5a60;
+                        VerticalLayout { padding: 16px; spacing: 8px;
+                            HorizontalLayout { alignment: start; spacing: 12px;
+                                Text { text: "Game " + root.installed-version; color: #f5f3f7; font-weight: 600; vertical-alignment: center; }
+                                Text { text: root.ready ? "Installed & ready" : "Repair needed"; color: root.ready ? #93d9b1 : #ffb2d4; font-size: 12px; vertical-alignment: center; }
+                                Rectangle { horizontal-stretch: 1; background: transparent; }
+                            }
+                            HorizontalLayout { spacing: 12px;
+                                Rectangle { width: 18px; background: transparent; Image { y: (parent.height - self.height) / 2; width: 18px; height: 18px; source: @image-url("icons/manage.svg"); colorize: #bca5c0; } }
+                                game-location := Text { min-width: 0px; horizontal-stretch: 1; text: root.destination; color: #c9becf; font-size: 13px; vertical-alignment: center; overflow: elide; }
+                                ActionButton { text: "Open folder"; accessible-name: "Game folder"; compact: true; quiet: true; enabled: root.interactive; clicked => { root.action("open-game"); } }
+                            }
+                        }
                     }
                     if !root.ready && !root.repairable: HorizontalLayout { spacing: 20px;
                         VerticalLayout { spacing: 10px; horizontal-stretch: 1;
@@ -271,25 +280,17 @@ export component MainWindow inherits Window {
                         HorizontalLayout { alignment: start; ActionButton { text: root.setup-details ? "Hide setup details" : "Setup details"; compact: true; quiet: true; enabled: root.interactive; clicked => { root.setup-details = !root.setup-details; } } }
                         if root.setup-details: BodyText { text: "Use the original Xbox 360 disc: media ID 31BE13D9, version 0.0.0.2. Setup builds the game locally and downloads missing tools into the game folder. No system components or administrator access are needed."; }
                     }
-                    if root.ready || root.repairable: HorizontalLayout { alignment: start; spacing: 10px;
-                        ActionButton { icon: @image-url("icons/manage.svg"); text: "Game folder"; enabled: root.interactive; clicked => { root.action("open-game"); } }
-                        ActionButton { text: "Saves folder"; enabled: root.interactive; clicked => { root.action("open-saves"); } }
-                        ActionButton { text: "Updates"; quiet: true; enabled: root.interactive; clicked => { root.page = 4; } }
-                    }
-                    if root.ready || root.repairable: VerticalLayout { spacing: 12px;
-                        HorizontalLayout { alignment: start; ActionButton { text: root.maintenance-open ? "Hide maintenance" : "Maintenance & shortcuts"; quiet: true; enabled: root.interactive; clicked => { root.maintenance-open = !root.maintenance-open; } } }
-                        if root.maintenance-open: VerticalLayout { spacing: 10px;
-                            HorizontalLayout { alignment: start; spacing: 10px;
-                                ActionButton { text: "Prepare shaders"; enabled: root.interactive && root.shaders-available && root.game-supported; clicked => { root.action("shaders"); } }
-                                ActionButton { text: "Desktop shortcut"; enabled: root.interactive && root.game-supported; clicked => { root.action("shortcut"); } }
-                            }
-                            BodyText { text: "Shader preparation reduces compilation pauses. Saves and settings stay in your game folder."; }
-                        }
+                    if root.ready || root.repairable: VerticalLayout { spacing: 0px;
+                        ActionRow { title: "Your progress"; hint: "Open this installation's saves and PC settings."; action-text: "Open saves"; action-name: "Saves folder"; enabled: root.interactive; clicked => { root.action("open-saves"); } }
+                        Rectangle { height: 1px; background: #5b4b5b50; }
+                        ActionRow { title: "Smoother gameplay"; hint: "Optional. Cache shaders in the background to reduce stutter."; action-text: "Prepare shaders"; enabled: root.interactive && root.shaders-available && root.game-supported; clicked => { root.action("shaders"); } }
+                        Rectangle { height: 1px; background: #5b4b5b50; }
+                        ActionRow { title: "Launch from your desktop"; hint: "Create a shortcut that opens this game in the launcher."; action-text: "Create shortcut"; action-name: "Desktop shortcut"; enabled: root.interactive && root.game-supported; clicked => { root.action("shortcut"); } }
                     }
                 } }
             }
             if root.page == 2 && root.log-text == "": Rectangle { background: #12141cf2; border-radius: 16px;
-                VerticalLayout { alignment: start; padding: 24px; spacing: 16px;
+                VerticalLayout { padding: 24px; spacing: 16px;
                     PageTitle { text: "DLC"; }
                     HorizontalLayout { alignment: start; spacing: 10px;
                         ActionButton { text: "Add ZIPs"; primary: root.ready; enabled: root.interactive && root.ready; clicked => { root.action("dlc-zips"); } }
@@ -301,16 +302,16 @@ export component MainWindow inherits Window {
                         Text { text: "Make it your own"; font-size: 20px; font-weight: 600; color: #f5f3f7; horizontal-alignment: center; vertical-stretch: 0; }
                         BodyText { text: root.ready ? "Add Xbox 360 DLC packs from a ZIP or folder." : "Install the game to add DLC packs."; horizontal-alignment: center; }
                     }
-                    if root.candidates.length > 0 || root.installed-packs.length > 0: ScrollView { VerticalLayout { alignment: start; spacing: 16px;
+                    if root.candidates.length > 0 || root.installed-packs.length > 0: ScrollView { vertical-stretch: 1; VerticalLayout { alignment: start; spacing: 16px;
                         if root.candidates.length > 0: Text { text: "Ready to install · " + root.candidates.length; color: #ffb2d4; font-size: 16px; font-weight: 600; vertical-stretch: 0; }
-                        for pack in root.candidates: HorizontalLayout { spacing: 12px;
-                            Image { width: 20px; height: 20px; source: @image-url("icons/dlc.svg"); colorize: #ffb2d4; }
-                            VerticalLayout { spacing: 4px; Text { text: pack.name; color: #f5f3f7; font-weight: 600; wrap: word-wrap; vertical-stretch: 0; } BodyText { text: pack.detail; } }
+                        for pack in root.candidates: HorizontalLayout { vertical-stretch: 0; spacing: 12px;
+                            Rectangle { width: 20px; background: transparent; Image { width: 20px; height: 20px; source: @image-url("icons/dlc.svg"); colorize: #ffb2d4; } }
+                            VerticalLayout { spacing: 4px; candidate-name := Text { text: pack.name; color: #f5f3f7; font-weight: 600; wrap: word-wrap; vertical-stretch: 0; } candidate-detail := BodyText { text: pack.detail; } }
                         }
                         if root.installed-packs.length > 0: Text { text: "Installed · " + root.installed-packs.length; color: #f5f3f7; font-size: 16px; font-weight: 600; vertical-stretch: 0; }
-                        for pack in root.installed-packs: HorizontalLayout { spacing: 12px;
-                            Image { width: 20px; height: 20px; source: @image-url("icons/dlc.svg"); colorize: #bca5c0; }
-                            VerticalLayout { spacing: 4px; Text { text: pack.name; color: #f5f3f7; wrap: word-wrap; vertical-stretch: 0; } BodyText { text: pack.detail; } }
+                        for pack in root.installed-packs: HorizontalLayout { vertical-stretch: 0; spacing: 12px;
+                            Rectangle { width: 20px; background: transparent; Image { width: 20px; height: 20px; source: @image-url("icons/dlc.svg"); colorize: #bca5c0; } }
+                            VerticalLayout { spacing: 4px; installed-name := Text { text: pack.name; color: #f5f3f7; wrap: word-wrap; vertical-stretch: 0; } installed-detail := BodyText { text: pack.detail; } }
                         }
                     } }
                     if root.costume-status != "": BodyText { text: root.costume-status; }
@@ -358,9 +359,9 @@ export component MainWindow inherits Window {
                         ActionButton { x: parent.width - self.width; width: 160px; height: 40px; text: root.checking ? "Checking…" : "Check for updates"; enabled: root.interactive && !root.checking; clicked => { root.action("check-updates"); } }
                     }
                     VerticalLayout { spacing: 0px;
-                        UpdateRow {
+                        ActionRow {
                             title: "Launcher";
-                            version: "Installed " + root.launcher-version + " · Includes game " + root.game-version;
+                            version: "Installed version: " + root.launcher-version;
                             hint: root.checking ? "Checking for a new release…" : root.update-status;
                             action-text: root.game-supported ? "Update launcher" : "Coming soon";
                             action-name: "Update launcher";
@@ -369,16 +370,17 @@ export component MainWindow inherits Window {
                             clicked => { root.action("update-launcher"); }
                         }
                         Rectangle { height: 1px; background: #5b4b5b50; }
-                        UpdateRow {
+                        ActionRow {
                             title: "Game";
-                            version: "Installed " + root.installed-version + " · Included " + root.game-version;
-                            hint: !root.game-supported ? "Requires the native game port." : !root.repairable ? "Install or locate your game first." : root.update-badge ? "Update the launcher first to get the newest game build." : "Apply the included build. Saves, settings and DLC are kept.";
-                            action-text: root.installed-version != root.game-version ? "Update game" : "Repair game";
+                            version: root.ready || root.repairable ? "Installed version: " + root.installed-version : "Not installed";
+                            hint: !root.game-supported ? "Requires the native game port." : !root.ready && !root.repairable ? "Available version: " + root.game-version : !root.repairable ? "Locate an installation created by this launcher to update it." : root.update-badge ? "Update the launcher first to get the latest game version." : root.game-update-available ? "Update available: " + root.game-version : root.installed-version == root.game-version ? "Up to date" : "Bundled version: " + root.game-version;
+                            action-text: root.game-update-available ? "Update game" : "Repair game";
                             enabled: root.interactive && root.game-supported && root.repairable;
-                            primary: root.installed-version != root.game-version && root.repairable && root.game-supported;
+                            primary: root.game-update-available && root.repairable && root.game-supported;
                             clicked => { root.action("repair"); }
                         }
                     }
+                    BodyText { text: "Updates and repairs keep your saves, settings and DLC."; }
                     if root.update-detail != "": BodyText { text: root.update-detail; }
                     HorizontalLayout { alignment: start; spacing: 12px;
                         ActionButton { text: "Release notes"; enabled: root.interactive; clicked => { root.release-notes-open = true; } }
@@ -398,12 +400,12 @@ export component MainWindow inherits Window {
                 footer-secondary := ActionButton { prominent: true; text: root.secondary-label; quiet: true; enabled: root.interactive; clicked => { root.action("secondary"); } }
                 footer-primary := ActionButton { width: 160px; prominent: true; text: root.primary-label; primary: true; enabled: root.primary-enabled && !root.busy && !root.modal-open; clicked => { root.action("primary"); } }
             }
-            if root.busy: VerticalLayout { x: 0px; y: 106px; width: parent.width; spacing: 10px;
-                Text { text: root.detail; color: #d0c7d2; font-size: 12px; overflow: elide; vertical-stretch: 0; }
-                Rectangle { height: 5px; background: #39313f; border-radius: 3px;
+            if root.busy: VerticalLayout { x: 0px; y: 106px; width: parent.width; height: parent.height - self.y; alignment: start; spacing: 10px;
+                progress-detail := Text { text: root.detail; color: #d0c7d2; font-size: 12px; overflow: elide; vertical-stretch: 0; }
+                progress-bar := Rectangle { height: 5px; background: #39313f; border-radius: 3px;
                     Rectangle { x: 0px; y: 0px; height: parent.height; width: root.progress < 0 ? parent.width / 3 : parent.width * root.progress / 100; background: #f98ebe; border-radius: 3px; }
                 }
-                BodyText { text: root.elapsed; color: #f1accf; }
+                progress-elapsed := BodyText { text: root.elapsed; color: #f1accf; }
             }
         }
         if root.modal-open: Rectangle {
@@ -432,12 +434,12 @@ export component MainWindow inherits Window {
                             }
                             if root.help-topic == 1: VerticalLayout { spacing: 14px;
                                 BodyText { text: "Select Play. The launcher remembers your game folder."; }
-                                BodyText { text: "Use Locate game to switch installations. You can add a desktop shortcut from Game → Maintenance & shortcuts."; }
+                                BodyText { text: "Use Locate game to switch installations. Open Game and find Launch from your desktop to add a shortcut."; }
                             }
                             if root.help-topic == 2: VerticalLayout { spacing: 14px;
-                                BodyText { text: "1. Open Updates and select Update launcher. It downloads the latest launcher and its bundled game sources, then restarts."; }
-                                BodyText { text: "2. Select Update game to build and apply those sources to your installation. Your imported disc is reused."; }
-                                BodyText { text: "Saves, PC settings and DLC packs are kept. If the versions already match, Repair game rebuilds the bundled version."; }
+                                BodyText { text: "1. Open Updates and select Update launcher. The latest launcher downloads and restarts."; }
+                                BodyText { text: "2. If a game update is available, select Update game to install it."; }
+                                BodyText { text: "Saves, PC settings and DLC packs are kept. Use Repair game if your installed version needs to be reinstalled."; }
                             }
                             if root.help-topic == 3: VerticalLayout { spacing: 14px;
                                 BodyText { text: "Saves and PC settings live in your game's user folder. Keep this folder when moving your game."; }

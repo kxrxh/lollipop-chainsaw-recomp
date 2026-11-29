@@ -87,13 +87,11 @@ pub const FIELDS: &[Field] = &[
     Field {
         name: "lollipop_fps",
         label: "Frame rate limit",
-        help: "90 and 120 FPS gameplay is still experimental.",
+        help: "Choose the original 30 FPS or smoother 60 FPS gameplay.",
         default: "60",
         choices: &[
             ("30", "30 FPS / Original"),
             ("60", "60 FPS"),
-            ("90", "90 FPS"),
-            ("120", "120 FPS"),
         ],
     },
     Field {

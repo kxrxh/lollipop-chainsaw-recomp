@@ -1,0 +1,197 @@
+use super::*;
+
+fn pump(controller: &Controller) {
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
+    slint::platform::update_timers_and_animations();
+    assert!(
+        !controller.state.borrow().failure,
+        "{}",
+        controller.window.get_description()
+    );
+    std::thread::sleep(Duration::from_millis(100));
+}
+
+fn bridge(controller: &Controller, directory: &Path, command: &str) -> String {
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    files::atomic_write(
+        &directory.join("command.txt"),
+        format!("{id}\n{command}\n").as_bytes(),
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        pump(controller);
+        if let Ok(text) = fs::read_to_string(directory.join("response.txt")) {
+            let mut lines = text.lines();
+            if lines.next() == Some(&id) && text.ends_with('\n') {
+                return lines.next().unwrap_or("").to_owned();
+            }
+        }
+    }
+    panic!("Game did not answer {command}");
+}
+
+#[test]
+#[ignore = "requires bundled payloads, a supported ISO, internet and a GPU; builds the complete game"]
+fn full_fresh_iso_installation_downloads_builds_and_plays() {
+    assert_eq!(
+        std::env::var("LOLLIPOP_IGNORE_INSTALLED_TOOLS").unwrap(),
+        "1"
+    );
+    let iso = PathBuf::from(std::env::var_os("LOLLIPOP_TEST_ISO").expect("Set LOLLIPOP_TEST_ISO"));
+    let root = PathBuf::from(
+        std::env::var_os("LOLLIPOP_TEST_INSTALL_ROOT").expect("Set LOLLIPOP_TEST_INSTALL_ROOT"),
+    );
+    let executable = PathBuf::from(
+        std::env::var_os("LOLLIPOP_TEST_LAUNCHER")
+            .expect("Set LOLLIPOP_TEST_LAUNCHER to the packaged launcher"),
+    );
+    assert!(iso.is_file() && executable.is_file());
+    assert!(
+        !root.exists(),
+        "Use a new test folder; existing files must be preserved"
+    );
+    fs::create_dir_all(&root).unwrap();
+    assert!(!root.join("out").exists() && !root.join("game").exists());
+    init_ui();
+    let destination = root.join("installation [clean]");
+    let controller = create(
+        executable.clone(),
+        Some(root.join("launcher-data/game-location.txt")),
+        false,
+    )
+    .unwrap();
+    {
+        let mut state = controller.state.borrow_mut();
+        state.destination = Some(destination.clone());
+        state.source = Some(iso);
+        refresh_home(&controller.window, &mut state);
+    }
+    controller.window.set_desktop_shortcut(false);
+    controller.window.set_page(1);
+    controller.window.invoke_action("primary".into());
+    assert!(controller.window.get_busy());
+    let deadline = Instant::now() + Duration::from_secs(2 * 60 * 60);
+    let mut last = Instant::now();
+    while controller.window.get_busy() {
+        pump(&controller);
+        assert!(
+            Instant::now() < deadline,
+            "Fresh installation timed out; inspect its setup log"
+        );
+        if last.elapsed() >= Duration::from_secs(5) {
+            eprintln!(
+                "{} / {}",
+                controller.window.get_elapsed(),
+                controller.window.get_detail()
+            );
+            last = Instant::now();
+        }
+    }
+    assert!(controller.window.get_ready() && game::ready(&destination));
+    assert_eq!(
+        files::hash_file(&destination.join(platform::LAUNCHER_NAME)).unwrap(),
+        files::hash_file(&executable).unwrap()
+    );
+    fs::copy(
+        destination.join("out/launcher/latest.log"),
+        root.join("install.log"),
+    )
+    .unwrap();
+    let cache =
+        fs::read_to_string(destination.join("out/build/game-compile/CMakeCache.txt")).unwrap();
+    let normalized = destination
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    for key in [
+        "CMAKE_CXX_COMPILER:",
+        "CMAKE_AR:",
+        "CMAKE_LINKER:",
+        "CMAKE_MAKE_PROGRAM:",
+        "CMAKE_RC_COMPILER:",
+        "CMAKE_MT:",
+    ] {
+        let line = cache.lines().find(|line| line.starts_with(key)).unwrap();
+        assert!(
+            line.replace('\\', "/")
+                .to_ascii_lowercase()
+                .contains(&normalized),
+            "Used an installed tool: {line}"
+        );
+    }
+    let packages = destination.join("out/tools/packages");
+    let names: Vec<_> = fs::read_dir(packages)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    for package in [
+        "Disc-",
+        "LLVM-",
+        "CMake-",
+        "Ninja-",
+        "MSVCHeaders-",
+        "MSVCLibraries-",
+        "WindowsSDKHeaders-",
+        "WindowsSDKLibraries-",
+    ] {
+        assert!(
+            names.iter().any(|name| name.starts_with(package)),
+            "Missing provided package {package}"
+        );
+    }
+    let build = platform::build_directory(&destination);
+    let control = root.join("game-control");
+    let log = root.join("game.log");
+    let path = |p: &Path| p.to_string_lossy().replace('\\', "/");
+    fs::write(build.join("lollipop.toml"), format!(
+        "[lollipop]\ntest_directory = \"{}\"\nwindow_hidden = true\n[log]\nfile_name = \"{}\"\n[apu]\nmute = true\n", path(&control), path(&log)
+    )).unwrap();
+    fs::create_dir_all(destination.join("user")).unwrap();
+    fs::write(destination.join("user/pc-settings.toml"), "fullscreen = \"false\"\nwindow_width = \"1280\"\nwindow_height = \"720\"\nresolution_scale = \"1\"\nlollipop_fps = \"60\"\n").unwrap();
+    controller.window.invoke_action("settings-reload".into());
+    controller.window.invoke_action("primary".into());
+    assert!(controller.window.get_busy());
+    let deadline = Instant::now() + Duration::from_secs(15 * 60);
+    while !control.is_dir() {
+        pump(&controller);
+        assert!(
+            controller.window.get_busy(),
+            "Play returned before the game started"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "Game startup timed out; see {}",
+            log.display()
+        );
+    }
+    let deadline = Instant::now() + Duration::from_secs(180);
+    loop {
+        let state = bridge(&controller, &control, "game_settings_state");
+        if state.starts_with("ok ready ") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Native game settings did not initialize: {state}"
+        );
+        assert!(bridge(&controller, &control, "input 16 0 0 0 0 100").starts_with("ok "));
+    }
+    assert_eq!(bridge(&controller, &control, "get lollipop_fps"), "ok 60");
+    // Native settings become ready before the menu's opening animation finishes.
+    let settled = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < settled {
+        pump(&controller);
+    }
+    assert!(bridge(&controller, &control, "capture").starts_with("ok "));
+    assert!(fs::metadata(control.join("capture.bmp")).unwrap().len() > 1280 * 720 * 3);
+    assert_eq!(bridge(&controller, &control, "quit"), "ok quit");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while controller.window.get_busy() {
+        pump(&controller);
+        assert!(Instant::now() < deadline, "Game did not shut down cleanly");
+    }
+    assert!(controller.window.get_ready());
+    fs::write(root.join("PASS.txt"), "Fresh ISO extraction, provided tools, full game build, launcher Play, native settings, rendered capture and clean exit passed.\n").unwrap();
+    eprintln!("Fresh installation passed: {}", root.display());
+}

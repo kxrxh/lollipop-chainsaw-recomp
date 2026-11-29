@@ -55,8 +55,11 @@ try {
         } until ($size -eq $expected)
         Copy-Item -LiteralPath "$control/capture.bmp" -Destination "$lab/scale-$scale.bmp" -Force
     }
-    foreach ($fps in @(30,60,90,120,60)) {
-        $null = Control "set lollipop_fps $fps"
+    foreach ($fps in @(30,60,30,60)) {
+        if ((Control "set lollipop_fps $fps") -ne "ok $fps" -or
+            (Control 'get lollipop_fps') -ne "ok $fps") {
+            throw "$api did not apply the selected $fps FPS cap"
+        }
         $refresh = Control 'get video_mode_refresh_rate'
         if ([double]($refresh -replace '^ok ', '') -ne [Math]::Max(60, $fps)) {
             throw "$api frame rate change did not update guest refresh: $refresh"
@@ -66,6 +69,17 @@ try {
         while ((Get-Content -LiteralPath $log -Raw) -notmatch "Guest refresh rate applied live: $expectedHz Hz") {
             if ($process.HasExited -or [DateTime]::UtcNow -ge $deadline) { throw "$api kept its old virtual refresh timer" }
             Start-Sleep -Milliseconds 50
+        }
+    }
+    foreach ($fps in @(90,120)) {
+        $rejected = $false
+        try { $null = Control "set lollipop_fps $fps" }
+        catch {
+            if ($_.Exception.Message -ne 'error invalid value') { throw }
+            $rejected = $true
+        }
+        if (-not $rejected -or (Control 'get lollipop_fps') -ne 'ok 60') {
+            throw "$api accepted a retired frame rate or changed the current cap"
         }
     }
     foreach ($effect in @('fxaa','fxaa_extreme','none')) {

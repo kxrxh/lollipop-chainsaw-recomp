@@ -1,0 +1,109 @@
+use super::temp_dir;
+use lollipop_launcher::settings::Settings;
+use std::fs;
+
+#[test]
+fn retired_frame_rates_migrate_without_discarding_the_profile() {
+    for fps in ["90", "120"] {
+        let text = format!(
+            "# My settings\r\nlollipop_fps = \"{fps}\"\r\nvsync = \"false\"\r\nmnk_sensitivity = \"2.5\"\r\n"
+        );
+        let mut settings = Settings::parse(&text).unwrap();
+        assert_eq!(settings.values["lollipop_fps"], "60");
+        assert_eq!(settings.values["vsync"], "false");
+        let rendered = settings.render().unwrap();
+        assert!(rendered.starts_with("# My settings\r\n"));
+        assert!(rendered.contains("lollipop_fps = \"60\"\r\n"));
+        assert!(rendered.contains("mnk_sensitivity = \"2.5\"\r\n"));
+        settings.values.insert("lollipop_fps".into(), fps.into());
+        assert!(settings.render().is_err());
+    }
+}
+
+#[test]
+fn settings_migrate_legacy_fps_and_preserve_unedited_controls() {
+    let mut settings = Settings::parse(
+        "# player profile\nlollipop_60fps = false\nmnk_sensitivity = 2.5\nfullscreen = true\n",
+    )
+    .unwrap();
+    assert_eq!(
+        settings.values.get("lollipop_fps").map(String::as_str),
+        Some("30")
+    );
+    settings.values.insert("fullscreen".into(), "false".into());
+    let text = settings.render().unwrap();
+    assert!(text.contains("mnk_sensitivity = 2.5"));
+    assert!(text.contains("fullscreen = \"false\""));
+    assert!(!text.contains("lollipop_60fps"));
+}
+
+#[test]
+fn malformed_and_duplicate_settings_are_rejected() {
+    for text in [
+        "lollipop_fps = 60\nlollipop_fps = 30",
+        "fullscreen = perhaps",
+        "garbage",
+        "mnk_sensitivity = NaN",
+    ] {
+        assert!(Settings::parse(text).is_err(), "accepted {text}");
+    }
+}
+
+#[test]
+fn settings_save_detects_external_edits_and_keeps_file() {
+    let temp = temp_dir();
+    fs::create_dir_all(temp.path().join("out/launcher")).unwrap();
+    fs::write(
+        temp.path().join("out/launcher/install.id"),
+        lollipop_launcher::game::IDENTITY,
+    )
+    .unwrap();
+    fs::create_dir_all(temp.path().join("game/AshGame")).unwrap();
+    fs::create_dir_all(temp.path().join("game/Engine")).unwrap();
+    fs::write(temp.path().join("game/default.xex"), "test").unwrap();
+    fs::create_dir_all(temp.path().join("user")).unwrap();
+    let path = temp.path().join("user/pc-settings.toml");
+    fs::write(&path, "fullscreen = true\n").unwrap();
+    let settings = Settings::load(temp.path()).unwrap();
+    fs::write(&path, "fullscreen = false\n").unwrap();
+    let error = settings
+        .save(temp.path(), &std::env::current_exe().unwrap())
+        .unwrap_err();
+    assert!(error.to_string().contains("changed outside"), "{error}");
+    assert_eq!(fs::read_to_string(path).unwrap(), "fullscreen = false\n");
+}
+
+#[test]
+#[ignore = "requires LOLLIPOP_SETTINGS_TEST pointing to the native C++ settings loader"]
+fn native_loader_accepts_the_launcher_profile_when_available() {
+    let loader = std::env::var_os("LOLLIPOP_SETTINGS_TEST")
+        .expect("Set LOLLIPOP_SETTINGS_TEST to the native settings loader");
+    let temp = temp_dir();
+    let mut profile=Settings::parse("# Keep my settings\r\nlollipop_music_volume = \"6\"\r\nmnk_sensitivity = \"22.5\"\r\nlollipop_60fps = \"false\"\r\nlollipop_gpu_backend = \"vulkan\"\r\n").unwrap();
+    for (key, value) in [
+        ("window_size", "1920x1080"),
+        ("fullscreen", "false"),
+        ("vsync", "false"),
+        ("present_letterbox", "false"),
+        ("resolution_scale", "3"),
+        ("swap_post_effect", "fxaa"),
+        ("anisotropic_override", "4"),
+        ("lollipop_fps", "60"),
+        ("present_dither", "true"),
+        ("lollipop_shadow_resolution", "512"),
+        ("lollipop_film_grain", "false"),
+        ("lollipop_vignette", "false"),
+    ] {
+        profile.values.insert(key.into(), value.into());
+    }
+    let path = temp.path().join("pc-settings.toml");
+    fs::write(&path, profile.render().unwrap()).unwrap();
+    assert!(
+        std::process::Command::new(loader)
+            .arg(path)
+            .arg("--launcher-profile")
+            .status()
+            .unwrap()
+            .success()
+    );
+}

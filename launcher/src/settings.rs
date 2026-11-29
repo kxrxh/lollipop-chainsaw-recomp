@@ -60,6 +60,9 @@ fn assignment(line: &str) -> Result<Option<(String, String)>> {
         name = "lollipop_fps".into();
         value = if value == "true" { "60" } else { "30" }.into();
     }
+    if name == "lollipop_fps" && (value == "90" || value == "120") {
+        value = "60".into();
+    }
     Ok(Some((name, value)))
 }
 
@@ -75,7 +78,7 @@ fn validate(name: &str, value: &str) -> Result<()> {
         "window_height" => integer(480, 8192),
         "resolution_scale" => integer(1, 8),
         "anisotropic_override" => integer(-1, 5),
-        "lollipop_fps" => ["30", "60", "90", "120"].contains(&value),
+        "lollipop_fps" => ["30", "60"].contains(&value),
         "lollipop_shadow_resolution" => ["0", "256", "512", "1024"].contains(&value),
         "swap_post_effect" => ["none", "fxaa", "fxaa_extreme"].contains(&value),
         "mnk_sensitivity"

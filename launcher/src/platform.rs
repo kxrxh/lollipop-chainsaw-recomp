@@ -8,7 +8,6 @@ pub const LAUNCHER_NAME: &str = if cfg!(windows) {
 } else {
     "lollipop-launcher"
 };
-pub const LEGACY_NAME: &str = "Play Lollipop Chainsaw.exe";
 
 pub fn require_game_support() -> Result<()> {
     if !GAME_AVAILABLE {
@@ -49,18 +48,6 @@ pub fn open_url(url: &str) -> Result<()> {
     open_path(url)
 }
 
-pub fn legacy_location() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        std::env::var_os("LOCALAPPDATA")
-            .map(|p| PathBuf::from(p).join("Lollipop Chainsaw Recomp/launcher/game-location.txt"))
-    }
-    #[cfg(not(windows))]
-    {
-        None
-    }
-}
-
 pub fn check_closed(destination: &Path, launcher: &Path) -> Result<()> {
     #[cfg(windows)]
     {
@@ -78,11 +65,9 @@ pub fn check_closed(destination: &Path, launcher: &Path) -> Result<()> {
                 }
             }
         }
-        for name in [LAUNCHER_NAME, LEGACY_NAME] {
-            let path = destination.join(name);
-            if path.is_file() && !same_path(&path, launcher) {
-                paths.push(path);
-            }
+        let path = destination.join(LAUNCHER_NAME);
+        if path.is_file() && !same_path(&path, launcher) {
+            paths.push(path);
         }
         for path in paths {
             std::fs::OpenOptions::new()

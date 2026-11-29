@@ -63,7 +63,7 @@ int main() try {
     }
   };
   PPCRegister left{}, right{};
-  for (int fps : {30, 60, 90, 120}) {
+  for (int fps : {30, 60}) {
     const double delta = 1.0 / fps;
     function("PlayerTick", "ChainsawHitBrakeCtrl", 1281, 0x342);
     left.f64 = 0.5;
@@ -108,7 +108,7 @@ int main() try {
     check(right.f64 == 0.03, "Other scripts and call sites retain native arithmetic");
   }
   function("CalcAutoDistAttack", "ASH_JulietPawn", 729, 0);
-  for (int fps : {30, 60, 90, 120}) {
+  for (int fps : {30, 60}) {
     float actual = 0, intended = 0;
     for (int tick = 0; tick < fps; ++tick) {
       put(pawn + 0x54, actual);
@@ -131,7 +131,7 @@ int main() try {
   check(rex::memory::load_and_swap<float>(memory.base + current) == 77,
         "Other vector interpolations are unchanged");
   PPCRegister engine{}, delta{};
-  delta.f64 = 1.0 / 90;
+  delta.f64 = 1.0 / 60;
   lollipop_tick_trace(engine, delta);
   check(lollipop::engine_tick_delta() == delta.f64,
         "Tick delta is available without tracing enabled");

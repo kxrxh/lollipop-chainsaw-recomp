@@ -15,10 +15,16 @@ int main(int argc, char **argv) {
   lollipop::testing::settings_fixture fixture;
   fixture.add("video_mode_refresh_rate", "60");
   if (argc == 2 && std::string_view(argv[1]).starts_with("--")) {
+    const std::string_view argument = argv[1];
+    if (argument == "--reject-90" || argument == "--reject-120")
+      return !lollipop::settings::SetFlagFromCommandLine("lollipop_fps", argument.substr(9)) &&
+                     lollipop::settings::Query<int32_t>("lollipop_fps") == 60
+                 ? 0
+                 : 12;
     const bool explicit_fps = std::string_view(argv[1]) == "--fps-cli";
     lollipop::settings::SetFlagFromCommandLine("lollipop_60fps", "false");
     if (explicit_fps) {
-      lollipop::settings::SetFlagFromCommandLine("lollipop_fps", "120");
+      lollipop::settings::SetFlagFromCommandLine("lollipop_fps", "60");
       lollipop::settings::SetFlagFromCommandLine("video_mode_refresh_rate", "75");
     }
     configure_frame_rate();
@@ -27,7 +33,7 @@ int main(int argc, char **argv) {
     limit.f64 = 24.0;
     lollipop_present_interval(interval);
     lollipop_tick_limit(limit);
-    return interval.u64 == (explicit_fps ? 1 : 2) && limit.f64 == (explicit_fps ? 120.0 : 24.0) &&
+    return interval.u64 == (explicit_fps ? 1 : 2) && limit.f64 == (explicit_fps ? 60.0 : 24.0) &&
                    lollipop::settings::Query<double>("video_mode_refresh_rate") ==
                        (explicit_fps ? 75.0 : 60.0)
                ? 0
@@ -66,7 +72,7 @@ int main(int argc, char **argv) {
   if (interval.u64 != 1 || limit.f64 != 60.0) {
     return 1;
   }
-  for (int fps : {30, 60, 90, 120}) {
+  for (int fps : {30, 60}) {
     if (!lollipop::settings::SetFlagByName("lollipop_fps", std::to_string(fps)))
       return 10;
     PPCRegister minimum{};
@@ -106,16 +112,16 @@ int main(int argc, char **argv) {
         lollipop::settings::Query<double>("video_mode_refresh_rate") != double(fps > 60 ? fps : 60))
       return 11;
   }
-  for (const char* invalid : {"0", "45", "121", "90.5", "nan"})
+  for (const char* invalid : {"0", "45", "90", "120", "121", "90.5", "nan"})
     if (lollipop::settings::SetFlagByName("lollipop_fps", invalid))
       return 12;
   // Live changes update both timing hooks and the guest refresh rate together.
-  lollipop::settings::SetFlagByName("lollipop_fps", "90");
+  lollipop::settings::SetFlagByName("lollipop_fps", "60");
   lollipop_tick_limit(limit);
   interval.u64 = 2;
   lollipop_present_interval(interval);
-  if (limit.f64 != 90.0 || interval.u64 != 1 ||
-      lollipop::settings::Query<double>("video_mode_refresh_rate") != 90.0)
+  if (limit.f64 != 60.0 || interval.u64 != 1 ||
+      lollipop::settings::Query<double>("video_mode_refresh_rate") != 60.0)
     return 13;
   lollipop::settings::SetFlagFromCommandLine("lollipop_60fps", "false");
   configure_frame_rate();

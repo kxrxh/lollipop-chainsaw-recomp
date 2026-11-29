@@ -63,7 +63,7 @@ impl Tools {
         args: &[String],
         activity: &str,
     ) -> Result<String> {
-        self.run_polled(program, directory, args, activity, || Ok(()))
+        self.run_polled(program, directory, args, activity, true, || Ok(()))
     }
     pub fn run_polled(
         &self,
@@ -71,10 +71,13 @@ impl Tools {
         directory: &Path,
         args: &[String],
         activity: &str,
+        report_output: bool,
         mut poll: impl FnMut() -> Result<()>,
     ) -> Result<String> {
         self.log(&format!("{} {args:?}", program.display()))?;
-        self.report(activity, "Waiting for tool output...", -1);
+        if report_output {
+            self.report(activity, "Waiting for tool output...", -1);
+        }
         let mut command = Command::new(program);
         command
             .args(args)
@@ -117,7 +120,9 @@ impl Tools {
                         .filter(|(_, b)| *b > 0)
                         .map(|(a, b)| (100 * a / b).min(100) as i32)
                         .unwrap_or(-1);
-                    self.report(activity, line, percent);
+                    if report_output {
+                        self.report(activity, line, percent);
+                    }
                 }
                 Ok(output)
             };
