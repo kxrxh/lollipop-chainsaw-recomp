@@ -44,8 +44,7 @@ Updates keep your saves and settings.
 Install your own Xbox 360 costume DLC from **DLC** in the launcher.
 Choose one or more ZIPs, or a folder containing the original packages, review the
 detected packs, then select **Install**. Restart the game to use your costumes.
-Existing packs and saves are kept. Older installations need
-**Updates → Update game** once to add the DLC reader.
+Existing packs and saves are kept.
 
 ## Help
 
