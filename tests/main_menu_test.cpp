@@ -24,30 +24,46 @@ void check(bool condition, const char* message) {
     throw std::runtime_error(message);
 }
 
+uint32_t little(std::span<const uint8_t> data, size_t at, unsigned count = 2) {
+  check(at <= data.size() && count <= data.size() - at, "Read a complete SWF field");
+  uint32_t value = 0;
+  for (unsigned i = 0; i < count; ++i)
+    value |= uint32_t(data[at + i]) << (i * 8);
+  return value;
+}
+auto tag(std::span<const uint8_t> data, size_t& at) {
+  const auto header = little(data, at);
+  at += 2;
+  const auto size = (header & 63) == 63 ? little(data, at, 4) : header & 63;
+  if ((header & 63) == 63)
+    at += 4;
+  check(at <= data.size() && size <= data.size() - at, "Read a complete SWF tag");
+  const auto body = data.subspan(at, size);
+  at += size;
+  return std::pair{header >> 6, body};
+}
+
+void check_quit_art(std::span<const uint8_t> swf) {
+  unsigned atlases = 0;
+  for (size_t at = 8 + (5 + 4 * (swf[8] >> 3) + 7) / 8 + 4; at < swf.size();) {
+    const auto [type, body] = tag(swf, at);
+    if (type != 32 || little(body, 0) < 403)
+      continue;
+    const auto fills = 2 + (5 + 4 * (body[2] >> 3) + 7) / 8;
+    check(little(body, fills) == 0x4101, "The added title lettering samples a native bitmap");
+    const auto atlas = little(body, fills + 2);
+    check(atlas == 6 || atlas == 7, "Only the disc's title-menu atlases may draw the label");
+    atlases |= 1u << (atlas - 6);
+  }
+  check(atlases == 3, "English lettering uses the shared and localized native title artwork");
+}
+
 void check_options_layers(std::span<const uint8_t> package) {
   constexpr std::string_view magic = "GFX";
   const auto movie = std::ranges::find_end(package, magic);
   check(!movie.empty(), "Find the appended Options movie");
   auto swf = package.subspan(size_t(movie.begin() - package.begin()));
-  auto little = [](std::span<const uint8_t> data, size_t at, unsigned count = 2) {
-    check(at <= data.size() && count <= data.size() - at, "Read a complete SWF field");
-    uint32_t value = 0;
-    for (unsigned i = 0; i < count; ++i)
-      value |= uint32_t(data[at + i]) << (i * 8);
-    return value;
-  };
   swf = swf.first(little(swf, 4, 4));
-  auto tag = [&](std::span<const uint8_t> data, size_t& at) {
-    const auto header = little(data, at);
-    at += 2;
-    const auto size = (header & 63) == 63 ? little(data, at, 4) : header & 63;
-    if ((header & 63) == 63)
-      at += 4;
-    check(at <= data.size() && size <= data.size() - at, "Read a complete SWF tag");
-    const auto body = data.subspan(at, size);
-    at += size;
-    return std::pair{header >> 6, body};
-  };
   uint32_t native_font = 0;
   int paper_bottom = 0;
   auto signed_bits = [](std::span<const uint8_t> data, size_t& bit, unsigned count) {
@@ -136,14 +152,13 @@ void check_options_layers(std::span<const uint8_t> package) {
 
 int main(int argc, char** argv) {
   try {
-    if (argc != 5)
-      throw std::runtime_error(
-          "Expected game package, artwork, options package and cache directory");
-    auto options_source = load(argv[3]);
-    const auto game = std::filesystem::path(argv[3]).parent_path().parent_path().parent_path();
+    if (argc != 4)
+      throw std::runtime_error("Expected game package, options package and cache directory");
+    auto options_source = load(argv[2]);
+    const auto game = std::filesystem::path(argv[2]).parent_path().parent_path().parent_path();
     const auto options = lollipop::make_options_menu(options_source);
     check_options_layers(options);
-    const auto cache = std::filesystem::path(argv[4]);
+    const auto cache = std::filesystem::path(argv[3]);
     lollipop::cache_options_menu(game, cache);
     check(load((cache / "OptionMenu_kis_common.xxx").string().c_str()) == options,
           "Cache the patched movie separately from the disc package");
@@ -173,36 +188,40 @@ int main(int argc, char** argv) {
     const bool japanese = read(source, 8) == 0x8a56;
     const size_t original_size = japanese ? 8339562 : 8331940;
     const size_t export_record = japanese ? 33546 : 33378;
-    const auto artwork = load(argv[2]);
-    const auto menu = lollipop::make_main_menu(source, artwork);
+    const auto menu = lollipop::make_main_menu(source, "INT");
     check(menu.size() > original_size,
           "The new movie must be appended without moving existing exports");
     check(read(menu, 109) == 0 && read(menu, 113) == 0, "Clear internal compression metadata");
     const auto offset = read(menu, export_record + 36), size = read(menu, export_record + 32);
     check(offset == original_size && offset + size == menu.size(), "Update only the menu export");
     const auto swf_size = read(menu, offset + 153);
+    check_quit_art(std::span(menu).subspan(offset + 157, swf_size));
     check(read(menu, offset + 145) == swf_size + 4 && size == swf_size + 225,
           "Update RawData property and movie sizes together");
     for (std::string_view symbol :
          {"FSCommand:FsOptionOpen", "FsQuitGame", "MovButtonFocus_2", "Sel_2"})
       check(!std::ranges::search(std::span(menu).subspan(offset), symbol).empty(),
             "Install native selection, focus animation and quit command");
+    check(lollipop::make_main_menu(source, "JPN") == menu,
+          "Japan Premium uses the English title artwork");
+    const auto spanish = lollipop::make_main_menu(source, "ESN");
+    check(spanish != menu && lollipop::make_main_menu(source, "ESM") == spanish,
+          "Both Spanish locales use the same translated title artwork");
+    check(lollipop::make_main_menu(source, "RUS") != spanish,
+          "Select a different artwork row for Russian");
     source[1000] ^= 1;
     bool rejected = false;
     try {
-      lollipop::make_main_menu(source, artwork);
+      lollipop::make_main_menu(source, "INT");
     } catch (const std::runtime_error&) {
       rejected = true;
     }
     check(rejected, "Reject a modified or unsupported game package");
-    source[1000] ^= 1;
-    rejected = false;
-    try {
-      lollipop::make_main_menu(source, std::span(artwork).first(16));
-    } catch (const std::runtime_error&) {
-      rejected = true;
-    }
-    check(rejected, "Reject malformed artwork");
+    lollipop::cache_main_menu(game, cache, "RUS");
+    const auto russian = load((cache / "MENU_PL.xxx").string().c_str());
+    lollipop::cache_main_menu(game, cache, "FRA");
+    check(load((cache / "MENU_PL.xxx").string().c_str()) != russian,
+          "Changing language in a shared cache must rebuild the title artwork");
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;

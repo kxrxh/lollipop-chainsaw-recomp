@@ -3,6 +3,7 @@
 #include "settings/pc_settings.h"
 #include "ui/cheats_menu.h"
 #include "ui/exit_flow.h"
+#include "ui/menu_text.h"
 
 #include <algorithm>
 #include <array>
@@ -41,6 +42,8 @@ public:
   }
 
 private:
+  const char* tr(const char* english) const { return menu_text(english, language_); }
+
   void show(bool visible) {
     if (visible == visible_)
       return;
@@ -280,7 +283,7 @@ private:
     }
     ImGui::BeginDisabled(modal_was_open);
     for (int p = 0; p < page_count; ++p) {
-      text("category" + std::to_string(p), pages[p], page_ == p);
+      text("category" + std::to_string(p), tr(pages[p]), page_ == p);
       fields["categoryArrow" + std::to_string(p) + "._visible"] = page_ == p ? "true" : "false";
       if (hit(pages[p], 145, 165.0f + p * 65, 370, 50)) {
         page_ = p;
@@ -304,15 +307,15 @@ private:
       }
       const auto& setting = *rows[i];
       const auto* flag = settings::GetFlagInfo(setting.name);
-      std::string label = setting.label;
+      std::string label = tr(setting.label);
       if (flag && flag->GetConstraints().life == rex::SettingLife::kRestart)
-        label += " <font size=\"14\" color=\"#d9c48a\">Restart</font>";
-      text("row" + suffix, label, active);
+        label += " <font size=\"14\" color=\"#d9c48a\">" + std::string(tr("Restart")) + "</font>";
+      text("row" + suffix, label, active, language_ == "INT" ? 28 : 23);
       std::string value = draft_.at(setting.name);
       const auto found =
           std::ranges::find_if(setting.choices, [&](const auto& c) { return value == c.value; });
       if (found != setting.choices.end())
-        value = found->label;
+        value = tr(found->label);
       if (setting.choices.empty()) {
         const float number = std::stof(value);
         char formatted[48];
@@ -324,7 +327,7 @@ private:
           std::snprintf(formatted, sizeof(formatted), "%.1f", number);
         value = formatted;
       }
-      text("value" + suffix, value, active, 28, true);
+      text("value" + suffix, value, active, language_ == "INT" ? 28 : 24, true);
       if (hit(setting.name, 550, 145.0f + i * 70, 575, 65)) {
         selected_ = i;
         categories_ = false;
@@ -333,29 +336,31 @@ private:
         adjust(setting, horizontal ? horizontal : 1);
     }
     const int row_count = int(rows.size());
-    std::string caption = status_;
+    std::string caption = tr(status_.c_str());
     if (caption.empty()) {
       if (restart_needed())
-        caption = "Restart required to apply changes.";
+        caption = tr("Restart required to apply changes.");
       else if (help) {
-        caption = help->help;
+        caption = tr(help->help);
         const auto* flag = settings::GetFlagInfo(help->name);
         if (flag && flag->GetConstraints().life == rex::SettingLife::kRestart)
-          caption += " Restart required.";
+          caption += " " + std::string(tr("Restart required."));
       } else {
         constexpr const char* actions[] = {"Save changes.", "Restore this section's defaults.",
                                            "Return to the game."};
-        caption = actions[selected_ - row_count];
+        caption = tr(actions[selected_ - row_count]);
       }
     }
-    text("help", caption, false, 18);
+    text("help", caption, false, language_ == "INT" ? 18 : 16);
     constexpr const char* actions[] = {"Apply", "Default", "Back"};
     constexpr float action_x[] = {160, 405, 895};
     bool clicked[3]{};
     for (int i = 0; i < 3; ++i) {
       const bool active = !modal_was_open && !categories_ && selected_ == row_count + i;
       fields["actionCursor" + std::to_string(i) + "._visible"] = active ? "true" : "false";
-      const std::string label = i == 0 && draft_ != saved_ ? "Apply *" : actions[i];
+      std::string label = tr(actions[i]);
+      if (i == 0 && draft_ != saved_)
+        label += " *";
       text("action" + std::to_string(i), modal_was_open ? "" : label, active);
       clicked[i] = hit(actions[i], action_x[i], 625, 230, 55) ||
                    (!categories_ && !modal_was_open && accept && active);
@@ -394,12 +399,15 @@ private:
         modal_no_ = (horizontal ? horizontal : vertical) > 0;
       const int remaining = int(std::ceil(
           std::chrono::duration<float>(deadline_ - std::chrono::steady_clock::now()).count()));
-      const std::string question = preview_ ? "Keep display settings?" : "Discard changes?";
-      text("modal",
-           question + "<br><br>" +
-               (preview_ ? "Revert in " + std::to_string(std::max(0, remaining)) + "s." : ""));
-      text("modalYes", std::string(preview_ ? "Keep" : "Discard"), !modal_no_);
-      text("modalNo", std::string(preview_ ? "Revert" : "Cancel"), modal_no_);
+      std::string question = tr(preview_ ? "Keep display settings?" : "Discard changes?");
+      if (preview_) {
+        std::string countdown = tr("Revert in {}s.");
+        countdown.replace(countdown.find("{}"), 2, std::to_string(std::max(0, remaining)));
+        question += "<br><br>" + countdown;
+      }
+      text("modal", question);
+      text("modalYes", tr(preview_ ? "Keep" : "Discard"), !modal_no_);
+      text("modalNo", tr(preview_ ? "Revert" : "Cancel"), modal_no_);
       fields["modalYesCursor._visible"] = modal_no_ ? "false" : "true";
       fields["modalNoCursor._visible"] = modal_no_ ? "true" : "false";
       const bool yes = hit("yes", 600, 285, 430, 55) || (accept && modal_was_open && !modal_no_);
@@ -426,6 +434,7 @@ private:
 
   rex::hid::IInputSystem& input_;
   std::filesystem::path config_;
+  const std::string language_ = settings::GetFlagByName("lollipop_language");
   pc_values launched_, draft_, saved_;
   exit_flow exit_;
   bool visible_ = false, preview_ = false, discard_ = false, release_pending_ = false;

@@ -191,8 +191,9 @@ Use an isolated save directory for game checks; copy existing saves there if nee
   Forcing `UWorld::IsPaused` here would also silence the main-menu music.
   The overlapping right sheet masks sidebar dividers. Descriptions share the native
   text angle and have clearance above Apply, Default and Back. Standard keyboard,
-  mouse and controller navigation needs no instructional footer. Quit Game remains
-  on the main menu.
+  mouse and controller navigation needs no instructional footer. Labels, hints and confirmations
+  use the text language selected in the launcher. The Quit Game button follows the language of the
+  original title-menu artwork, including its English lettering in Japanese.
   Both paper sheets continue below the viewport, as authored, so their flat texture
   cutoff is never exposed by the expanded layout.
   Restart-only entries get a small marker and an explanation in their help text,

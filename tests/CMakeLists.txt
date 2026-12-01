@@ -21,7 +21,7 @@ set(LOLLIPOP_HEADERS
     game/startup_hooks.h game/timing_hooks.h game/shadow_settings.h game/post_process.h
     game/shader_inventory.h ui/shader_loading.h
     input/keyboard_controls.h input/live_prompts.h input/prompt_artwork.h
-    settings/pc_settings.h settings/runtime_settings.h testing/test_bridge.h ui/settings_menu.h ui/exit_flow.h ui/cheats_menu.h)
+    settings/pc_settings.h settings/runtime_settings.h testing/test_bridge.h ui/menu_text.h ui/settings_menu.h ui/exit_flow.h ui/cheats_menu.h)
 set(header_checks)
 foreach(header IN LISTS LOLLIPOP_HEADERS)
     string(REPLACE "/" "_" check_name "${header}")
@@ -33,7 +33,7 @@ add_library(lollipop_header_check OBJECT ${header_checks})
 target_include_directories(lollipop_header_check PRIVATE src)
 target_link_libraries(lollipop_header_check PRIVATE lollipop_host_sdk)
 
-add_executable(lollipop_settings_test tests/pc_settings_test.cpp src/settings/pc_settings.cpp)
+add_executable(lollipop_settings_test tests/pc_settings_test.cpp src/settings/pc_settings.cpp src/ui/menu_text.cpp)
 target_include_directories(lollipop_settings_test PRIVATE src)
 target_link_libraries(lollipop_settings_test PRIVATE lollipop_host_sdk)
 add_test(NAME lollipop_pc_settings COMMAND lollipop_settings_test
@@ -93,7 +93,6 @@ target_include_directories(lollipop_main_menu_test PRIVATE src assets)
 target_link_libraries(lollipop_main_menu_test PRIVATE lollipop_host_sdk bcrypt)
 add_test(NAME lollipop_main_menu COMMAND lollipop_main_menu_test
     "${LOLLIPOP_GAME_DIR}/AshGame/CookedXbox360/MENU_PL.xxx"
-    "${CMAKE_CURRENT_SOURCE_DIR}/assets/settings/quit-game.png"
     "${LOLLIPOP_GAME_DIR}/AshGame/CookedXbox360/OptionMenu_kis_common.xxx"
     "${CMAKE_CURRENT_BINARY_DIR}/options-menu-test")
 
@@ -124,7 +123,7 @@ add_test(NAME lollipop_exit_flow COMMAND lollipop_exit_flow_test)
 
 add_executable(lollipop_bridge_test tests/test_bridge_test.cpp
     src/testing/test_bridge.cpp src/game/game_settings.cpp src/game/game_bridge.cpp
-    src/game/native_quit_dialog.cpp src/game/startup_hooks.cpp src/game/timing_hooks.cpp
+    src/ui/menu_text.cpp src/game/native_quit_dialog.cpp src/game/startup_hooks.cpp src/game/timing_hooks.cpp
     src/game/cheats.cpp)
 target_include_directories(lollipop_bridge_test PRIVATE src)
 target_link_libraries(lollipop_bridge_test PRIVATE lollipop_host_sdk)
@@ -138,7 +137,7 @@ add_test(NAME lollipop_cheats COMMAND lollipop_cheats_test)
 add_executable(lollipop_cheats_menu_test tests/cheats_menu_test.cpp
     src/ui/cheats_menu.cpp src/ui/settings_menu.cpp src/ui/exit_flow.cpp
     src/settings/pc_settings.cpp src/game/cheats.cpp src/game/game_bridge.cpp
-    src/game/game_settings.cpp src/game/native_quit_dialog.cpp src/game/startup_hooks.cpp
+    src/game/game_settings.cpp src/ui/menu_text.cpp src/game/native_quit_dialog.cpp src/game/startup_hooks.cpp
     src/game/timing_hooks.cpp src/testing/test_bridge.cpp)
 target_include_directories(lollipop_cheats_menu_test PRIVATE src)
 target_link_libraries(lollipop_cheats_menu_test PRIVATE lollipop_host_sdk)

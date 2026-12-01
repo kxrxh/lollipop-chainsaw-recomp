@@ -51,15 +51,11 @@ The launcher's title logo in `launcher/assets/title-logo.png` is adapted from th
 RECOMP banner logo. OpenAI image editing was used to isolate and upscale it with
 a transparent background.
 
-OpenAI image generation was used for:
-
-- The native Quit Game slot artwork in `assets/settings/quit-game.png`, matching
-  the original main-menu style. Its animation and navigation come from the
-  user's own disc assets at runtime.
-- The launcher illustration in `launcher/assets/hero.png`, using the
-  [original developer's gallery](https://www.grasshopper.co.jp/en/) and
-  [official RePOP promotional artwork](https://repop.lollipopchainsaw.com/en/)
-  as references. The character illustration is unofficial fan artwork.
+The Quit Game button uses letters, paper and animation from the player's disc at runtime.
+The launcher illustration in `launcher/assets/hero.png` is unofficial fan artwork created
+with OpenAI image generation using the
+[original developer's gallery](https://www.grasshopper.co.jp/en/) and
+[official RePOP promotional artwork](https://repop.lollipopchainsaw.com/en/) as references.
 
 The banner, application icon, launcher title logo and installer character illustration are excluded
 from the project code license.

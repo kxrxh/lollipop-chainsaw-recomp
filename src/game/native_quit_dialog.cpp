@@ -1,5 +1,7 @@
 #include "native_quit_dialog.h"
 #include "game/game_bridge.h"
+#include "settings/runtime_settings.h"
+#include "ui/menu_text.h"
 #include <cmath>
 #include <rex/logging/log_category.h>
 #include <stdexcept>
@@ -45,7 +47,8 @@ void native_quit_dialog::update(game_bridge& guest) {
       guest.boolean(movie_, "AshGame.ASH_GFxSystemWindow.mbJude", false);
       if (!guest.call(movie_, "AshGame.ASH_GFxMoviePlayer.Start"))
         throw std::runtime_error("Native system window could not be started");
-      guest.set_text(movie_, "AshGame.ASH_GFxSystemWindow.mSysMess", "Quit the game?");
+      guest.set_text(movie_, "AshGame.ASH_GFxSystemWindow.mSysMess",
+                     menu_text("Quit the game?", settings::GetFlagByName("lollipop_language")));
       guest.set_real_time(movie_);
       state_.store(quit_dialog_state::opening);
     } else if (state == quit_dialog_state::opening) {

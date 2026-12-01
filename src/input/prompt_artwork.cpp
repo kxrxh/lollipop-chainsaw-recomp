@@ -819,7 +819,8 @@ std::vector<uint8_t> make_keyboard_title(std::span<const uint8_t> coalesced) {
 void install_game_ui_assets(rex::kernel::TitleRuntime& runtime,
                             const std::filesystem::path& game_root,
                             const std::filesystem::path& cache_root, const subtitle_files& subtitles) {
-  auto directory = cache_root / "main-menu";
+  const auto language = settings::GetFlagByName("lollipop_language");
+  auto directory = cache_root / "main-menu" / language;
   using namespace rex::platform;
   static const auto prompt_replacements = RegisterCounter("prompt_replacements").value();
   static const auto prompt_hash_bytes = RegisterCounter("prompt_hash_bytes").value();
@@ -860,7 +861,7 @@ void install_game_ui_assets(rex::kernel::TitleRuntime& runtime,
             IncrementCounter(prompt_replacements);
           return replacement;
         });
-    directory = cache_root / "keyboard-prompts" / std::to_string(rex::HashXXH3(rendered));
+    directory = cache_root / "keyboard-prompts" / std::to_string(rex::HashXXH3(rendered)) / language;
     std::filesystem::create_directories(directory);
     const auto cache_start = std::chrono::steady_clock::now();
     const bool reused = cache_keyboard_prompts(rendered, directory);
@@ -887,7 +888,7 @@ void install_game_ui_assets(rex::kernel::TitleRuntime& runtime,
         throw std::runtime_error("Could not cache keyboard title prompt");
     }
   }
-  cache_main_menu(game_root, directory);
+  cache_main_menu(game_root, directory, language);
   cache_options_menu(game_root, directory);
   // The async loader trusts TOC sizes instead of querying the overridden files.
   for (const auto& entry : std::filesystem::directory_iterator(game_root / "AshGame")) {

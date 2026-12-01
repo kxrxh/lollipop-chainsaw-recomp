@@ -13,13 +13,9 @@
 /assets/*
 !/assets/banner.png
 !/assets/lollipop.rc
-!/assets/settings_resources.h
-!/assets/settings/
 !/assets/shaders/
 /assets/shaders/*
 !/assets/shaders/pipelines.txt
-/assets/settings/*
-!/assets/settings/quit-game.png
 /generated/
 /out/
 /logs/

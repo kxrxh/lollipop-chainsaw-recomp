@@ -1,12 +1,12 @@
 #include "main_menu.h"
 #include "game/package_lzx.h"
-#include "settings_resources.h"
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <fstream>
+#include <initializer_list>
 #include <rex/hash.h>
-#include <rex/ui/image_decode.h>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -62,85 +62,213 @@ struct bits {
     }
   }
 };
-bytes matrix(int x, int y, bool bitmap = false) {
+bytes matrix(int x, int y) {
   bits b;
-  b.add(bitmap, 1);
-  if (bitmap) {
-    b.add(22, 5);
-    b.add(18.75 * 65536, 22);
-    b.add(20 * 65536, 22);
-  }
+  b.add(0, 1);
   b.add(0, 1);
   b.add(16, 5);
   b.add(x, 16);
   b.add(y, 16);
   return b.data;
 }
-bytes slot_shape() {
-  bytes shape;
-  number(shape, 401);
-  bits bounds;
-  bounds.add(16, 5);
-  for (int coordinate : {-3200, 1600, -800, 800})
-    bounds.add(coordinate, 16);
-  append(shape, bounds.data);
-  shape.insert(shape.end(), {1, 0x41});
-  number(shape, 402);
-  append(shape, matrix(-3200, -800, true));
-  shape.insert(shape.end(), {0, 0x10});
-  bits edges;
-  edges.add(5, 6); // MoveTo and FillStyle1.
-  edges.add(16, 5);
-  edges.add(-3200, 16);
-  edges.add(-800, 16);
-  edges.add(1, 1);
-  for (const auto [vertical, delta] :
-       {std::pair{false, 4800}, {true, 1600}, {false, -4800}, {true, -1600}}) {
-    edges.add(3, 2);
-    edges.add(12, 4);
-    edges.add(0, 1);
-    edges.add(vertical, 1);
-    edges.add(delta, 14);
-  }
-  edges.add(0, 6);
-  append(shape, edges.data);
-  return shape;
+struct atlas_row {
+  int bitmap, x, top, bottom;
+};
+struct strip {
+  atlas_row row;
+  int left, right;
+};
+struct quit_label {
+  strip initial;
+  int cap, end;
+  std::initializer_list<strip> letters;
+  bool q_tail = false;
+};
+
+// Bitmap 6 is the shared title atlas. Bitmap 7 is the title atlas selected by the disc.
+// Cut at the lettering's slant so tight pairs keep their original ink and kerning.
+const quit_label& title_label(std::string_view language) {
+  constexpr atlas_row boss{6, 0, 160, 211}, juliet{6, 0, 34, 86}, normal{6, 360, 35, 84},
+      special{6, 360, 161, 211}, kira{6, 360, 415, 463}, version{6, 0, 289, 337};
+  constexpr atlas_row options{7, 0, 165, 216}, game{7, 0, 37, 96}, difficulty{7, 0, 535, 584};
+  constexpr atlas_row ru_game{7, 0, 36, 90}, ru_options{7, 0, 167, 213},
+      ru_downloads{7, 0, 286, 336}, ru_easy{7, 425, 40, 90}, fr_options{7, 0, 164, 215},
+      de_options{7, 0, 164, 215}, de_downloads{7, 0, 287, 338}, it_hard{7, 431, 292, 334};
+  static const quit_label russian{{boss, 19, 85},
+                                  186,
+                                  212,
+                                  {{ru_game, 245, 270},
+                                   {ru_easy, 152, 177},
+                                   {ru_options, 130, 150},
+                                   {ru_game, 190, 211},
+                                   {ru_game, 182, 211},
+                                   {ru_downloads, 161, 184},
+                                   {ru_game, 184, 271}}};
+  static const quit_label german{{boss, 19, 85},
+                                 186,
+                                 212,
+                                 {{de_options, 182, 201},
+                                  {de_options, 182, 201},
+                                  {de_options, 201, 221},
+                                  {de_downloads, 199, 214},
+                                  {de_options, 182, 201},
+                                  {de_options, 201, 222}}};
+  static const quit_label french{{fr_options, 12, 83},
+                                 207,
+                                 244,
+                                 {{juliet, 81, 102},
+                                  {kira, 75, 87},
+                                  {juliet, 143, 166},
+                                  {juliet, 143, 166},
+                                  {special, 108, 132},
+                                  {normal, 102, 121}},
+                                 true};
+  static const quit_label italian{{it_hard, 20, 74},
+                                  155,
+                                  176,
+                                  {{special, 108, 132},
+                                   {normal, 102, 121},
+                                   {normal, 121, 146},
+                                   {kira, 75, 87},
+                                   {version, 231, 256},
+                                   {kira, 113, 138}}};
+  static const quit_label spanish{
+      {special, 12, 83},
+      218,
+      234,
+      {{kira, 113, 138}, {juliet, 101, 119}, {kira, 75, 87}, {normal, 102, 121}}};
+  static const quit_label portuguese{
+      {special, 12, 83}, 218, 234, {{kira, 113, 138}, {kira, 75, 87}, {normal, 102, 121}}};
+  static const quit_label international{{options, 12, 83},
+                                        204,
+                                        228,
+                                        {{difficulty, 161, 183},
+                                         {options, 128, 137},
+                                         {options, 105, 128},
+                                         {options, 202, 214},
+                                         {difficulty, 141, 161},
+                                         {game, 83, 143}},
+                                        true};
+  if (language == "RUS")
+    return russian;
+  if (language == "DEU")
+    return german;
+  if (language == "FRA")
+    return french;
+  if (language == "ITA")
+    return italian;
+  if (language == "ESM" || language == "ESN")
+    return spanish;
+  if (language == "PTB")
+    return portuguese;
+  return international;
 }
-bytes slot_bitmap(std::span<const uint8_t> png) {
-  int width = 0, height = 0;
-  const auto rgba = rex::ui::DecodeImageRGBA(png.data(), png.size(), width, height);
-  if (width != 256 || height != 80 || rgba.size() != 256 * 80 * 4)
-    throw std::runtime_error("Native Quit Game artwork must be 256x80 RGBA");
-  bytes argb;
-  for (size_t i = 0; i < rgba.size(); i += 4) {
-    const auto alpha = rgba[i + 3];
-    argb.push_back(alpha);
-    for (size_t c = 0; c < 3; ++c)
-      argb.push_back(uint8_t((rgba[i + c] * alpha + 127) / 255));
-  }
-  bytes bitmap;
-  number(bitmap, 402);
-  bitmap.push_back(5);
-  number(bitmap, width);
-  number(bitmap, height);
-  bitmap.insert(bitmap.end(), {0x78, 0x01});
-  uint32_t a = 1, b = 0;
-  for (size_t at = 0; at < argb.size();) {
-    const auto count = std::min(size_t(65535), argb.size() - at);
-    bitmap.push_back(at + count == argb.size()); // Uncompressed DEFLATE block.
-    number(bitmap, uint32_t(count));
-    number(bitmap, uint32_t(count) ^ 0xffff);
-    for (auto byte : std::span(argb).subspan(at, count)) {
-      bitmap.push_back(byte);
-      a = (a + byte) % 65521;
-      b = (b + a) % 65521;
+
+void add_quit_art(bytes& movie, std::string_view language, bool japanese_disc) {
+  const auto& label = title_label(language);
+  using point = std::pair<int, int>;
+  constexpr double slant = .28;
+  bytes sprite;
+  number(sprite, 401);
+  number(sprite, 1);
+  unsigned depth = 0;
+  auto draw = [&](strip part, int x, int width, std::span<const point> outline, int offset_y = 0) {
+    const auto& row = part.row;
+    const double sx = double(width) / (part.right - part.left), sy = 50.0 / (row.bottom - row.top);
+    // Map the original atlas to the selected button, keeping the paper's baseline and slant.
+    const double skew = slant * (sx - sy);
+    const double baseline = row.top + 25 / sy;
+    const double tx = x - 160 - sx * (row.x + part.left) - skew * baseline - slant * offset_y;
+    const double ty = offset_y - sy * baseline;
+    auto twips = [](double pixels) { return int(std::lround(20 * pixels)); };
+    auto fixed = [](double scale) { return int(std::lround(20 * 65536 * scale)); };
+    std::vector<point> contour;
+    for (auto [dx, y] : outline)
+      contour.emplace_back(twips(x - 160 + dx + slant * (40 - y - offset_y)),
+                           twips(y + offset_y - 40));
+    bytes shape;
+    const unsigned id = 403 + depth;
+    number(shape, id);
+    bits bounds;
+    bounds.add(16, 5);
+    const auto [left, right] = std::ranges::minmax_element(contour, {}, &point::first);
+    const auto [top, bottom] = std::ranges::minmax_element(contour, {}, &point::second);
+    for (int value : {left->first, right->first, top->second, bottom->second})
+      bounds.add(value, 16);
+    append(shape, bounds.data);
+    shape.insert(shape.end(), {1, 0x41});
+    number(shape, row.bitmap);
+    bits transform;
+    transform.add(1, 1);
+    transform.add(28, 5);
+    transform.add(fixed(sx), 28);
+    transform.add(fixed(sy), 28);
+    transform.add(1, 1);
+    transform.add(28, 5);
+    transform.add(0, 28);
+    transform.add(fixed(skew), 28);
+    transform.add(24, 5);
+    transform.add(twips(tx), 24);
+    transform.add(twips(ty), 24);
+    append(shape, transform.data);
+    shape.insert(shape.end(), {0, 0x10});
+    bits edges;
+    edges.add(5, 6);
+    edges.add(16, 5);
+    edges.add(contour.front().first, 16);
+    edges.add(contour.front().second, 16);
+    edges.add(1, 1);
+    for (size_t i = 0; i < contour.size(); ++i) {
+      auto [ax, ay] = contour[i];
+      auto [bx, by] = contour[(i + 1) % contour.size()];
+      edges.add(3, 2);
+      edges.add(14, 4);
+      edges.add(1, 1);
+      edges.add(bx - ax, 16);
+      edges.add(by - ay, 16);
     }
-    at += count;
+    edges.add(0, 6);
+    append(shape, edges.data);
+    tag(movie, 32, shape);
+    bytes placement{2};
+    number(placement, ++depth);
+    number(placement, id);
+    tag(sprite, 26, placement);
+  };
+  auto band = [&](strip part, int x, int width, int top, int bottom) {
+    const std::array<point, 4> outline{{{0, top}, {width, top}, {width, bottom}, {0, bottom}}};
+    draw(part, x, width, outline);
+  };
+  const auto first = label.initial;
+  int x = first.right - first.left, word_width = 0;
+  for (const auto& part : label.letters)
+    word_width += part.right - part.left;
+  // Extend only the middle of one original plaque so both borders remain continuous.
+  band(first, 0, x, -8, 84);
+  band({first.row, first.right, label.cap}, x, word_width, -8, 84);
+  band({first.row, label.cap, label.end}, x + word_width, label.end - label.cap, -8, 84);
+  for (auto part : label.letters) {
+    const int width = part.right - part.left;
+    band(part, x, width, 21, 60);
+    x += width;
   }
-  const auto checksum = bitmap.size();
-  bitmap.resize(checksum + 4);
-  put(bitmap, checksum, (b << 16) | a);
-  return bitmap;
+  if (label.q_tail) {
+    // The title atlas has an O. Its K supplies the matching diagonal stroke for Q.
+    constexpr std::array<point, 6> tail{{{6, 37}, {16, 38}, {43, 62}, {42, 66}, {30, 67}, {4, 50}}};
+    const atlas_row kira =
+        japanese_disc ? atlas_row{6, 357, 416, 464} : atlas_row{6, 360, 415, 463};
+    draw({kira, 31, 75}, 44, 44, tail, 6);
+  }
+  if (label.q_tail && language != "FRA") {
+    // Finish Difficulty's C with the Options crossbar. Global English omits the English voice
+    // label.
+    constexpr std::array<point, 6> crossbar{
+        {{0, 37}, {12, 35}, {12, 47}, {9, 47}, {8, 40}, {0, 42}}};
+    draw({{7, 0, 165, 216}, 106, 118}, 145, 12, crossbar, 7);
+  }
+  tag(sprite, 1, {});
+  tag(sprite, 0, {});
+  tag(movie, 39, sprite);
 }
 
 // AVM1 actions use the existing Scaleform button class, callbacks and animations.
@@ -291,7 +419,7 @@ swf_tag next_tag(std::span<const uint8_t> swf, size_t start) {
     throw std::runtime_error("Invalid native menu SWF tag");
   return {header >> 6, start, body, body + size};
 }
-bytes patch_movie(std::span<const uint8_t> swf, std::span<const uint8_t> artwork, bool japanese) {
+bytes patch_movie(std::span<const uint8_t> swf, std::string_view language, bool japanese) {
   const size_t start = 8 + (5 + 4 * (swf[8] >> 3) + 7) / 8 + 4;
   bytes result(swf.begin(), swf.begin() + start), slot;
   unsigned frame = 1, changed = 0;
@@ -317,8 +445,7 @@ bytes patch_movie(std::span<const uint8_t> swf, std::span<const uint8_t> artwork
     if (t.type == 39 && read(body, 0, 2, false) == (japanese ? 225 : 232)) {
       if (slot.empty())
         throw std::runtime_error("Missing native Options animation");
-      tag(result, 36, slot_bitmap(artwork));
-      tag(result, 32, slot_shape());
+      add_quit_art(result, language, japanese);
       tag(result, 39, slot);
       bytes parent(body.begin(), body.begin() + 4);
       for (size_t child = 4; child < body.size();) {
@@ -601,8 +728,7 @@ void cache_options_menu(const std::filesystem::path& game, const std::filesystem
     throw std::runtime_error("Could not cache native Options");
 }
 
-std::vector<uint8_t> make_main_menu(std::span<const uint8_t> source,
-                                    std::span<const uint8_t> artwork) {
+std::vector<uint8_t> make_main_menu(std::span<const uint8_t> source, std::string_view language) {
   constexpr std::array<uint8_t, 32> expected{0x1e, 0x72, 0xa4, 0x2b, 0x3c, 0xe4, 0xbb, 0x49,
                                              0x5e, 0x0d, 0x71, 0xd4, 0x4b, 0x79, 0x1b, 0xf2,
                                              0xc8, 0xf9, 0x80, 0x37, 0xd1, 0x36, 0x50, 0x71,
@@ -652,7 +778,7 @@ std::vector<uint8_t> make_main_menu(std::span<const uint8_t> source,
   constexpr size_t movie_header = 157;
   const size_t swf_size = japanese ? 122392 : 116398;
   const auto movie = patch_movie(std::span(package).subspan(movie_export + movie_header, swf_size),
-                                 artwork, japanese);
+                                 language, japanese);
   put(package, export_record + 32, uint32_t(movie_size + movie.size() - swf_size));
   put(package, export_record + 36, uint32_t(package.size()));
   bytes object(package.begin() + movie_export, package.begin() + movie_export + movie_header);
@@ -670,23 +796,16 @@ std::vector<uint8_t> make_main_menu(std::span<const uint8_t> source,
   return package;
 }
 
-void cache_main_menu(const std::filesystem::path& game, const std::filesystem::path& cache) {
-  const auto resource =
-      FindResourceW(nullptr, MAKEINTRESOURCEW(IDR_MAIN_MENU_QUIT), MAKEINTRESOURCEW(10));
-  const auto handle = resource ? LoadResource(nullptr, resource) : nullptr;
-  if (!handle)
-    throw std::runtime_error("Missing native Quit Game artwork");
-  const auto artwork = std::span(static_cast<const uint8_t*>(LockResource(handle)),
-                                 SizeofResource(nullptr, resource));
-  if (!artwork.data())
-    throw std::runtime_error("Could not read native Quit Game artwork");
+void cache_main_menu(const std::filesystem::path& game, const std::filesystem::path& cache,
+                     std::string_view language) {
   const auto source = load(game / "AshGame/CookedXbox360/MENU_PL.xxx");
   const auto source_hash = rex::HashXXH3(source);
-  const auto art_hash = rex::HashXXH3(artwork);
-  const auto path = cache / "MENU_PL.xxx", stamp = cache / "MENU.native-v3";
-  uint64_t old_source{}, old_art{}, old_output{};
-  if (std::ifstream(stamp) >> old_source >> old_art >> old_output && old_source == source_hash &&
-      old_art == art_hash && std::filesystem::is_regular_file(path)) {
+  const auto path = cache / "MENU_PL.xxx", stamp = cache / "MENU.native-v6";
+  uint64_t old_source{}, old_output{};
+  std::string cached_language;
+  if (std::ifstream(stamp) >> old_source >> cached_language >> old_output &&
+      old_source == source_hash && cached_language == language &&
+      std::filesystem::is_regular_file(path)) {
     try {
       const auto cached = load(path);
       if (rex::HashXXH3(cached) == old_output)
@@ -696,7 +815,7 @@ void cache_main_menu(const std::filesystem::path& game, const std::filesystem::p
     }
   }
   std::filesystem::create_directories(cache);
-  const auto patched = make_main_menu(source, artwork);
+  const auto patched = make_main_menu(source, language);
   auto publish = [](const std::filesystem::path& target, const char* data, size_t size) {
     auto temporary = target;
     temporary += "." + std::to_string(GetCurrentProcessId()) + ".tmp";
@@ -707,7 +826,7 @@ void cache_main_menu(const std::filesystem::path& game, const std::filesystem::p
       throw std::runtime_error("Could not cache native Quit Game menu");
   };
   publish(path, reinterpret_cast<const char*>(patched.data()), patched.size());
-  const auto hashes = std::to_string(source_hash) + " " + std::to_string(art_hash) + " " +
+  const auto hashes = std::to_string(source_hash) + " " + std::string(language) + " " +
                       std::to_string(rex::HashXXH3(patched));
   publish(stamp, hashes.data(), hashes.size());
 }

@@ -1,4 +1,2 @@
 1 ICON "../launcher/assets/lollipop.ico"
-#include "settings_resources.h"
-IDR_MAIN_MENU_QUIT RCDATA "settings/quit-game.png"
 104 RCDATA "shaders/pipelines.txt"

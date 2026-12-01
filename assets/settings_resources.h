@@ -1,1 +1,0 @@
-#define IDR_MAIN_MENU_QUIT 103

@@ -66,6 +66,7 @@ add_executable(lollipop WIN32
     src/input/live_prompts.cpp
     src/settings/pc_settings.cpp
     src/testing/test_bridge.cpp
+    src/ui/menu_text.cpp
     src/ui/settings_menu.cpp
     src/ui/cheats_menu.cpp
     src/ui/exit_flow.cpp
@@ -75,8 +76,6 @@ if(WIN32)
     target_sources(lollipop PRIVATE assets/lollipop.rc)
     set_property(SOURCE assets/lollipop.rc APPEND PROPERTY OBJECT_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/launcher/assets/lollipop.ico")
-    set_property(SOURCE assets/lollipop.rc APPEND PROPERTY OBJECT_DEPENDS
-        "${CMAKE_CURRENT_SOURCE_DIR}/assets/settings/quit-game.png")
     set_property(SOURCE assets/lollipop.rc APPEND PROPERTY OBJECT_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/pipelines.txt")
     target_include_directories(lollipop PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/assets")

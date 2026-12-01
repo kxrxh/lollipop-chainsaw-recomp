@@ -12,6 +12,7 @@
 #include <rex/kernel/title_runtime.h>
 #include <rex/logging/log_category.h>
 #include <rex/memory.h>
+#include <rex/string/text.h>
 #include <stdexcept>
 
 namespace lollipop {
@@ -155,11 +156,9 @@ void game_bridge::boolean(uint32_t object, const std::string& name, bool value) 
 
 void game_bridge::set_text(uint32_t object, const std::string& property_name, const char* value) {
   const auto target = property(object, property_name);
-  if (std::strlen(value) > 255)
-    throw std::runtime_error("Native text is too long");
   std::memset(memory_ + scratch_, 0, 128);
   string(scratch_ + 32, scratch_ + 512, "_root._lollipopHostText");
-  string(scratch_ + 44, scratch_ + 768, value);
+  const auto expected = string(scratch_ + 44, scratch_ + 768, value);
   uint64_t set[] = {object, scratch_ + 32, scratch_ + 44};
   runtime_.GetFunctionDispatcher().ExecuteTrap(rex::kernel::ThreadState::Get(),
                                                read(read(object) + 348), set, 3);
@@ -167,7 +166,7 @@ void game_bridge::set_text(uint32_t object, const std::string& property_name, co
   runtime_.GetFunctionDispatcher().ExecuteTrap(rex::kernel::ThreadState::Get(),
                                                read(read(object) + 328), get, 3);
   const auto data = read(scratch_), count = read(scratch_ + 4), capacity = read(scratch_ + 8);
-  if (!valid_address(data, count * 2) || count != std::strlen(value) + 1 || capacity < count) {
+  if (!valid_address(data, count * 2) || count != expected || capacity < count) {
     if (valid_address(data)) {
       uint64_t free[] = {data};
       runtime_.GetFunctionDispatcher().ExecuteTrap(rex::kernel::ThreadState::Get(),
@@ -327,15 +326,17 @@ void game_bridge::close_legacy(uint32_t movie) {
   REXLOG_DEBUG("Original Options close action requested");
 }
 
-void game_bridge::string(uint32_t header, uint32_t text, const char* value) {
-  const auto length = std::strlen(value);
+uint32_t game_bridge::string(uint32_t header, uint32_t text, const char* value) {
+  const auto units = rex::string::ToUTF16(value);
+  const auto length = units.size();
   if (length > 255)
     throw std::runtime_error("Native string exceeds scratch space");
   for (size_t i = 0; i <= length; ++i)
-    rex::memory::store_and_swap<uint16_t>(memory_ + text + i * 2, value[i]);
+    rex::memory::store_and_swap<uint16_t>(memory_ + text + i * 2, units.c_str()[i]);
   write(header, text);
   write(header + 4, uint32_t(length + 1));
   write(header + 8, uint32_t(length + 1));
+  return uint32_t(length + 1);
 }
 
 void game_bridge::consume_input() {

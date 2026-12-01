@@ -50,7 +50,7 @@ public:
 
 private:
   uint32_t process(uint32_t object, uint32_t function);
-  void string(uint32_t header, uint32_t text, const char* value);
+  uint32_t string(uint32_t header, uint32_t text, const char* value);
   rex::kernel::TitleRuntime& runtime_;
   PPCContext& context_;
   PPCContext saved_;

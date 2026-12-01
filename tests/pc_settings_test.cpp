@@ -1,4 +1,5 @@
 #include "settings/pc_settings.h"
+#include "ui/menu_text.h"
 
 #include <fstream>
 #include <iostream>
@@ -50,6 +51,20 @@ using lollipop::save_pc_settings;
 using lollipop::validate_pc_settings;
 
 int main(int argc, char** argv) try {
+  check(std::string_view(lollipop::menu_text("Apply", "RUS")) == "Применить" &&
+            std::string_view(lollipop::menu_text("Apply", "JPN")) == "決定",
+        "Localize the settings actions in Cyrillic and Japanese");
+  check(std::string_view(lollipop::menu_text("Mouse sensitivity", "ESM")) !=
+            lollipop::menu_text("Mouse sensitivity", "ESN"),
+        "Use regional Spanish input terminology");
+  for (auto locale : {"INT", "DEU", "ESM", "ESN", "FRA", "ITA", "PTB", "RUS", "JPN"}) {
+    check(std::string_view(lollipop::menu_text("Revert in {}s.", locale)).find("{}") !=
+              std::string_view::npos,
+          "Keep the countdown placeholder in every translation");
+    check(std::string_view(lollipop::menu_text("FXAA", locale)) == "FXAA",
+          "Keep technical values intact");
+  }
+
   check(argc == 2 || argc == 3, "Expected test config path");
   lollipop::testing::settings_fixture fixture;
   fixture.add("async_shader_compilation", "true");
