@@ -13,6 +13,14 @@ set(LOLLIPOP_GAME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/game"
     CACHE PATH "Extracted supported game data")
 set(LOLLIPOP_GENERATED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/out/generated"
     CACHE PATH "Local ReXGlue codegen output")
+if(EXISTS "${LOLLIPOP_GAME_DIR}/default.xex")
+    file(SHA256 "${LOLLIPOP_GAME_DIR}/default.xex" actual_hash)
+endif()
+if(actual_hash STREQUAL "3af1746b8d8e42f8e964ab89c9aec2a7a387a0fca02fee068b1bb55a50dc86e7")
+    add_compile_definitions(LOLLIPOP_JAPAN_PREMIUM)
+elseif(DEFINED actual_hash AND NOT actual_hash STREQUAL "a687f47d537b011600146c665e59f5d2b4d4243284799d84fee7da45cdd2df26")
+    message(FATAL_ERROR "Unsupported default.xex: ${actual_hash}")
+endif()
 if(NOT EXISTS "${LOLLIPOP_GENERATED_DIR}/sources.cmake")
     message(FATAL_ERROR "Run rexglue codegen lollipop_manifest.toml first, or use python tools.py build")
 endif()
@@ -44,6 +52,7 @@ add_executable(lollipop WIN32
     src/game/costume_dlc.cpp
     src/game/game_bridge.cpp
     src/game/game_menus.cpp
+    src/game/languages.cpp
     src/game/native_quit_dialog.cpp
     src/game/main_menu.cpp
     src/game/package_lzx.cpp
@@ -65,9 +74,7 @@ if(WIN32)
     enable_language(RC)
     target_sources(lollipop PRIVATE assets/lollipop.rc)
     set_property(SOURCE assets/lollipop.rc APPEND PROPERTY OBJECT_DEPENDS
-        "${CMAKE_CURRENT_SOURCE_DIR}/launcher/assets/lollipop.ico"
-        "${CMAKE_CURRENT_SOURCE_DIR}/assets/settings/panel.png"
-        "${CMAKE_CURRENT_SOURCE_DIR}/assets/settings/controls.png")
+        "${CMAKE_CURRENT_SOURCE_DIR}/launcher/assets/lollipop.ico")
     set_property(SOURCE assets/lollipop.rc APPEND PROPERTY OBJECT_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/settings/quit-game.png")
     set_property(SOURCE assets/lollipop.rc APPEND PROPERTY OBJECT_DEPENDS

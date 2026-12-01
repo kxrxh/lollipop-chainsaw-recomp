@@ -2,7 +2,7 @@ use crate::{platform, tools::Tools};
 use anyhow::{Result, ensure};
 use std::{fs, path::Path, time::Instant};
 
-pub(super) fn play_game(tools: &Tools, destination: &Path, shaders: bool) -> Result<()> {
+pub(super) fn play_game(tools: &mut Tools, destination: &Path, shaders: bool) -> Result<()> {
     let build = platform::build_directory(destination);
     let cache = destination.join("cache");
     let mut args = vec![
@@ -21,13 +21,17 @@ pub(super) fn play_game(tools: &Tools, destination: &Path, shaders: bool) -> Res
         fs::create_dir_all(&cache)?;
         fs::write(&report, "")?;
         tools.report("Preparing shaders", "Checking shader cache…", -1);
+        if build.join("shader-precompile-headless-v1.ready").is_file() {
+            args.push("--ui.driver=none".into());
+        } else {
+            // Older builds show their SDL window before applying window_hidden.
+            #[cfg(windows)]
+            tools
+                .env
+                .insert("SDL_VIDEO_DRIVER".into(), "offscreen".into());
+            args.extend(["--window_hidden=true".into(), "--fullscreen=false".into()]);
+        }
         args.extend([
-            if build.join("shader-precompile-headless-v1.ready").is_file() {
-                "--ui.driver=none"
-            } else {
-                "--window_hidden=true"
-            }
-            .into(),
             "--lollipop_precompile_only=true".into(),
             "--store_shaders=true".into(),
             "--audio_mute=true".into(),
@@ -105,12 +109,21 @@ mod tests {
                 fs::write(build.join("shader-precompile-headless-v1.ready"), "").unwrap();
             }
             let log = temp.path().join("launcher.log");
-            let tools = Tools::new(std::sync::Arc::new(|_| {}), &log).unwrap();
+            let mut tools = Tools::new(std::sync::Arc::new(|_| {}), &log).unwrap();
             // Stop at process creation so the real launch command can be checked without game files.
-            let error = play_game(&tools, temp.path(), shaders).unwrap_err();
+            let error = play_game(&mut tools, temp.path(), shaders).unwrap_err();
             assert!(error.to_string().contains("Could not start"));
             let command = fs::read_to_string(&log).unwrap();
             assert_eq!(command.contains("--ui.driver=none"), shaders && headless);
+            assert_eq!(command.contains("--fullscreen=false"), shaders && !headless);
+            #[cfg(windows)]
+            assert_eq!(
+                tools
+                    .env
+                    .get(std::ffi::OsStr::new("SDL_VIDEO_DRIVER"))
+                    .map(|v| v.as_os_str()),
+                (shaders && !headless).then_some(std::ffi::OsStr::new("offscreen"))
+            );
             assert_eq!(
                 command.contains("--window_hidden=true"),
                 shaders && !headless

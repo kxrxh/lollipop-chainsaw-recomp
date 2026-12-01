@@ -92,7 +92,7 @@ pub fn run(
                 };
                 packages::copy_runtime(&runtime, &build)?;
             }
-            return play_game(&tools, destination, matches!(action, Action::Shaders));
+            return play_game(&mut tools, destination, matches!(action, Action::Shaders));
         }
         let pending = destination.join("out/launcher/setup.pending");
         files::atomic_write(&pending, if repair { b"Updating" } else { b"Installing" })?;

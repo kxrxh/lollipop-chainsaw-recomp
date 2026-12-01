@@ -7,6 +7,7 @@ import uuid
 from .build_tools import ROOT, executable, run, sha256
 
 GAME_HASH = "a687f47d537b011600146c665e59f5d2b4d4243284799d84fee7da45cdd2df26"
+JAPAN_GAME_HASH = "3af1746b8d8e42f8e964ab89c9aec2a7a387a0fca02fee068b1bb55a50dc86e7"
 
 
 def validate_game(directory):
@@ -14,11 +15,13 @@ def validate_game(directory):
     xex = directory / "default.xex"
     if not xex.is_file():
         raise RuntimeError("Missing default.xex. Choose the folder containing default.xex, AshGame and Engine.")
-    if sha256(xex) != GAME_HASH:
-        raise RuntimeError("Unsupported default.xex. Use media ID 31BE13D9, version 0.0.0.2.")
+    digest = sha256(xex)
+    if digest not in (GAME_HASH, JAPAN_GAME_HASH):
+        raise RuntimeError("Unsupported default.xex. Use media ID 31BE13D9 (0.0.0.2) or Japan Premium 3759EFF2 (0.0.0.11).")
     for name in ("AshGame", "Engine"):
         if not (directory / name).is_dir():
             raise RuntimeError(f"Missing game directory: {name}.")
+    return ROOT / ("lollipop_japan_manifest.toml" if digest == JAPAN_GAME_HASH else "lollipop_manifest.toml")
 
 
 def import_game(source, destination, extractor=None):

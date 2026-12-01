@@ -1,4 +1,5 @@
 #include "live_prompts.h"
+#include "game/addresses.h"
 #include "game/game_menus.h"
 #include "settings/runtime_settings.h"
 #include <rex/kernel/function_dispatcher.h>
@@ -113,7 +114,7 @@ void advance_movie(PPCContext& ctx, uint8_t* base) {
   }
   if (data) {
     uint64_t free_args[] = {data};
-    dispatcher->ExecuteTrap(thread, 0x82252130, free_args, 1);
+    dispatcher->ExecuteTrap(thread, lollipop::guest_address(0x82252130, 0x822531C8), free_args, 1);
   }
   ctx = saved;
   ctx.fpscr.RestoreGuestBits(saved.fpscr.csr);

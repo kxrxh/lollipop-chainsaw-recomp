@@ -1,3 +1,4 @@
+#include "game/addresses.h"
 #include "game/shadow_settings.h"
 
 #include "settings/runtime_settings.h"
@@ -34,9 +35,9 @@ int main() try {
     return rex::memory::load_and_swap<uint32_t>(memory.base + address);
   };
   auto reset = [&] {
-    put(0x833696A8, 128u);
-    put(0x83369740, 128u);
-    put(0x833696B0, 1.27324f);
+    put(lollipop::guest_address(0x833696A8, 0x83369768), 128u);
+    put(lollipop::guest_address(0x83369740, 0x83369800), 128u);
+    put(lollipop::guest_address(0x833696B0, 0x83369770), 1.27324f);
   };
   const auto* flag = lollipop::settings::GetFlagInfo("lollipop_shadow_resolution");
   check(flag && flag->GetConstraints().life == rex::SettingLife::kLive &&
@@ -54,36 +55,43 @@ int main() try {
     lollipop_shadow_light_limit(light);
     return light.u32;
   };
-  check(read(0x833696A8) == 1024 && read(0x83369740) == 1024 && light_limit(1024) == 128 &&
-            rex::memory::load_and_swap<float>(memory.base + 0x833696B0) == 1.27324f,
+  check(read(lollipop::guest_address(0x833696A8, 0x83369768)) == 1024 &&
+            read(lollipop::guest_address(0x83369740, 0x83369800)) == 1024 &&
+            light_limit(1024) == 128 &&
+            rex::memory::load_and_swap<float>(
+                memory.base + lollipop::guest_address(0x833696B0, 0x83369770)) == 1.27324f,
         "Original limits light resolution while projection samples the allocated target size");
   // All transitions share one native baseline and one set of allocated targets.
   for (const auto wanted : {1024, 256, 512, 0, 1024, 512, 256, 0}) {
     check(lollipop::settings::SetFlagByName(flag->GetName(), std::to_string(wanted)),
           "Accept shadow resolution");
-    const auto render_before = read(0x83369740);
+    const auto render_before = read(lollipop::guest_address(0x83369740, 0x83369800));
     lollipop::update_shadow_settings(memory.base);
-    check(read(0x83369740) == render_before,
+    check(read(lollipop::guest_address(0x83369740, 0x83369800)) == render_before,
           "Live updates leave the render copy to the native render-thread command");
     const auto expected = wanted ? wanted : 128;
-    check(read(0x833696A8) == 1024 && light_limit(1024) == uint32_t(expected) &&
-              light_limit(64) == 64 &&
-              std::abs(rex::memory::load_and_swap<float>(memory.base + 0x833696B0) -
+    check(read(lollipop::guest_address(0x833696A8, 0x83369768)) == 1024 &&
+              light_limit(1024) == uint32_t(expected) && light_limit(64) == 64 &&
+              std::abs(rex::memory::load_and_swap<float>(
+                           memory.base + lollipop::guest_address(0x833696B0, 0x83369770)) -
                        1.27324f * float(expected) / 128.0f) < 0.0001f,
           "Live quality switches and Original restore density without compounding");
-    put(0x83369740, 1024u); // Simulate the queued native settings copy.
+    put(lollipop::guest_address(0x83369740, 0x83369800),
+        1024u); // Simulate the queued native settings copy.
     check(!lollipop::update_shadow_settings(memory.base),
           "Unchanged quality needs no render command");
-    put(0x83369740, 1u);
-    check(lollipop::update_shadow_settings(memory.base) && read(0x83369740) == 1,
+    put(lollipop::guest_address(0x83369740, 0x83369800), 1u);
+    check(lollipop::update_shadow_settings(memory.base) &&
+              read(lollipop::guest_address(0x83369740, 0x83369800)) == 1,
           "A stale render copy requests a native update without a game-thread write");
-    put(0x83369740, 1024u);
+    put(lollipop::guest_address(0x83369740, 0x83369800), 1024u);
     for (int reload = 0; reload < 2; ++reload) {
       reset();
       lollipop::update_shadow_settings(memory.base);
-      check(read(0x833696A8) == 1024 && light_limit(1024) == uint32_t(expected) &&
-                light_limit(64) == 64 &&
-                std::abs(rex::memory::load_and_swap<float>(memory.base + 0x833696B0) -
+      check(read(lollipop::guest_address(0x833696A8, 0x83369768)) == 1024 &&
+                light_limit(1024) == uint32_t(expected) && light_limit(64) == 64 &&
+                std::abs(rex::memory::load_and_swap<float>(
+                             memory.base + lollipop::guest_address(0x833696B0, 0x83369770)) -
                          1.27324f * float(expected) / 128.0f) < 0.0001f,
             "Quality survives native reloads without compounding");
     }
@@ -91,22 +99,24 @@ int main() try {
   lollipop::settings::SetFlagByName(flag->GetName(), "1024");
   reset();
   lollipop::initialize_shadow_settings(memory.base);
-  check(read(0x833696A8) == 1024 && read(0x83369740) == 1024,
+  check(read(lollipop::guest_address(0x833696A8, 0x83369768)) == 1024 &&
+            read(lollipop::guest_address(0x83369740, 0x83369800)) == 1024,
         "Startup overrides initialize both copies before target allocation");
   for (const auto invalid_density : {0.0f, -1.0f, std::numeric_limits<float>::infinity(),
                                      std::numeric_limits<float>::quiet_NaN()}) {
     reset();
-    put(0x833696B0, invalid_density);
+    put(lollipop::guest_address(0x833696B0, 0x83369770), invalid_density);
     lollipop::initialize_shadow_settings(memory.base);
     lollipop::update_shadow_settings(memory.base);
-    check(read(0x833696A8) == 128 && light_limit(2048) == 2048,
+    check(read(lollipop::guest_address(0x833696A8, 0x83369768)) == 128 && light_limit(2048) == 2048,
           "Invalid native density cannot produce a shadow override");
   }
   reset();
-  put(0x833696A8, 0u);
+  put(lollipop::guest_address(0x833696A8, 0x83369768), 0u);
   lollipop::initialize_shadow_settings(memory.base);
   lollipop::update_shadow_settings(memory.base);
-  check(read(0x833696A8) == 0, "Uninitialized native settings are left alone");
+  check(read(lollipop::guest_address(0x833696A8, 0x83369768)) == 0,
+        "Uninitialized native settings are left alone");
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';
   return 1;

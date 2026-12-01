@@ -1,4 +1,5 @@
 #include "game_bridge.h"
+#include "game/addresses.h"
 #include <bit>
 #include <cassert>
 #include <cmath>
@@ -36,7 +37,7 @@ uint32_t game_bridge::read(uint32_t at) const {
 }
 
 uint32_t game_bridge::world_info() const {
-  const auto world = read(0x83353B5C);
+  const auto world = read(lollipop::guest_address(0x83353B5C, 0x83353C1C));
   if (!valid_address(world, 84))
     return 0;
   const auto level = read(world + 80);
@@ -60,8 +61,8 @@ uint32_t game_bridge::find(const std::string& name) {
   for (size_t i = 0; i <= name.size(); ++i)
     rex::memory::store_and_swap<uint16_t>(memory_ + text + i * 2, i == name.size() ? 0 : name[i]);
   uint64_t args[] = {0, 0, text, 0};
-  return uint32_t(runtime_.GetFunctionDispatcher().ExecuteTrap(rex::kernel::ThreadState::Get(),
-                                                               0x822AE758, args, 4));
+  return uint32_t(runtime_.GetFunctionDispatcher().ExecuteTrap(
+      rex::kernel::ThreadState::Get(), lollipop::guest_address(0x822AE758, 0x822AF8F0), args, 4));
 }
 
 uint32_t game_bridge::invoke(uint32_t object, uint32_t function, uint32_t a, uint32_t b) {
@@ -169,15 +170,16 @@ void game_bridge::set_text(uint32_t object, const std::string& property_name, co
   if (!valid_address(data, count * 2) || count != std::strlen(value) + 1 || capacity < count) {
     if (valid_address(data)) {
       uint64_t free[] = {data};
-      runtime_.GetFunctionDispatcher().ExecuteTrap(rex::kernel::ThreadState::Get(), 0x82252130,
+      runtime_.GetFunctionDispatcher().ExecuteTrap(rex::kernel::ThreadState::Get(),
+                                                   lollipop::guest_address(0x82252130, 0x822531C8),
                                                    free, 1);
     }
     throw std::runtime_error("Could not create native text");
   }
   if (const auto previous = read(target)) {
     uint64_t free[] = {previous};
-    runtime_.GetFunctionDispatcher().ExecuteTrap(rex::kernel::ThreadState::Get(), 0x82252130, free,
-                                                 1);
+    runtime_.GetFunctionDispatcher().ExecuteTrap(
+        rex::kernel::ThreadState::Get(), lollipop::guest_address(0x82252130, 0x822531C8), free, 1);
   }
   // Transfer the getter's engine-owned FString to the dialog, which frees it normally.
   write(target, data);
@@ -214,8 +216,8 @@ std::u16string game_bridge::movie_string(uint32_t movie, const char* path) {
       result += rex::memory::load_and_swap<uint16_t>(memory_ + data + i * 2);
   if (data) {
     uint64_t free[] = {data};
-    runtime_.GetFunctionDispatcher().ExecuteTrap(rex::kernel::ThreadState::Get(), 0x82252130, free,
-                                                 1);
+    runtime_.GetFunctionDispatcher().ExecuteTrap(
+        rex::kernel::ThreadState::Get(), lollipop::guest_address(0x82252130, 0x822531C8), free, 1);
   }
   return result;
 }
@@ -225,6 +227,14 @@ void game_bridge::movie_bool(uint32_t movie, const char* path, bool value) {
   uint64_t args[] = {movie, scratch_ + 32, value};
   runtime_.GetFunctionDispatcher().ExecuteTrap(rex::kernel::ThreadState::Get(),
                                                read(read(movie) + 340), args, 3);
+}
+
+void game_bridge::movie_text(uint32_t movie, const char* path, const char* value) {
+  string(scratch_ + 32, scratch_ + 512, path);
+  string(scratch_ + 44, scratch_ + 1024, value);
+  uint64_t args[] = {movie, scratch_ + 32, scratch_ + 44};
+  runtime_.GetFunctionDispatcher().ExecuteTrap(rex::kernel::ThreadState::Get(),
+                                               read(read(movie) + 348), args, 3);
 }
 
 void game_bridge::movie_call(uint32_t movie, const char* path) {
@@ -288,17 +298,9 @@ void game_bridge::console(uint32_t actor, const std::string& command) {
   const auto result = process(has_player ? player : actor, function);
   if (result) {
     uint64_t args[] = {result};
-    runtime_.GetFunctionDispatcher().ExecuteTrap(rex::kernel::ThreadState::Get(), 0x82252130, args,
-                                                 1);
+    runtime_.GetFunctionDispatcher().ExecuteTrap(
+        rex::kernel::ThreadState::Get(), lollipop::guest_address(0x82252130, 0x822531C8), args, 1);
   }
-}
-
-void game_bridge::hide_legacy(uint32_t movie) {
-  const auto header = scratch_ + 32, text = scratch_ + 512;
-  string(header, text, "_root._visible");
-  uint64_t hide[] = {movie, header, 0};
-  runtime_.GetFunctionDispatcher().ExecuteTrap(rex::kernel::ThreadState::Get(),
-                                               read(read(movie) + 340), hide, 3);
 }
 
 void game_bridge::close_legacy(uint32_t movie) {

@@ -4,6 +4,7 @@
 #include "input_fixture.h"
 #include "settings/runtime_settings.h"
 #include "ui/cheats_menu.h"
+#include "ui/settings_menu.h"
 
 #include <imgui.h>
 #include <iostream>
@@ -97,6 +98,30 @@ int main() try {
   menu.reset();
   check(!paused() && !lollipop::cheats_menu_captures_input(),
         "Destruction releases pause and capture");
+  auto overlapping_cheats = lollipop::make_cheats_menu(app.GetInput());
+  auto overlapping_binding = ui.AddDialog(*overlapping_cheats);
+  auto options = lollipop::make_settings_menu(app.GetInput(), "unused-settings.toml", [] {});
+  auto options_binding = ui.AddDialog(*options);
+  lollipop::settings::SetFlagByName("lollipop_pc_settings", "true");
+  frame();
+  check(options->NeedsContinuousPaint() && !paused(),
+        "Native Options must not force world pause and silence menu audio");
+  PPCRegister native_pause{};
+  native_pause.u64 = 1;
+  lollipop_settings_pause(native_pause);
+  check(native_pause.u64 == 1, "Options must preserve native gameplay pause");
+  f6();
+  check(paused(), "Cheats still pauses over native Options");
+  f6();
+  check(!paused() && options->NeedsContinuousPaint(),
+        "Closing cheats restores native Options audio behavior");
+  key(ImGuiKey_Escape, true);
+  check(options->NeedsContinuousPaint() && !paused(),
+        "Options keeps release handling without forcing audio pause");
+  key(ImGuiKey_Escape, false);
+  check(!options->NeedsContinuousPaint() && !paused(), "Options closes after key release");
+  options_binding.Reset();
+  options.reset();
   return 0;
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';

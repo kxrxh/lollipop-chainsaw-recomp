@@ -13,12 +13,24 @@ fn pump(controller: &Controller) {
 
 fn bridge(controller: &Controller, directory: &Path, command: &str) -> String {
     let id = uuid::Uuid::new_v4().simple().to_string();
-    files::atomic_write(
-        &directory.join("command.txt"),
-        format!("{id}\n{command}\n").as_bytes(),
-    )
-    .unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
+    let path = directory.join("command.txt");
+    let request = format!("{id}\n{command}\n");
+    loop {
+        match files::atomic_write(&path, request.as_bytes()) {
+            Ok(()) => break,
+            // Windows can deny the rename while the game reads the previous command.
+            Err(error)
+                if Instant::now() < deadline
+                    && error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|e| matches!(e.raw_os_error(), Some(5 | 32 | 33))) =>
+            {
+                pump(controller);
+            }
+            Err(error) => panic!("Could not send {command}: {error:#}"),
+        }
+    }
     while Instant::now() < deadline {
         pump(controller);
         if let Ok(text) = fs::read_to_string(directory.join("response.txt")) {

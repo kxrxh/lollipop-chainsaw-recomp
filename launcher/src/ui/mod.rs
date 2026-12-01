@@ -165,8 +165,6 @@ pub fn create(
             && let Some(profile) = &mut s.profile
         {
             profile.values.insert(field.name.into(), value);
-            window.set_settings_dirty(true);
-            window.set_settings_status("Unsaved changes · Save or Play to apply.".into());
             refresh_fields(&window, &mut s);
         }
     });

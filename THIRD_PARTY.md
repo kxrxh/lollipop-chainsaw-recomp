@@ -53,8 +53,6 @@ a transparent background.
 
 OpenAI image generation was used for:
 
-- The settings panel and button textures, using the original menu as a style
-  reference. These are not extracted game textures.
 - The native Quit Game slot artwork in `assets/settings/quit-game.png`, matching
   the original main-menu style. Its animation and navigation come from the
   user's own disc assets at runtime.

@@ -43,11 +43,11 @@ static void check(bool value, const char* message) {
     throw std::runtime_error(message);
 }
 
+using lollipop::configure_pc_settings;
 using lollipop::pc_settings;
 using lollipop::pc_values;
-using lollipop::validate_pc_settings;
 using lollipop::save_pc_settings;
-using lollipop::configure_pc_settings;
+using lollipop::validate_pc_settings;
 
 int main(int argc, char** argv) try {
   check(argc == 2 || argc == 3, "Expected test config path");
@@ -58,8 +58,13 @@ int main(int argc, char** argv) try {
   fixture.add("resolution_scale_y", "1");
   for (const auto& option : pc_settings())
     fixture.add(option.name, option.recommended);
+  for (const auto& option : pc_settings())
+    if (std::string_view(option.name) == "lollipop_language" ||
+        std::string_view(option.name) == "lollipop_voice_language")
+      check(option.page == -1, "Restart-only language selectors belong in the launcher");
   pc_values values;
-  for (const auto& setting : pc_settings()) values[setting.name] = setting.recommended;
+  for (const auto& setting : pc_settings())
+    values[setting.name] = setting.recommended;
   values["window_height"] = "1440";
   check(validate_pc_settings(values), "Recommended profile validates");
   check(values.contains("lollipop_shadow_resolution") &&
@@ -119,7 +124,7 @@ int main(int argc, char** argv) try {
         {"lollipop_fps", "60"},           {"present_dither", "true"},
         {"lollipop_music_volume", "6"},   {"lollipop_shadow_resolution", "512"},
         {"lollipop_film_grain", "false"}, {"lollipop_depth_of_field", "true"},
-        {"lollipop_vignette", "false"}};
+        {"lollipop_vignette", "false"},   {"lollipop_language", "JPN"}};
     for (const auto& [name, value] : expected)
       check(lollipop::settings::GetFlagByName(name) == value,
             ("Launcher setting not applied: " + name + " = " +
@@ -159,11 +164,13 @@ int main(int argc, char** argv) try {
     {
       std::ofstream file(path);
       file << "vsync = \"false\"\n";
-      if (duplicate) file << "lollipop_music_volume = \"6\"\nlollipop_music_volume = \"4\"\n";
+      if (duplicate)
+        file << "lollipop_music_volume = \"6\"\nlollipop_music_volume = \"4\"\n";
       else if (retired)
         file << "lollipop_fps = \"" << (std::string_view(argv[2]) == "--retired-90" ? "90" : "120")
              << "\"\n";
-      else file << "lollipop_60fps = \"" << (legacy60 ? "true" : "false") << "\"\n";
+      else
+        file << "lollipop_60fps = \"" << (legacy60 ? "true" : "false") << "\"\n";
     }
     configure_pc_settings(path);
     check(lollipop::settings::GetFlagByName("vsync") == (duplicate ? "true" : "false") &&
@@ -204,6 +211,8 @@ int main(int argc, char** argv) try {
     check(save_pc_settings(path, selected, error), "All shadow resolutions can be saved");
   }
   values["lollipop_shadow_resolution"] = "1024";
+  values["lollipop_language"] = "JPN";
+  values["lollipop_voice_language"] = "INT";
   values["lollipop_sfx_volume"] = "7";
   check(save_pc_settings(path, values, error), "Restore selected profile");
   const std::pair<const char*, const char*> invalid_values[] = {
@@ -213,6 +222,10 @@ int main(int argc, char** argv) try {
       {"lollipop_sfx_volume", "-1"},
       {"lollipop_music_volume", "5.5"},
       {"lollipop_subtitles", "maybe"},
+      {"lollipop_language", "ENG"},
+      {"lollipop_language", "JPN -exec=bad"},
+      {"lollipop_voice_language", "RUS"},
+      {"lollipop_voice_language", "JPN -exec=bad"},
       {"lollipop_fps", "45"},
       {"lollipop_fps", "90"},
       {"lollipop_fps", "120"},
@@ -252,6 +265,10 @@ int main(int argc, char** argv) try {
         "Graphics profile round trips");
   check(lollipop::settings::GetFlagByName("lollipop_shadow_resolution") == "1024",
         "Shadow resolution round trips");
+  check(lollipop::settings::GetFlagByName("lollipop_language") == "JPN",
+        "Text language round trips");
+  check(lollipop::settings::GetFlagByName("lollipop_voice_language") == "INT",
+        "Audio language round trips independently of text");
   check(lollipop::settings::Query<int32_t>("window_height") == 1440,
         "Invalid writes preserved the last good file");
   check(lollipop::settings::GetFlagByName("lollipop_sfx_volume") == "7",

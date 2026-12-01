@@ -84,10 +84,13 @@ fn launcher_keeps_navigation_drafts_settings_and_platform_guards() {
         .set_size(slint::LogicalSize::new(1200.0, 780.0));
     window.show().unwrap();
     assert!(window.get_settings_available());
-    assert_eq!(window.get_fields().row_count(), 13);
-    window.invoke_field_changed(0, 0);
+    assert_eq!(
+        window.get_fields().row_count(),
+        lollipop_launcher::settings::FIELDS.len()
+    );
+    window.invoke_field_changed(2, 0);
     assert!(window.get_settings_dirty());
-    let selected = window.get_fields().row_data(0).unwrap().selected;
+    let selected = window.get_fields().row_data(2).unwrap().selected;
     window.set_page(3);
     window.window().take_snapshot().unwrap();
     let quality =
@@ -122,8 +125,8 @@ fn launcher_keeps_navigation_drafts_settings_and_platform_guards() {
             .next()
             .is_some()
     );
-    assert_eq!(window.get_fields().row_data(0).unwrap().selected, selected);
-    i_slint_backend_testing::ElementHandle::find_by_accessible_label(window, "Display")
+    assert_eq!(window.get_fields().row_data(2).unwrap().selected, selected);
+    i_slint_backend_testing::ElementHandle::find_by_accessible_label(window, "General")
         .next()
         .unwrap()
         .invoke_accessible_default_action();
@@ -131,7 +134,7 @@ fn launcher_keeps_navigation_drafts_settings_and_platform_guards() {
         window.set_page(page);
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(120));
     }
-    assert_eq!(window.get_fields().row_data(0).unwrap().selected, selected);
+    assert_eq!(window.get_fields().row_data(2).unwrap().selected, selected);
     window.invoke_action("settings-save".into());
     assert!(!window.get_settings_dirty());
     let saved = fs::read_to_string(destination.join("user/pc-settings.toml")).unwrap();
@@ -223,14 +226,23 @@ fn launcher_keeps_navigation_drafts_settings_and_platform_guards() {
                 }
                 2 => assert_button_row(window, &["Add ZIPs", "Add folder", "Refresh"], width),
                 3 => {
-                    assert_button_row(window, &["Display", "Quality", "Effects"], width);
+                    assert_button_row(window, &["General", "Quality", "Effects"], width);
                     assert_button_row(window, &["Save settings", "Reload", "Recommended"], width);
                     let selectors: Vec<_> =
                         i_slint_backend_testing::ElementHandle::find_by_element_type_name(
                             window, "ComboBox",
                         )
                         .collect();
-                    assert_eq!(selectors.len(), 4);
+                    assert!((4..=6).contains(&selectors.len()));
+                    for label in ["Text language", "Audio language"] {
+                        assert!(
+                            i_slint_backend_testing::ElementHandle::find_by_accessible_label(
+                                window, label
+                            )
+                            .next()
+                            .is_some()
+                        );
+                    }
                     for selector in &selectors {
                         assert_eq!(selector.size().height, 36.0);
                         assert!(
@@ -241,6 +253,39 @@ fn launcher_keeps_navigation_drafts_settings_and_platform_guards() {
                         assert!(
                             selector.absolute_position().x + selector.size().width <= width - 52.0
                         );
+                    }
+                    if selectors.len() < 6 {
+                        window.window().dispatch_event(
+                            slint::platform::WindowEvent::PointerScrolled {
+                                position: slint::LogicalPosition::new(width - 100.0, 300.0),
+                                delta_x: 0.0,
+                                delta_y: -400.0,
+                            },
+                        );
+                        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(500));
+                        window.window().take_snapshot().unwrap();
+                        assert!(
+                            i_slint_backend_testing::ElementHandle::find_by_accessible_label(
+                                window,
+                                "Aspect ratio"
+                            )
+                            .next()
+                            .is_some(),
+                            "General settings must remain reachable in a small window"
+                        );
+                        assert_button_row(
+                            window,
+                            &["Save settings", "Reload", "Recommended"],
+                            width,
+                        );
+                        window.window().dispatch_event(
+                            slint::platform::WindowEvent::PointerScrolled {
+                                position: slint::LogicalPosition::new(width - 100.0, 300.0),
+                                delta_x: 0.0,
+                                delta_y: 400.0,
+                            },
+                        );
+                        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(500));
                     }
                 }
                 4 => {

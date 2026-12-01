@@ -38,7 +38,7 @@ def main(args):
         player_source, player_sdk, build = root / "player source kit", root / "player SDK [1] Ж", root / "player build"
         with zipfile.ZipFile(kit) as archive:
             names = archive.namelist()
-            for name in ("CMakeLists.txt", "launcher/assets/lollipop.ico", "src/main.cpp", "VERSION", "THIRD_PARTY.md",
+            for name in ("CMakeLists.txt", "lollipop_japan_manifest.toml", "src/game/addresses.h", "launcher/assets/lollipop.ico", "src/main.cpp", "VERSION", "THIRD_PARTY.md",
                          "launcher/assets/LICENSE.Slint", "launcher/assets/LICENSE.Fluent", "launcher/assets/LICENSE.LLVM",
                          "launcher/assets/LICENSE.Clang", "launcher/assets/LICENSE.LLD", "patches/rexglue-input.patch", "patches/rexglue-game.patch"):
                 if name not in names:

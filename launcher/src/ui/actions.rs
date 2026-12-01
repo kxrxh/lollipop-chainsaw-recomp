@@ -151,10 +151,6 @@ pub(super) fn handle(window: &MainWindow, state: &mut State, name: &str, tx: &mp
         "settings-recommended" => {
             if let Some(s) = &mut state.profile {
                 s.recommended();
-                window.set_settings_dirty(true);
-                window.set_settings_status(
-                    "Recommended settings selected · Save or Play to apply.".into(),
-                );
                 refresh_fields(window, state);
             }
         }

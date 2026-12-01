@@ -218,7 +218,9 @@ int main(int argc, char** argv) try {
     check(truncated, "Reject truncated localization");
     ++localizations;
   }
-  check(localizations == 16, "Verify all eight languages and full variants");
+  const bool japanese = std::filesystem::is_regular_file(
+      std::filesystem::path(argv[1]).parent_path() / "Coalesced_JPN.bin");
+  check(localizations == (japanese ? 12 : 16), "Verify all disc languages and full variants");
 
   std::ifstream source(argv[1], std::ios::binary | std::ios::ate);
   check(source && source.tellg() == 294912, "Read startup fixture");
@@ -256,7 +258,7 @@ int main(int argc, char** argv) try {
     rejected_variants = true;
   }
   check(rejected_variants, "Reject truncated prompt variant packages");
-  check(variants.size() == 30,
+  check(variants.size() == (japanese ? 31 : 30),
         "All shared prompt textures have both input variants");
   for (const auto &variant : variants) {
     check(std::ranges::equal(
@@ -282,10 +284,10 @@ int main(int argc, char** argv) try {
   check(
       std::ranges::equal(select_prompt_artwork(variants, reused, false), variants.front().gamepad),
       "New prompt data at the same address is recognized");
-  check(artwork.size() == 1893850,
+  check(artwork.size() == (japanese ? 1910923 : 1893850),
         "Startup decompressed without changing package offsets");
   // Keep the original texture format, dimensions and payload allocation.
-  constexpr size_t a = 0x198b24;
+  const size_t a = japanese ? 0x198c74 : 0x198b24;
   check(artwork[a + 151] == 0x32 && artwork[a + 150] == 1,
         "Prompt texture format");
   check(artwork[a + 31] == 128 && artwork[a + 59] == 128,
@@ -295,6 +297,8 @@ int main(int argc, char** argv) try {
   settings::SetFlagByName("keybind_lstick_down", "J");
   const auto remapped = make_keyboard_prompts(bytes);
   auto same_icon = [&](size_t offset) {
+    if (japanese)
+      offset += 336;
     return std::equal(artwork.begin() + offset + 325,
                       artwork.begin() + offset + 16737 - 28,
                       remapped.begin() + offset + 325);

@@ -73,7 +73,7 @@ pub(super) fn build_game(
     let game = destination.join("game");
     let manifest_path = build.join("codegen.toml");
     let content = manifest(
-        &fs::read_to_string(source.join("lollipop_manifest.toml"))?,
+        &fs::read_to_string(source.join(super::validate_game(&game)?))?,
         &game,
         &generated,
     )?;

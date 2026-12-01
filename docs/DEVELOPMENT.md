@@ -168,14 +168,35 @@ Use an isolated save directory for game checks; copy existing saves there if nee
 - Native options load after the save. Apply uses the game's setters and save
   routine on the engine tick thread. `game_bridge` restores the caller's PPC
   context; guest calls must not hold runtime or registry locks.
+- Text and audio language selectors live in the launcher's General section and
+  require a restart. `languages` intercepts the sound manager's native language
+  setter after its singleton exists, replacing only nonempty locale arguments.
+  The override is captured at launch; empty resource-unload requests and native
+  voice defaults remain intact. Available choices come from the installed disc.
+  Movie subtitle files and the localized cues on each sound wave follow the text
+  selection. Japan Premium also carries Japanese captions timed for English speech.
 - `game_menus` routes movie hooks. `native_quit_dialog` owns the native system
   window; `exit_flow` forwards UI input, blocks gameplay and waits for release.
   Cancelling preserves the settings draft and existing native pause state.
 - The SDK keeps consumed buttons and triggers blocked until UI input confirms release,
   including when ImGui temporarily mutes the guest driver's state.
-- The PC page hides and closes the original Options movie. Display changes have
-  a 15-second rollback timer. Settings sync runs every 250 ms; quit updates run
-  each frame.
+- Options renders Display, Graphics, Audio, Camera, Controls and Effects in the
+  original Scaleform movie, using its font, paper panels, dividers, cursor and
+  opening/closing animation. `OptionMenu_kis_common.xxx` is patched in the cache;
+  disc files stay unchanged. The host owns navigation, drafts and confirmation
+  state; movie updates run on the engine thread without holding the UI state lock.
+  Display changes retain their 15-second rollback timer. Native settings sync runs
+  every 250 ms; menu and quit updates run each frame.
+  Native Options/pause-menu routing owns gameplay pause; the host only blocks input.
+  Forcing `UWorld::IsPaused` here would also silence the main-menu music.
+  The overlapping right sheet masks sidebar dividers. Descriptions share the native
+  text angle and have clearance above Apply, Default and Back. Standard keyboard,
+  mouse and controller navigation needs no instructional footer. Quit Game remains
+  on the main menu.
+  Both paper sheets continue below the viewport, as authored, so their flat texture
+  cutoff is never exposed by the expanded layout.
+  Restart-only entries get a small marker and an explanation in their help text,
+  based on the setting registry's lifetime metadata.
 - Render resolution, frame rate, FXAA and color dithering apply live. Resolution
   changes wait for a completed GPU frame, drain submissions and replace the
   scale-dependent render targets, texture cache and shader pipelines while keeping
@@ -206,8 +227,9 @@ relaunch. It checks that preparation runs only once per launch and captures a
 guest frame after the handoff. Evidence stays under a unique `out/` directory.
 Add `--prepare-only` to check cold and warm background preparation, including successful
 completion without starting the UI or guest gameplay.
-Builds advertise this mode with `shader-precompile-headless-v1.ready`. The launcher
-uses a hidden window for older builds that only have `shader-precompile-v1.ready`.
+Builds advertise this mode with `shader-precompile-headless-v1.ready`. For older
+builds with only `shader-precompile-v1.ready`, the Windows launcher and CLI use
+SDL's offscreen video driver so shader preparation never shows a desktop window.
 
 `assets/shaders/pipelines.txt` stores pipeline state and shader fingerprints.
 Programs come from the user's disc or executable, except the engine loading copy
@@ -365,8 +387,9 @@ saves for console travel and `--cl` launch arguments.
 
 Run `python tools.py test-settings --game-directory <disc> --build-directory <build>`
 to verify 720p / 1440p / 4K switching, frame-rate changes, FXAA, dithering, shadow quality,
-applying and restoring the three post-processing effects, and
-display rollback with Cheats open in one D3D12 process. Saves and captures stay in a new
+applying and restoring the three post-processing effects, repeated open/close cycles,
+held Back keys, draft cancellation/discard, display confirmation/rejection, and
+display rollback with Cheats open in one muted D3D12 process. Saves and captures stay in a new
 `out/` directory.
 Use `--save-directory <save-folder>` to test a copy of an existing save.
 

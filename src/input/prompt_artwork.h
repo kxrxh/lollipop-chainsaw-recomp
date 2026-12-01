@@ -1,5 +1,7 @@
 #pragma once
 
+#include "game/languages.h"
+
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -37,9 +39,9 @@ std::vector<uint8_t> pack_keyboard_prompts(std::span<const uint8_t> package,
 bool cache_keyboard_prompts(std::span<const uint8_t> package,
                             const std::filesystem::path& directory);
 void mount_game_ui_assets(rex::filesystem::IFileSystem& files, const std::filesystem::path& game,
-                          const std::filesystem::path& cache);
+                          const std::filesystem::path& cache, const subtitle_files& subtitles = {});
 void install_game_ui_assets(rex::kernel::TitleRuntime& runtime,
                             const std::filesystem::path& game_root,
-                            const std::filesystem::path& cache_root);
+                            const std::filesystem::path& cache_root, const subtitle_files& subtitles);
 
 } // namespace lollipop

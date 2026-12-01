@@ -73,6 +73,13 @@ fn validate(name: &str, value: &str) -> Result<()> {
             .is_ok_and(|n| (low..=high).contains(&n))
     };
     let valid = match name {
+        "lollipop_language" | "lollipop_voice_language" => FIELDS
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap()
+            .choices
+            .iter()
+            .any(|(v, _)| *v == value),
         "lollipop_gpu_backend" => ["any", "d3d12", "vulkan"].contains(&value),
         "window_width" => integer(640, 8192),
         "window_height" => integer(480, 8192),
@@ -171,6 +178,9 @@ impl Settings {
 
     pub fn recommended(&mut self) {
         for field in FIELDS {
+            if matches!(field.name, "lollipop_language" | "lollipop_voice_language") {
+                continue;
+            }
             self.values.insert(
                 field.name.into(),
                 if field.name == "swap_post_effect" {
@@ -181,6 +191,13 @@ impl Settings {
                 .into(),
             );
         }
+    }
+
+    pub fn is_modified(&self) -> bool {
+        self.values
+            != Self::parse(self.original.as_deref().unwrap_or(""))
+                .expect("Loaded settings were already validated")
+                .values
     }
 
     pub fn render(&self) -> Result<String> {

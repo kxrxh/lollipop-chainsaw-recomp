@@ -3,6 +3,57 @@ use lollipop_launcher::settings::Settings;
 use std::fs;
 
 #[test]
+fn game_languages_round_trip_without_resetting_the_selection() {
+    let field = lollipop_launcher::settings::FIELDS
+        .iter()
+        .find(|f| f.name == "lollipop_language")
+        .unwrap();
+    assert_eq!(
+        Settings::parse("").unwrap().values["lollipop_language"],
+        "INT"
+    );
+    for (code, _) in field.choices {
+        let text =
+            format!("# Keep controls\nlollipop_language = \"{code}\"\nmnk_sensitivity = \"2.5\"\n");
+        let mut profile = Settings::parse(&text).unwrap();
+        profile.recommended();
+        let rendered = profile.render().unwrap();
+        assert_eq!(
+            Settings::parse(&rendered).unwrap().values["lollipop_language"],
+            *code
+        );
+        assert!(rendered.contains("mnk_sensitivity = \"2.5\""));
+    }
+    for code in ["JPN -exec=bad", "jpn", "ENG", "CZE", "", "../INT"] {
+        assert!(Settings::parse(&format!("lollipop_language = \"{code}\"\n")).is_err());
+    }
+}
+
+#[test]
+fn text_and_audio_languages_are_saved_independently() {
+    for text in ["INT", "JPN", "RUS"] {
+        for audio in ["auto", "INT", "JPN"] {
+            let input =
+                format!("lollipop_language = \"{text}\"\nlollipop_voice_language = \"{audio}\"\n");
+            let mut profile = Settings::parse(&input).unwrap();
+            profile.recommended();
+            let loaded = Settings::parse(&profile.render().unwrap()).unwrap();
+            assert_eq!(loaded.values["lollipop_language"], text);
+            assert_eq!(loaded.values["lollipop_voice_language"], audio);
+        }
+    }
+    assert_eq!(
+        Settings::parse("lollipop_language = \"JPN\"\n")
+            .unwrap()
+            .values["lollipop_voice_language"],
+        "auto"
+    );
+    for value in ["ENG", "RUS", "jpn", "JPN -exec=bad", ""] {
+        assert!(Settings::parse(&format!("lollipop_voice_language = \"{value}\"\n")).is_err());
+    }
+}
+
+#[test]
 fn retired_frame_rates_migrate_without_discarding_the_profile() {
     for fps in ["90", "120"] {
         let text = format!(
@@ -93,6 +144,7 @@ fn native_loader_accepts_the_launcher_profile_when_available() {
         ("lollipop_shadow_resolution", "512"),
         ("lollipop_film_grain", "false"),
         ("lollipop_vignette", "false"),
+        ("lollipop_language", "JPN"),
     ] {
         profile.values.insert(key.into(), value.into());
     }

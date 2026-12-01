@@ -7,13 +7,40 @@ use anyhow::Context;
 use slint::{ModelRc, SharedString, VecModel};
 
 pub(super) fn refresh_fields(window: &MainWindow, state: &mut State) {
+    if let Some(profile) = &state.profile {
+        let dirty = profile.is_modified();
+        window.set_settings_dirty(dirty);
+        window.set_settings_status(
+            if dirty {
+                "Unsaved changes · Save or Play to apply."
+            } else {
+                "Changes apply on the next launch."
+            }
+            .into(),
+        );
+    }
     state.choices.clear();
     let rows = settings::FIELDS
         .iter()
         .map(|f| {
-            let mut choices: Vec<_> = f.choices.iter().map(|(v, _)| v.to_string()).collect();
+            let available: Vec<_> = f
+                .choices
+                .iter()
+                .filter(|(value, _)| {
+                    let file = match f.name {
+                        "lollipop_language" => format!("Coalesced_{value}.bin"),
+                        "lollipop_voice_language" if *value == "auto" => return true,
+                        "lollipop_voice_language" => format!("voiceresource_LOC_{value}.xxx"),
+                        _ => return true,
+                    };
+                    state.destination.as_ref().is_some_and(|root| {
+                        root.join("game/AshGame/CookedXbox360").join(file).is_file()
+                    })
+                })
+                .collect();
+            let mut choices: Vec<_> = available.iter().map(|(v, _)| v.to_string()).collect();
             let mut labels: Vec<SharedString> =
-                f.choices.iter().map(|(_, s)| (*s).into()).collect();
+                available.iter().map(|(_, s)| (*s).into()).collect();
             let value = state
                 .profile
                 .as_ref()
@@ -52,12 +79,12 @@ pub(super) fn reload_settings(window: &MainWindow, state: &mut State) {
             }
         } else {
             window.set_settings_status(
-                "Locate an installed game to configure graphics and display.".into(),
+                "Locate an installed game to configure language, graphics and display.".into(),
             );
         }
     } else {
         window.set_settings_status(
-            "Locate an installed game to configure graphics and display.".into(),
+            "Locate an installed game to configure language, graphics and display.".into(),
         );
     }
     window.set_settings_available(state.profile.is_some());

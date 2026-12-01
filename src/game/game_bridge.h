@@ -40,11 +40,11 @@ public:
   void set_real_time(uint32_t movie);
   std::u16string movie_string(uint32_t movie, const char* path);
   void movie_bool(uint32_t movie, const char* path, bool value);
+  void movie_text(uint32_t movie, const char* path, const char* value);
   void movie_call(uint32_t movie, const char* path);
   bool movie_hit(uint32_t movie, const char* path, float x, float y);
   std::pair<float, float> movie_point(uint32_t movie, float x, float y);
   void console(uint32_t actor, const std::string& command);
-  void hide_legacy(uint32_t movie);
   void close_legacy(uint32_t movie);
   void consume_input();
 

@@ -7,6 +7,7 @@
 #include <bit>
 #include <chrono>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -61,6 +62,10 @@ uint64_t prompt_hash(std::span<const uint8_t> texture) {
   const auto sample = texture.subspan((texture.size() - size) / 2, size);
   return rex::HashXXH3(sample);
 }
+size_t startup_offset(std::span<const uint8_t> package, size_t original) {
+  // The Japanese package adds one name and an extra stick-button texture.
+  return original + (package.size() == 1910923 ? (original < 0x1ad209 ? 336 : 17073) : 0);
+}
 constexpr prompt prompts[] = {
     {0x13b3b3, 16737, "keybind_a", nullptr},
     {0x13f514, 16737, "keybind_a", nullptr, true},
@@ -93,6 +98,15 @@ constexpr prompt prompts[] = {
     {0x1c5a4f, 16737, "keybind_x", nullptr},
     {0x1c9bb0, 16737, "keybind_y", nullptr},
 };
+
+std::vector<prompt> startup_prompts(std::span<const uint8_t> package) {
+  std::vector<prompt> result(std::begin(prompts), std::end(prompts));
+  for (auto& p : result)
+    p.offset = startup_offset(package, p.offset);
+  if (package.size() == 1910923)
+    result.push_back({0x1ad359, 16737, nullptr, "WASD"});
+  return result;
+}
 
 std::wstring key_label(const prompt &p) {
   auto key = p.label ? std::string(p.label) : lollipop::settings::GetFlagByName(p.flag);
@@ -338,7 +352,8 @@ std::array<uint8_t, 16> encode_dxt5(
 }
 
 void paint_prompt(std::vector<uint8_t> &package, const prompt &p) {
-  const unsigned size = std::max(128u, read32(package, p.offset + 28));
+  const auto offset = p.offset;
+  const unsigned size = std::max(128u, read32(package, offset + 28));
   const auto label = key_label(p);
   Gdiplus::Bitmap image(size, size, PixelFormat32bppARGB);
   Gdiplus::Graphics graphics(&image);
@@ -350,15 +365,16 @@ void paint_prompt(std::vector<uint8_t> &package, const prompt &p) {
   if (label == L"LMB" || label == L"RMB" || label == L"MMB") {
     draw_mouse(graphics, label);
   } else if (label == L"WASD") {
-    const bool rotation = p.offset == 0x16001c || p.offset == 0x16417d;
-    draw_movement(graphics, rotation, p.offset == 0x16001c);
+    const bool rotation = p.offset == startup_offset(package, 0x16001c) ||
+                          p.offset == startup_offset(package, 0x16417d);
+    draw_movement(graphics, rotation, p.offset == startup_offset(package, 0x16001c));
   } else {
     const bool wide = label.size() > 3;
     draw_key(graphics, label, wide ? 6.0f : 25.0f, wide ? 29.0f : 24.0f,
              wide ? 114.0f : 76.0f, wide ? 64.0f : 76.0f);
   }
   graphics.Flush();
-  const size_t payload = p.offset + 325;
+  const size_t payload = offset + 325;
   const size_t payload_size = p.size - 353;
   std::fill_n(package.begin() + payload, payload_size, uint8_t(0));
   for (unsigned y = 0; y < size; y += 4) {
@@ -368,25 +384,29 @@ void paint_prompt(std::vector<uint8_t> &package, const prompt &p) {
         if (image.GetPixel(x + i % 4, y + i / 4, &pixels[i]) != Gdiplus::Ok)
           throw std::runtime_error("Could not render keyboard artwork");
       const auto block = encode_dxt5(pixels);
-      const auto offset = payload + tiled_offset(x / 4, y / 4, size / 4);
-      if (offset + block.size() > payload + payload_size)
+      const auto block_offset = payload + tiled_offset(x / 4, y / 4, size / 4);
+      if (block_offset + block.size() > payload + payload_size)
         throw std::runtime_error("Keyboard artwork exceeds texture allocation");
-      std::copy(block.begin(), block.end(), package.begin() + offset);
+      std::copy(block.begin(), block.end(), package.begin() + block_offset);
     }
   }
   // The original 32px icons already reserve enough tiled DXT5 space for 128px.
-  write32(package, p.offset + 28, size);
-  write32(package, p.offset + 56, size);
-  write32(package, p.offset + p.size - 28, size);
-  write32(package, p.offset + p.size - 24, size);
+  write32(package, offset + 28, size);
+  write32(package, offset + 56, size);
+  write32(package, offset + p.size - 28, size);
+  write32(package, offset + p.size - 24, size);
   // Invisible RGB in a transparent corner keeps shared key artwork
   // identifiable.
-  write32(package, payload + 8, static_cast<uint32_t>(p.offset));
+  // The Japanese left-stick exports share controller pixels and must share one key variant.
+  const auto identity = offset == 0x1ad359 ? startup_offset(package, 0x1a90a8) : offset;
+  write32(package, payload + 8, static_cast<uint32_t>(identity));
 }
 
 void upscale_controller_prompt(std::vector<uint8_t> &package, const prompt &p) {
-  if (read32(package, p.offset + 28) != 32) return;
-  const size_t payload = p.offset + 325;
+  const auto offset = p.offset;
+  if (read32(package, offset + 28) != 32)
+    return;
+  const size_t payload = offset + 325;
   const std::vector<uint8_t> original(package.begin() + payload,
                                       package.begin() + payload + 16384);
   for (unsigned y = 0; y < 32; ++y) {
@@ -418,10 +438,10 @@ void upscale_controller_prompt(std::vector<uint8_t> &package, const prompt &p) {
                 package.begin() + payload + tiled_offset(x, y, 32));
     }
   }
-  write32(package, p.offset + 28, 128);
-  write32(package, p.offset + 56, 128);
-  write32(package, p.offset + p.size - 28, 128);
-  write32(package, p.offset + p.size - 24, 128);
+  write32(package, offset + 28, 128);
+  write32(package, offset + 56, 128);
+  write32(package, offset + p.size - 28, 128);
+  write32(package, offset + p.size - 24, 128);
 }
 
 }  // namespace
@@ -524,8 +544,9 @@ std::vector<uint8_t> pack_keyboard_prompts(
   return result;
 }
 void mount_game_ui_assets(rex::filesystem::IFileSystem& files, const std::filesystem::path& game,
-                          const std::filesystem::path& cache) {
+                          const std::filesystem::path& cache, const subtitle_files& subtitles) {
   rex::filesystem::MountEntry mount{.path = "\\Device\\LollipopGame", .source = game};
+  mount.replacements.assign(subtitles.begin(), subtitles.end());
   for (const auto& entry : std::filesystem::directory_iterator(cache)) {
     if (!entry.is_regular_file())
       continue;
@@ -585,18 +606,20 @@ std::vector<uint8_t> make_keyboard_prompts(std::span<const uint8_t> startup,
       0x44, 0x19, 0x7b, 0x07, 0x5e, 0x3f, 0x8f, 0x98, 0x6f, 0x51, 0x99,
       0xb5, 0xe7, 0xbf, 0xfc, 0xa9, 0xb0, 0xa7, 0x1b, 0x2a, 0xb3, 0x8b,
       0x0b, 0x6a, 0xd8, 0xfb, 0xe3, 0x85, 0xd0, 0xf4, 0x5a, 0x35};
+  constexpr std::array<uint8_t, 32> japan = {0x30, 0x8d, 0xd2, 0xc9, 0x66, 0xe9, 0x8c, 0x59,
+                                             0x24, 0x7c, 0xa2, 0x7a, 0x42, 0x84, 0x64, 0x00,
+                                             0xc6, 0xe2, 0x08, 0xc9, 0x73, 0x4f, 0xb3, 0x9d,
+                                             0xa0, 0x65, 0xf4, 0x8d, 0x3c, 0x8b, 0x7f, 0xc9};
   std::array<uint8_t, 32> digest{};
   if (startup.size() != 294912 ||
-      BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0,
-                 const_cast<uint8_t *>(startup.data()),
-                 static_cast<ULONG>(startup.size()), digest.data(),
-                 digest.size()) < 0 ||
-      digest != expected)
+      BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, const_cast<uint8_t*>(startup.data()),
+                 static_cast<ULONG>(startup.size()), digest.data(), digest.size()) < 0 ||
+      (digest != expected && digest != japan))
     throw std::runtime_error(
         "Keyboard prompts require the verified disc's Startup.xxx");
   const auto total = read32(startup, 12);
   if (read32(startup, 0) != 0x9e2a83c1 || read32(startup, 4) != 0x20000 ||
-      total != 1893850)
+      total != (digest == japan ? 1910923 : 1893850))
     throw std::runtime_error("Unsupported startup compression");
   const auto blocks = (total + 0x1ffff) / 0x20000;
   size_t cursor = 16 + blocks * 8;
@@ -616,7 +639,7 @@ std::vector<uint8_t> make_keyboard_prompts(std::span<const uint8_t> startup,
   }
   if (output != total) throw std::runtime_error("Incomplete startup artwork");
   gdiplus_session renderer;
-  for (const auto &p : prompts) {
+  for (const auto& p : startup_prompts(package)) {
     if (controller)
       upscale_controller_prompt(package, p);
     else
@@ -633,7 +656,7 @@ std::array<std::vector<uint8_t>, 5> make_settings_prompt_artwork(std::span<const
   constexpr const char* labels[] = {"ENT", "ESC", "TAB", "TAB", "WASD"};
   std::array<std::vector<uint8_t>, 5> result;
   for (size_t n = 0; n < result.size(); ++n) {
-    const prompt p{offsets[n], 16737, nullptr, labels[n]};
+    const prompt p{startup_offset(package, offsets[n]), 16737, nullptr, labels[n]};
     if (keyboard)
       paint_prompt(package, p);
     auto& rgba = result[n];
@@ -641,8 +664,8 @@ std::array<std::vector<uint8_t>, 5> make_settings_prompt_artwork(std::span<const
     for (unsigned y = 0; y < 128; y += 4) {
       for (unsigned x = 0; x < 128; x += 4) {
         std::array<uint8_t, 16> block;
-        std::copy_n(package.begin() + p.offset + 325 + tiled_offset(x / 4, y / 4, 32),
-                    16, block.begin());
+        std::copy_n(package.begin() + p.offset + 325 + tiled_offset(x / 4, y / 4, 32), 16,
+                    block.begin());
         for (unsigned i = 0; i < 16; i += 2) std::swap(block[i], block[i + 1]);
         std::array<unsigned, 8> alpha{block[0], block[1]};
         for (unsigned i = 2; i < (alpha[0] > alpha[1] ? 8u : 6u); ++i)
@@ -678,12 +701,14 @@ std::array<std::vector<uint8_t>, 5> make_settings_prompt_artwork(std::span<const
 
 std::vector<prompt_variants> make_prompt_variants(
     std::span<const uint8_t> keyboard, std::span<const uint8_t> gamepad) {
-  if (keyboard.size() != 1893850 || gamepad.size() != 1893850)
+  if ((keyboard.size() != 1893850 && keyboard.size() != 1910923) ||
+      gamepad.size() != keyboard.size())
     throw std::runtime_error("Invalid prompt variant package size");
   std::vector<prompt_variants> result;
-  for (const auto &p : prompts) {
-    const auto k = keyboard.subspan(p.offset + 325, p.size - 353);
-    const auto g = gamepad.subspan(p.offset + 325, p.size - 353);
+  for (const auto& p : startup_prompts(keyboard)) {
+    const auto offset = p.offset;
+    const auto k = keyboard.subspan(offset + 325, p.size - 353);
+    const auto g = gamepad.subspan(offset + 325, p.size - 353);
     result.push_back({{k.begin(), k.end()}, {g.begin(), g.end()}, prompt_hash(k), prompt_hash(g)});
   }
   return result;
@@ -793,7 +818,7 @@ std::vector<uint8_t> make_keyboard_title(std::span<const uint8_t> coalesced) {
 
 void install_game_ui_assets(rex::kernel::TitleRuntime& runtime,
                             const std::filesystem::path& game_root,
-                            const std::filesystem::path& cache_root) {
+                            const std::filesystem::path& cache_root, const subtitle_files& subtitles) {
   auto directory = cache_root / "main-menu";
   using namespace rex::platform;
   static const auto prompt_replacements = RegisterCounter("prompt_replacements").value();
@@ -863,6 +888,7 @@ void install_game_ui_assets(rex::kernel::TitleRuntime& runtime,
     }
   }
   cache_main_menu(game_root, directory);
+  cache_options_menu(game_root, directory);
   // The async loader trusts TOC sizes instead of querying the overridden files.
   for (const auto& entry : std::filesystem::directory_iterator(game_root / "AshGame")) {
     const auto filename = entry.path().filename().string();
@@ -879,7 +905,8 @@ void install_game_ui_assets(rex::kernel::TitleRuntime& runtime,
       std::string path;
       if (fields >> size >> unpacked >> path) {
         const auto name = path.substr(path.find_last_of('\\') + 1);
-        const auto cached = directory / name;
+        const auto subtitle = subtitles.find(path.starts_with("..\\") ? path.substr(3) : path);
+        const auto cached = subtitle == subtitles.end() ? directory / name : subtitle->second;
         if (std::filesystem::is_regular_file(cached))
           line.replace(0, line.find(' '), std::to_string(std::filesystem::file_size(cached)));
       }
@@ -889,7 +916,7 @@ void install_game_ui_assets(rex::kernel::TitleRuntime& runtime,
     if (!input.eof() || !toc)
       throw std::runtime_error("Could not cache game UI asset TOC");
   }
-  mount_game_ui_assets(runtime.GetFileSystem(), game_root, directory);
+  mount_game_ui_assets(runtime.GetFileSystem(), game_root, directory, subtitles);
 }
 
 } // namespace lollipop

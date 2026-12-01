@@ -94,10 +94,31 @@ def main(args):
             return False
 
         game.wait(settings_ready, 90, "Native options did not become ready", interval=0.25)
-        command("set lollipop_pc_settings true")
+        time.sleep(2)
+        command("input_device gamepad")
+        for buttons in (2, 4096):
+            command(f"input {buttons} 0 0 0 0 120")
+            time.sleep(0.5)
         game.wait(lambda: "PC SETTINGS" in command("ui_state"), 5, "Settings did not open")
+        time.sleep(0.5)
+        # Entering a category must not also adjust its first setting.
+        for buttons in (4096, 8192, 8192):
+            command(f"input {buttons} 0 0 0 0 120")
+            time.sleep(0.3)
+        game.wait(lambda: command("get lollipop_pc_settings") == "ok false", 5,
+                  "Entering a category changed a setting or Back did not close native Options")
+        time.sleep(0.5)
+        command("input 4096 0 0 0 0 120")
+        game.wait(lambda: command("get lollipop_pc_settings") == "ok true", 5,
+                  "Native Options did not reopen")
 
         def click(x, y):
+            bounds = re.search(r"PC SETTINGS ([\d.-]+),([\d.-]+) ([\d.-]+)x([\d.-]+)",
+                               command("ui_state"))
+            if not bounds:
+                raise RuntimeError("Settings mouse target is unavailable.")
+            left, top, width, height = map(float, bounds.groups())
+            x, y = round(left + x * width / 1280), round(top + y * height / 720)
             command(f"ui_mouse {x} {y} 1")
             time.sleep(0.12)
             command(f"ui_mouse {x} {y} 0")
@@ -105,25 +126,43 @@ def main(args):
 
         effects = ("lollipop_film_grain", "lollipop_depth_of_field", "lollipop_vignette")
         command("input_device keyboard")
-        click(1080, 189)
-        for y in (252, 293, 334):
+        click(300, 510)
+        for y in (150, 220, 290):
             click(940, y)
-        click(180, 592)
+        click(220, 630)
         for effect in effects:
             if command(f"get {effect}") != "ok false":
                 raise RuntimeError(f"Effects page did not disable {effect}.")
-        click(485, 592)
-        click(180, 592)
+        click(470, 630)
+        click(220, 630)
         for effect in effects:
             if command(f"get {effect}") != "ok true":
                 raise RuntimeError(f"Defaults did not restore {effect}.")
-        click(155, 189)
-        command("ui_key right 1")
-        time.sleep(0.1)
-        command("ui_key right 0")
-        command("ui_mouse 180 590 1")
-        time.sleep(0.1)
-        command("ui_mouse 180 590 0")
+        command("capture")
+        shutil.copy2(control / "capture.bmp", lab / "native-effects.bmp")
+        command("input_device gamepad")
+        # From the first row, Up wraps to Back; Options has no Quit Game slot.
+        for buttons in (256, 1, 4096):
+            command(f"input {buttons} 0 0 0 0 120")
+            time.sleep(0.3)
+        game.wait(lambda: command("get lollipop_pc_settings") == "ok false", 5,
+                  "Footer navigation did not wrap to Back")
+        time.sleep(0.5)
+        command("input 4096 0 0 0 0 120")
+        game.wait(lambda: command("get lollipop_pc_settings") == "ok true", 5,
+                  "Native Options did not reopen after Back")
+        command("input_device keyboard")
+        click(300, 180)
+        click(940, 150)
+        command("input_device gamepad")
+        # Back leaves the list first, then opens Discard; cancelling keeps the draft.
+        for buttons in (8192, 8192, 8192):
+            command(f"input {buttons} 0 0 0 0 120")
+            time.sleep(0.3)
+        if command("get lollipop_pc_settings") != "ok true":
+            raise RuntimeError("Cancelling Discard closed native Options.")
+        command("input_device keyboard")
+        click(220, 630)
         game.wait(lambda: command("get window_width") == "ok 1600", 5, "Display preview did not start")
         command("set lollipop_cheats_menu true")
         game.wait(lambda: command("get window_width") == "ok 1280", 17, "Cheats blocked the display rollback timer")
@@ -131,7 +170,87 @@ def main(args):
         if any(command(f"get {key}") != f"ok {value}" for key, value in expected.items()) or "CHEATS" not in command("ui_state"):
             raise RuntimeError("Display rollback changed active menus or failed to restore the display.")
         command("set lollipop_cheats_menu false")
+        game.wait(lambda: "CHEATS" not in command("ui_state") and
+                  "PC SETTINGS 0,0 1280x720" in command("ui_state"), 5,
+                  "Settings did not regain input after closing Cheats")
+        click(940, 630)
+        click(710, 310)
+        game.wait(lambda: command("get lollipop_pc_settings") == "ok false", 5,
+                  "Discard did not close native Options")
+
+        def press(buttons):
+            command(f"input {buttons} 0 0 0 0 120")
+            time.sleep(0.3)
+
+        def open_options():
+            command("input_device gamepad")
+            press(4096)
+            game.wait(lambda: command("get lollipop_pc_settings") == "ok true", 5,
+                      "Native Options failed to reopen")
+
+        # Repeated device switches and held closing keys must not leak input to the game.
+        for cycle in range(8):
+            open_options()
+            if cycle % 2:
+                command("input_device keyboard")
+                command("ui_key escape 1")
+                time.sleep(0.6)
+                command("ui_key escape 0")
+            else:
+                command("input 8192 0 0 0 0 600")
+                time.sleep(0.7)
+            game.wait(lambda: command("get lollipop_pc_settings") == "ok false", 5,
+                      "Repeated or held Back failed to close Options")
+
+        open_options()
+        command("input_device keyboard")
+        click(300, 510)
+        click(940, 150)
+        if command("get lollipop_film_grain") != "ok true":
+            raise RuntimeError("An uncommitted draft changed the running game.")
+        command("input_device gamepad")
+        for _ in range(3):
+            press(8192)  # Leave list, request discard, then cancel.
+        command("input_device keyboard")
+        click(220, 630)
+        game.wait(lambda: command("get lollipop_film_grain") == "ok false", 5,
+                  "Cancelling Discard lost the effects draft")
+        click(470, 630)
+        click(220, 630)
+        game.wait(lambda: command("get lollipop_film_grain") == "ok true", 5,
+                  "Effects Defaults failed after cancelling Discard")
+        click(940, 150)
+        command("input_device gamepad")
+        press(8192)
+        press(8192)
+        command("input_device keyboard")
+        click(710, 310)
+        game.wait(lambda: command("get lollipop_pc_settings") == "ok false", 5,
+                  "Discard confirmation failed")
+        if command("get lollipop_film_grain") != "ok true":
+            raise RuntimeError("Discard applied an effects draft.")
+
+        open_options()
+        command("input_device keyboard")
+        click(300, 180)
+        click(940, 150)
+        click(220, 630)
+        game.wait(lambda: command("get window_width") == "ok 1600", 5,
+                  "Display confirmation preview did not start")
+        click(710, 310)
+        click(940, 150)
+        click(220, 630)
+        game.wait(lambda: command("get window_width") == "ok 1920", 5,
+                  "A second display preview did not start")
+        click(710, 395)
+        game.wait(lambda: command("get window_width") == "ok 1600", 5,
+                  "Rejecting the second preview did not restore the confirmed display")
+        click(940, 630)
+        click(710, 310)
+        game.wait(lambda: command("get lollipop_pc_settings") == "ok false", 5,
+                  "Discard after display rejection failed")
         command("quit")
         game.clean_exit()
-        print("d3d12 passed: live resolution, FPS, FXAA, dithering, shadows, effects and display rollback with Cheats open.")
+        print("d3d12 passed: live graphics, effects, repeated navigation, held Back, draft cancellation/discard, "
+              "display confirmation/rejection and rollback with Cheats open.")
     print(f"Evidence: {root}")

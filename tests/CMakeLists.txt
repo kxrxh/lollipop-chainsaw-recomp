@@ -16,7 +16,7 @@ add_test(NAME lollipop_imgui_repaint COMMAND lollipop_imgui_repaint_test)
 
 set(LOLLIPOP_HEADERS
     game/dlc_package.h game/costume_dlc.h
-    app/application.h game/game_settings.h game/game_bridge.h game/game_menus.h game/cheats.h
+    app/application.h game/game_settings.h game/game_bridge.h game/game_menus.h game/languages.h game/cheats.h
     game/native_quit_dialog.h game/main_menu.h game/package_lzx.h
     game/startup_hooks.h game/timing_hooks.h game/shadow_settings.h game/post_process.h
     game/shader_inventory.h ui/shader_loading.h
@@ -38,6 +38,13 @@ target_include_directories(lollipop_settings_test PRIVATE src)
 target_link_libraries(lollipop_settings_test PRIVATE lollipop_host_sdk)
 add_test(NAME lollipop_pc_settings COMMAND lollipop_settings_test
     "${CMAKE_CURRENT_BINARY_DIR}/settings-test/pc-settings.toml")
+
+add_executable(lollipop_languages_test tests/languages_test.cpp src/game/languages.cpp
+    src/game/game_bridge.cpp)
+target_include_directories(lollipop_languages_test PRIVATE src)
+target_link_libraries(lollipop_languages_test PRIVATE lollipop_host_sdk)
+add_test(NAME lollipop_languages COMMAND lollipop_languages_test
+    "${CMAKE_CURRENT_BINARY_DIR}/language-test")
 add_test(NAME lollipop_settings_save_locks COMMAND lollipop_settings_test
     "${CMAKE_CURRENT_BINARY_DIR}/settings-test/save-locks.toml" --save-locks)
 add_test(NAME lollipop_settings_migration COMMAND lollipop_settings_test
@@ -86,7 +93,9 @@ target_include_directories(lollipop_main_menu_test PRIVATE src assets)
 target_link_libraries(lollipop_main_menu_test PRIVATE lollipop_host_sdk bcrypt)
 add_test(NAME lollipop_main_menu COMMAND lollipop_main_menu_test
     "${LOLLIPOP_GAME_DIR}/AshGame/CookedXbox360/MENU_PL.xxx"
-    "${CMAKE_CURRENT_SOURCE_DIR}/assets/settings/quit-game.png")
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/settings/quit-game.png"
+    "${LOLLIPOP_GAME_DIR}/AshGame/CookedXbox360/OptionMenu_kis_common.xxx"
+    "${CMAKE_CURRENT_BINARY_DIR}/options-menu-test")
 
 add_executable(lollipop_timing_test tests/timing_test.cpp src/game/timing_hooks.cpp)
 target_include_directories(lollipop_timing_test PRIVATE src)
@@ -127,7 +136,8 @@ target_link_libraries(lollipop_cheats_test PRIVATE lollipop_host_sdk)
 add_test(NAME lollipop_cheats COMMAND lollipop_cheats_test)
 
 add_executable(lollipop_cheats_menu_test tests/cheats_menu_test.cpp
-    src/ui/cheats_menu.cpp src/game/cheats.cpp src/game/game_bridge.cpp
+    src/ui/cheats_menu.cpp src/ui/settings_menu.cpp src/ui/exit_flow.cpp
+    src/settings/pc_settings.cpp src/game/cheats.cpp src/game/game_bridge.cpp
     src/game/game_settings.cpp src/game/native_quit_dialog.cpp src/game/startup_hooks.cpp
     src/game/timing_hooks.cpp src/testing/test_bridge.cpp)
 target_include_directories(lollipop_cheats_menu_test PRIVATE src)

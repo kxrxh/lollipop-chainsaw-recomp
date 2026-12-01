@@ -1,3 +1,4 @@
+#include "game/addresses.h"
 #include "game/combat_timing.h"
 #include "game/timing_hooks.h"
 
@@ -35,8 +36,8 @@ int main() try {
   };
   constexpr uint32_t frame = 0x10000, node = 0x11000, owner = 0x12000, locals = 0x13000;
   constexpr uint32_t script = 0x14000, pawn = 0x16000, current = 0x17000, names = 0x18000;
-  put(0x83367208, names);
-  put(0x8336720C, 2u);
+  put(lollipop::guest_address(0x83367208, 0x833672C8), names);
+  put(lollipop::guest_address(0x8336720C, 0x833672CC), 2u);
   put(frame + 16, node);
   put(frame + 20, pawn);
   put(frame + 28, locals);

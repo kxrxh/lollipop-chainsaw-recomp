@@ -192,3 +192,9 @@ registers = ["r31", "r30"]
 address = 0x829411A8
 name = "lollipop_unwatch_movie"
 registers = ["r3", "r4"]
+
+# USoundNodeWave::PostLoad, immediately before indexing its localized subtitle array.
+[[entrypoint.midasm_hook]]
+address = 0x82478D88
+name = "lollipop_select_wave_subtitles"
+registers = ["r24", "r11"]

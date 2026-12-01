@@ -7,6 +7,7 @@ use std::{
 
 pub const IDENTITY: &str = "Lollipop Chainsaw Recomp v1";
 const GAME_HASH: &str = "a687f47d537b011600146c665e59f5d2b4d4243284799d84fee7da45cdd2df26";
+const JAPAN_GAME_HASH: &str = "3af1746b8d8e42f8e964ab89c9aec2a7a387a0fca02fee068b1bb55a50dc86e7";
 
 pub fn can_update(destination: &Path) -> bool {
     fs::read_to_string(destination.join("out/launcher/install.id")).is_ok_and(|s| s == IDENTITY)
@@ -38,19 +39,25 @@ pub fn initialize(destination: &Path) -> Result<()> {
     }
     files::atomic_write(&marker, IDENTITY.as_bytes())
 }
-pub fn validate_game(folder: &Path) -> Result<()> {
+pub fn validate_game(folder: &Path) -> Result<&'static str> {
     ensure!(
-        folder.join("default.xex").is_file()
-            && files::hash_file(&folder.join("default.xex"))? == GAME_HASH,
-        "This disc does not match the supported Xbox 360 edition (media ID 31BE13D9, version 0.0.0.2)."
+        folder.join("default.xex").is_file(),
+        "Missing default.xex. Check that your disc was fully extracted."
     );
+    let template = match files::hash_file(&folder.join("default.xex"))?.as_str() {
+        GAME_HASH => "lollipop_manifest.toml",
+        JAPAN_GAME_HASH => "lollipop_japan_manifest.toml",
+        _ => anyhow::bail!(
+            "Unsupported Xbox 360 disc. Use media ID 31BE13D9 (0.0.0.2) or Japan Premium 3759EFF2 (0.0.0.11)."
+        ),
+    };
     for name in ["AshGame", "Engine"] {
         ensure!(
             folder.join(name).is_dir(),
             "Missing game directory: {name}. Check that your disc was fully extracted."
         );
     }
-    Ok(())
+    Ok(template)
 }
 pub fn stage(destination: &Path) -> PathBuf {
     destination.join("out/build/game-staging")

@@ -1,4 +1,5 @@
 #include "shader_inventory.h"
+#include "game/addresses.h"
 
 #include <algorithm>
 #include <array>
@@ -248,6 +249,9 @@ void apply_executable(std::string_view text, std::span<const uint8_t> image,
     uint64_t hash = 0, offset = 0, size = 0;
     unsigned flags = 0;
     fields >> tag >> std::hex >> hash >> offset >> size >> flags;
+    // The bundled executable shader records move together in the Japanese image.
+    if (offset == 0x7c554 || offset == 0x7c920 || offset == 0x7c9b0)
+      offset = guest_address(uint32_t(offset), uint32_t(offset + 0x100));
     if (!fields || !(fields >> std::ws).eof() || flags > 3 || !size || size % 4 ||
         offset > image.size() || size > image.size() - offset)
       throw std::runtime_error("Invalid executable shader location");

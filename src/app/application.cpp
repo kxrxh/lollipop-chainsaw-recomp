@@ -17,6 +17,7 @@
 #include <rex/ui/ui_system.h>
 
 #include "game/game_menus.h"
+#include "game/languages.h"
 #include "game/shader_inventory.h"
 #include "game/startup_hooks.h"
 #include "game/timing_hooks.h"
@@ -72,15 +73,17 @@ protected:
     }
     const auto config = REX_PATHS().user_root.Get() / "pc-settings.toml";
     configure_pc_settings(config);
+    // UE3 also supports disc languages without an Xbox system-language ID.
+    REX_TRY_VOID(
+        REX_SETTINGS().SetText(rex::SettingLayer::kFile, "kernel.command_line",
+                               settings::GetFlagByName("kernel.command_line") +
+                                   " -LANGUAGE=" + settings::GetFlagByName("lollipop_language")));
     configure_frame_rate();
     if (settings::Query<bool>("lollipop_precompile_only"))
       return rex::Ok();
     configure_keyboard_controls();
-    configure_settings_fonts(&ui.GetFonts());
     register_cheats_hotkey(ui);
-    ui.AddDialog(make_settings_menu(GetInput(), config,
-                                    GetTitleRuntime().GetTitlePaths().game_root.Get(),
-                                    [this] { RequestShutdown(); }));
+    ui.AddDialog(make_settings_menu(GetInput(), config, [this] { RequestShutdown(); }));
     ui.AddDialog(make_cheats_menu(GetInput()));
     return rex::Ok();
   }
@@ -89,9 +92,10 @@ protected:
     try {
       const auto game = title.GetTitlePaths().game_root.Get();
       const auto cache = REX_PATHS().cache_root.Get();
+      const auto subtitles = configure_languages(game);
       const bool prepare_only = settings::Query<bool>("lollipop_precompile_only");
       if (!prepare_only) {
-        install_game_ui_assets(title, game, cache);
+        install_game_ui_assets(title, game, cache, subtitles);
         install_live_prompt_updates(title);
         set_game_ui_memory(title.GetMembase().GetBase());
         rex::platform::SetCSVLogPath(settings::GetFlagByName("perf_log_csv"));

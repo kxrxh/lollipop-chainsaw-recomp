@@ -1,6 +1,7 @@
 """Check import validation and preservation of existing game data."""
 
 import hashlib
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -38,6 +39,25 @@ class GameImportTest(unittest.TestCase):
         archive.touch()
         with self.assertRaisesRegex(RuntimeError, "Input must be"):
             game.import_game(archive, self.destination)
+
+    def test_verified_discs_select_their_own_manifest(self):
+        self.fixture()
+        for digest, template in ((game.GAME_HASH, "lollipop_manifest.toml"),
+                                 (game.JAPAN_GAME_HASH, "lollipop_japan_manifest.toml")):
+            with self.subTest(template=template), patch.object(game, "sha256", return_value=digest):
+                self.assertEqual(game.validate_game(self.source), game.ROOT / template)
+        (self.source / "Engine").rmdir()
+        with patch.object(game, "sha256", return_value=game.JAPAN_GAME_HASH):
+            with self.assertRaisesRegex(RuntimeError, "Missing game directory: Engine"):
+                game.validate_game(self.source)
+
+    def test_disc_manifests_keep_the_same_hooks_and_signatures(self):
+        def contracts(name):
+            text = (game.ROOT / name).read_text(encoding="utf-8")
+            text = re.sub(r"#[^\n]*", "", text)
+            text = re.sub(r"0x[0-9a-fA-F]+", "ADDRESS", text)
+            return [line.strip() for line in text.splitlines() if line.strip()]
+        self.assertEqual(contracts("lollipop_manifest.toml"), contracts("lollipop_japan_manifest.toml"))
 
     def test_existing_destination_is_never_overwritten(self):
         iso = self.root / "disc.iso"

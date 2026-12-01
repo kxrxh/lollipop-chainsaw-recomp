@@ -31,10 +31,10 @@ def main(args):
         raise RuntimeError("Run python tools.py sdk or supply --sdk-directory.")
     if args.jobs < 1:
         raise ValueError("--jobs must be positive.")
-    validate_game(game)
+    template = validate_game(game)
     tools = get_build_tools(args.llvm_directory)
     manifest = build / "codegen.toml"
-    write_manifest(ROOT / "lollipop_manifest.toml", manifest, game, generated)
+    write_manifest(template, manifest, game, generated)
     run([generator, "codegen", manifest], cwd=ROOT, env=tools.env)
     configure = [tools.cmake, *configure_options(ROOT, build, tools.clangxx),
                  "-S", ROOT, "-B", build, "-G", "Ninja",

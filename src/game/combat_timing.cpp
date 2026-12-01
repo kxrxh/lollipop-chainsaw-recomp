@@ -1,4 +1,5 @@
 #include "combat_timing.h"
+#include "game/addresses.h"
 #include "game/timing_hooks.h"
 
 #include <cmath>
@@ -20,8 +21,8 @@ bool named(const uint8_t* memory, uint32_t object, std::string_view name) {
   if (!valid(object, 52))
     return false;
   const auto index = read(memory, object + 44);
-  const auto names = read(memory, 0x83367208);
-  const auto count = read(memory, 0x8336720C);
+  const auto names = read(memory, lollipop::guest_address(0x83367208, 0x833672C8));
+  const auto count = read(memory, lollipop::guest_address(0x8336720C, 0x833672CC));
   if (index >= count || count > 1000000 || !valid(names, count * 4))
     return false;
   const auto entry = read(memory, names + index * 4);

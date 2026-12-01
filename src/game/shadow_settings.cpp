@@ -1,4 +1,5 @@
 #include "shadow_settings.h"
+#include "game/addresses.h"
 
 #include "settings/runtime_settings.h"
 #include <algorithm>
@@ -14,9 +15,9 @@
 namespace lollipop {
 namespace {
 // GSystemSettings fields and the render-thread settings copy in the supported executable.
-constexpr uint32_t max_shadow_resolution = 0x833696A8;
-constexpr uint32_t shadow_texels_per_pixel = 0x833696B0;
-constexpr uint32_t render_max_shadow_resolution = 0x83369740;
+constexpr uint32_t max_shadow_resolution = lollipop::guest_address(0x833696A8, 0x83369768);
+constexpr uint32_t shadow_texels_per_pixel = lollipop::guest_address(0x833696B0, 0x83369770);
+constexpr uint32_t render_max_shadow_resolution = lollipop::guest_address(0x83369740, 0x83369800);
 constexpr uint32_t shadow_target_size = 1024;
 int32_t original_resolution = 0;
 float original_density = 0;
@@ -78,7 +79,8 @@ void lollipop_update_shadows() {
     return;
   // FSystemSettings queues its snapshot to the render thread; never write that copy mid-frame.
   uint64_t args[] = {0};
-  rex::kernel::GetCurrent().GetFunctionDispatcher().ExecuteTrap(thread, 0x823CD8C8, args, 1);
+  rex::kernel::GetCurrent().GetFunctionDispatcher().ExecuteTrap(
+      thread, lollipop::guest_address(0x823CD8C8, 0x823CEF48), args, 1);
 }
 
 void lollipop_shadow_light_limit(PPCRegister& light) {

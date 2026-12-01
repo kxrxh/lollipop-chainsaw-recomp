@@ -1,8 +1,10 @@
 #include "game_menus.h"
+#include "game/addresses.h"
 #include "game/cheats.h"
 #include "game/costume_dlc.h"
 #include "game/game_bridge.h"
 #include "game/game_settings.h"
+#include "game/languages.h"
 #include "game/native_quit_dialog.h"
 #include "game/timing_hooks.h"
 #include "settings/runtime_settings.h"
@@ -23,13 +25,14 @@ void update_game_ui(rex::kernel::TitleRuntime& runtime, PPCContext& context) {
     return;
   game_bridge game(runtime, context);
   // StaticFindObject checks these flags before touching the object table.
-  if (game.read(0x83351964) || game.read(0x83340FB0))
+  if (game.read(lollipop::guest_address(0x83351964, 0x833519A4)) ||
+      game.read(lollipop::guest_address(0x83340FB0, 0x83340FF0)))
     return;
   load_installed_costumes(runtime, game);
+  install_voice_language(game, runtime);
   update_game_settings(game);
   update_game_cheats(game);
-  if (!game_options_closing())
-    native_quit().update(game);
+  native_quit().update(game);
 }
 
 void game_movie_loaded(uint32_t player, uint32_t path) {
@@ -42,7 +45,7 @@ void game_movie_loaded(uint32_t player, uint32_t path) {
   }
   if (name != "UIScane_Option.ASH_UI_OptionMenu")
     return;
-  replace_game_options(player);
+  track_game_options(player);
   lollipop::settings::SetFlagByName("lollipop_pc_settings", "true");
 }
 

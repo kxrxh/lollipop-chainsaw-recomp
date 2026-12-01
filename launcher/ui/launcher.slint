@@ -326,12 +326,12 @@ export component MainWindow inherits Window {
                 VerticalLayout { padding: 24px; spacing: 12px;
                     PageTitle { text: "Game settings"; }
                     HorizontalLayout { alignment: start; spacing: 8px;
-                        ActionButton { text: "Display"; compact: true; selected: root.settings-tab == 0; enabled: root.interactive; clicked => { root.settings-tab = 0; } }
+                        ActionButton { text: "General"; compact: true; selected: root.settings-tab == 0; enabled: root.interactive; clicked => { root.settings-tab = 0; } }
                         ActionButton { text: "Quality"; compact: true; selected: root.settings-tab == 1; enabled: root.interactive; clicked => { root.settings-tab = 1; } }
                         ActionButton { text: "Effects"; compact: true; selected: root.settings-tab == 2; enabled: root.interactive; clicked => { root.settings-tab = 2; } }
                     }
                     ScrollView { VerticalLayout { alignment: start; spacing: 0px;
-                        for field[index] in root.fields: VerticalLayout { if (root.settings-tab == 0 && index < 4) || (root.settings-tab == 1 && index >= 4 && index < 9) || (root.settings-tab == 2 && index >= 9): HorizontalLayout { spacing: 20px; padding-top: 4px; padding-bottom: 4px;
+                        for field[index] in root.fields: VerticalLayout { if (root.settings-tab == 0 && index < 6) || (root.settings-tab == 1 && index >= 6 && index < 11) || (root.settings-tab == 2 && index >= 11): HorizontalLayout { spacing: 20px; padding-top: 4px; padding-bottom: 4px;
                             VerticalLayout { alignment: center; spacing: 4px;
                                 Text { text: field.label; color: #f5f3f7; font-weight: 600; wrap: word-wrap; vertical-stretch: 0; }
                                 BodyText { text: field.help; }

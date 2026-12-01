@@ -10,5 +10,7 @@ namespace lollipop {
 std::vector<uint8_t> make_main_menu(std::span<const uint8_t> package,
                                     std::span<const uint8_t> artwork);
 void cache_main_menu(const std::filesystem::path& game, const std::filesystem::path& cache);
+std::vector<uint8_t> make_options_menu(std::span<const uint8_t> package);
+void cache_options_menu(const std::filesystem::path& game, const std::filesystem::path& cache);
 
 } // namespace lollipop

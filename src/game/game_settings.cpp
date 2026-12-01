@@ -20,8 +20,9 @@ std::atomic<bool> ready{};
 std::atomic<bool> loaded{};
 std::atomic<bool> save_pending{};
 std::atomic<uint32_t> legacy_movie{};
-std::atomic<uint32_t> hidden_movie{};
-std::atomic<int64_t> legacy_close_after{};
+std::atomic<bool> close_options{};
+std::mutex options_mutex;
+std::map<std::string, std::string> options_fields;
 std::mutex state_mutex;
 std::array<int, 7> engine_values{};
 std::mutex console_mutex;
@@ -43,15 +44,16 @@ constexpr const char* getters[] = {"ASHUS_GetGameBGMVolume",    "ASHUS_GetGameSE
 bool game_settings_ready() { return ready.load(); }
 void game_settings_loaded() { loaded.store(true); }
 void save_game_settings() { save_pending.store(true); }
-void replace_game_options(uint32_t player) {
-  legacy_close_after.store((std::chrono::steady_clock::now() + std::chrono::milliseconds(300))
-                               .time_since_epoch()
-                               .count());
-  hidden_movie.store(0);
+void track_game_options(uint32_t player) {
+  close_options.store(false);
   legacy_movie.store(player);
 }
 void cancel_game_options(uint32_t player) { legacy_movie.compare_exchange_strong(player, 0); }
-bool game_options_closing() { return legacy_movie.load() != 0; }
+void publish_game_options(std::map<std::string, std::string> fields) {
+  std::lock_guard lock(options_mutex);
+  options_fields = std::move(fields);
+}
+void close_game_options() { close_options.store(true); }
 std::string game_settings_state() {
   std::lock_guard lock(state_mutex);
   std::string result = ready.load() ? "ready" : "loading";
@@ -82,18 +84,38 @@ void update_game_settings(game_bridge& guest) {
   static auto next = std::chrono::steady_clock::time_point{};
   const auto now = std::chrono::steady_clock::now();
   const auto movie = legacy_movie.load();
-  const bool hide = movie && hidden_movie.load() != movie;
-  const bool close = movie && now.time_since_epoch().count() >= legacy_close_after.load();
-  const bool update_settings = hide || close || now >= next;
-  if (!update_settings)
+  static uint32_t rendered_movie = 0;
+  static std::map<std::string, std::string> rendered_fields;
+  if (movie && rendered_movie != movie) {
+    rendered_movie = movie;
+    rendered_fields.clear();
+    guest.set_real_time(movie);
+  }
+  if (movie && !guest.movie_string(movie, "_root.opn.category0.text").empty()) {
+    std::map<std::string, std::string> fields;
+    {
+      std::lock_guard lock(options_mutex);
+      fields = options_fields;
+    }
+    for (const auto& [name, text] : fields)
+      if (!rendered_fields.contains(name) || rendered_fields.at(name) != text) {
+        const auto path = "_root.opn." + name;
+        if (name.ends_with("._visible"))
+          guest.movie_bool(movie, path.c_str(), text == "true");
+        else
+          guest.movie_text(movie, path.c_str(), text.c_str());
+      }
+    rendered_fields = std::move(fields);
+  }
+  if (!movie) {
+    rendered_movie = 0;
+    rendered_fields.clear();
+  }
+  if (movie && close_options.exchange(false))
+    guest.close_legacy(movie);
+  if (now < next)
     return;
   next = now + std::chrono::milliseconds(250);
-  if (hide) {
-    guest.hide_legacy(movie);
-    hidden_movie.store(movie);
-  }
-  if (close && legacy_movie.exchange(0) == movie)
-    guest.close_legacy(movie);
   static bool startup_check_found = false;
   if (!startup_check_found) {
     const auto function = guest.find("AshGame.ASH_SystemInit.XBLCheck_Start");

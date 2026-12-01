@@ -1,0 +1,200 @@
+# Xbox 360 Japan Premium Edition, media ID 3759EFF2, version 0.0.0.11.
+[project]
+name = "lollipop"
+sdk_version = "0.11.0"
+game_root = "game"
+
+[entrypoint]
+file_path = "game/default.xex"
+out_directory_path = "out/generated"
+# Verified register save/restore pair in this executable's generated PPC listing.
+setjmp_address = 0x82BD90C0
+longjmp_address = 0x82BD8C80
+
+# Direct tail-call targets rejected by the initial v0.10.1 analysis.
+[entrypoint.functions]
+0x82CA9410 = {}
+0x82CBF410 = {}
+# First boot: missing indirect-call target reported by the dispatcher.
+0x82A3F328 = {}
+
+# Missing function entries with aligned pointers confirmed in the loaded image.
+0x82D21E30 = {}
+0x82C105A0 = {}
+0x828BEEB8 = {}
+0x82B06E10 = {}
+0x82833370 = {}
+0x82DCED88 = {}
+0x8288D170 = {}
+0x82305DF8 = {}
+0x8244CED0 = {}
+0x82AA2038 = {}
+0x824388E8 = {}
+0x826638B8 = {}
+0x82DCED90 = {}
+0x82B75588 = {}
+0x82D015D8 = {}
+0x8222F548 = {}
+0x82D4B178 = {}
+0x82CE6E10 = {}
+0x82B06D50 = {}
+0x82B06E28 = {}
+0x82B64850 = {}
+0x8227B458 = {}
+0x82D01C20 = {}
+0x82DCED98 = {}
+0x82A15820 = {}
+0x82A20FD8 = {}
+0x8226C668 = {}
+0x82A1C2F0 = {}
+0x82A7EAE8 = {}
+0x82C28330 = {}
+0x82C10638 = {}
+0x82A1AF30 = {}
+# Embedded Scaleform bitmap decoding, observed when loading the native Quit Game slot.
+0x82B22C48 = {}
+
+# Computed function pointers: lis/addi pairs in executable code.
+0x822833F0 = {}
+0x8243B4A0 = {}
+0x82C58FD0 = {}
+
+[[entrypoint.midasm_hook]]
+address = 0x829EB114
+name = "lollipop_present_interval"
+registers = ["r11"]
+
+[[entrypoint.midasm_hook]]
+address = 0x8253BC58
+name = "lollipop_tick_limit"
+registers = ["f1"]
+after_instruction = true
+
+[[entrypoint.midasm_hook]]
+address = 0x829D12C0
+name = "lollipop_tick_trace"
+registers = ["r3", "f1"]
+
+# USkelControlTrail::TickSkelControl, lower timestep bound before the native clamp.
+[[entrypoint.midasm_hook]]
+address = 0x8267F844
+name = "lollipop_trail_minimum_step"
+registers = ["f0"]
+after_instruction = true
+
+# GHM_SkelControlTrailWithInertia, before adding FakeVelocity displacement and retained velocity.
+[[entrypoint.midasm_hook]]
+address = 0x82219F24
+name = "lollipop_trail_inertia"
+registers = ["r30", "f0", "f13", "f12", "f11"]
+
+# UObject::execMultiply_FloatFloat, after evaluating both operands and before fmuls.
+[[entrypoint.midasm_hook]]
+address = 0x8226FD20
+name = "lollipop_finisher_multiply"
+registers = ["r31", "f0", "f13"]
+
+# UObject::execVInterpTo, before interpolating the evaluated Current and Target vectors.
+[[entrypoint.midasm_hook]]
+address = 0x822742F8
+name = "lollipop_attack_homing"
+registers = ["r31", "r4"]
+
+# FSystemSettings::Initialize, after loading/copying settings and before render-target allocation.
+[[entrypoint.midasm_hook]]
+address = 0x823CD6D8
+name = "lollipop_initialize_shadows"
+registers = []
+
+# FEngineLoop::Tick: apply live shadow quality and retain it across native settings reloads.
+[[entrypoint.midasm_hook]]
+address = 0x829BD6A8
+name = "lollipop_update_shadows"
+registers = []
+
+# Uber post-process proxy: final authored or volume-overridden grain strength.
+[[entrypoint.midasm_hook]]
+address = 0x823E6044
+name = "lollipop_film_grain"
+registers = ["f0"]
+
+# DOF/bloom proxy, after all native overrides, before publishing to the renderer.
+[[entrypoint.midasm_hook]]
+address = 0x8230D034
+name = "lollipop_depth_of_field"
+registers = ["r3"]
+
+# Material uniform cache: all scalar expressions are resolved, before vector evaluation.
+[[entrypoint.midasm_hook]]
+address = 0x8237AA8C
+name = "lollipop_aim_vignette"
+registers = ["r22", "r24"]
+
+# Material uniform cache: resolved texture, before the native white-texture fallback.
+[[entrypoint.midasm_hook]]
+address = 0x8237ACD4
+name = "lollipop_scene_vignette"
+registers = ["r22", "r24", "r30", "r11"]
+after_instruction = true
+
+# Both projected-shadow setup paths have resolved the light's cap in r10 here.
+[[entrypoint.midasm_hook]]
+address = 0x827FE828
+name = "lollipop_shadow_light_limit"
+registers = ["r10"]
+
+[[entrypoint.midasm_hook]]
+address = 0x827FF4E4
+name = "lollipop_shadow_light_limit"
+registers = ["r10"]
+
+# UWorld::IsPaused false return, after li r3,0. Native true returns stay untouched.
+[[entrypoint.midasm_hook]]
+address = 0x82584BD0
+name = "lollipop_settings_pause"
+registers = ["r3"]
+
+# Native Options commands and the Quit Game marker, before Kismet routing.
+[[entrypoint.midasm_hook]]
+address = 0x8292DBAC
+name = "lollipop_options_command"
+registers = ["r6"]
+
+# Consume the native Quit Game marker without executing the Options Kismet action.
+[[entrypoint.midasm_hook]]
+address = 0x8292DBA8
+name = "lollipop_quit_command"
+registers = ["r6", "r7", "r3"]
+jump_address_on_true = 0x8292DBB0
+
+# ASH_GameEngine::execIsOnline: skip the query only for ASH_SystemInit.XBLCheck_Start.
+# Its completed state is also reached after the player confirms offline startup.
+[[entrypoint.midasm_hook]]
+address = 0x829D863C
+name = "lollipop_skip_startup_live_check"
+registers = ["r4", "r3"]
+jump_address_on_true = 0x829D8640
+
+# The asynchronous package worker retains ownership and signals completion after the decode.
+[[entrypoint.midasm_hook]]
+address = 0x8225A218
+name = "lollipop_async_package_lzx"
+registers = ["r3", "r4", "r5", "r6", "r7"]
+jump_address_on_true = 0x8225A21C
+
+# UGFxMoviePlayer::Load: initialized owner and decoded movie-path FString.
+[[entrypoint.midasm_hook]]
+address = 0x829414FC
+name = "lollipop_watch_movie"
+registers = ["r31", "r30"]
+
+[[entrypoint.midasm_hook]]
+address = 0x829422B0
+name = "lollipop_unwatch_movie"
+registers = ["r3", "r4"]
+
+# USoundNodeWave::PostLoad, immediately before indexing its localized subtitle array.
+[[entrypoint.midasm_hook]]
+address = 0x8247A8E8
+name = "lollipop_select_wave_subtitles"
+registers = ["r24", "r11"]

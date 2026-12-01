@@ -102,15 +102,38 @@ installation. macOS stores launcher data in
 
 ## Supported game
 
-| Field | Supported value |
-| --- | --- |
-| Platform | Xbox 360 |
-| Title ID | `565707D0` |
-| Media ID | `31BE13D9` |
-| Executable version | `0.0.0.2` |
-| `default.xex` SHA-256 | `A687F47D537B011600146C665E59F5D2B4D4243284799D84FEE7DA45CDD2DF26` |
+Both supported discs are Xbox 360 releases with title ID `565707D0`.
+
+| Edition | Media ID | Executable version | `default.xex` SHA-256 |
+| --- | --- | --- | --- |
+| International | `31BE13D9` | `0.0.0.2` | `A687F47D537B011600146C665E59F5D2B4D4243284799D84FEE7DA45CDD2DF26` |
+| Japan Premium Edition | `3759EFF2` | `0.0.0.11` | `3AF1746B8D8E42F8E964AB89C9AEC2A7A387A0FCA02FEE068B1BB55A50DC86E7` |
 
 Setup and manual builds reject other executables.
+The launcher and `tools.py build` automatically choose the matching code-generation
+manifest. Direct ReXGlue invocations must use `lollipop_japan_manifest.toml` for the
+Japanese Premium Edition.
+
+Choose **Game settings → General → Text language / Audio language**, then **Save settings** before
+launching. Only languages present on the installed disc are offered:
+
+- International: English, French, German, Italian, Spanish, Latin American Spanish,
+  Brazilian Portuguese and Russian.
+- Japan Premium Edition: English and Japanese. Other regional coalesced files on
+  this disc contain Japanese fallback game text.
+
+Text is stored in `user/pc-settings.toml` as `lollipop_language` and applies
+on the next launch. Saving in-game settings keeps it; Recommended resets graphics
+and display settings while preserving both language selections.
+
+The international disc supplies English speech. Japan Premium includes English
+and Japanese dialogue packages and native voice-selection functions, but those
+functions normally check the text locale. The launcher can override the sound
+manager's voice locale independently with `lollipop_voice_language` (`INT` for
+English, `JPN` for Japanese, or `auto` for the game's existing voice setting).
+Only installed voice packages are offered. Both selectors apply on the next launch
+and are intentionally absent from the in-game menu. Text languages do not add new
+spoken-language recordings.
 
 ## Manual build
 

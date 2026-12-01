@@ -8,12 +8,15 @@ Lollipop Chainsaw recompiled for Windows.
 
 - Press **F6** for health, medal, and Star Soul cheats.
 - Change resolution, adjust frame rate, or toggle film grain while playing.
+- Choose text and audio languages in **Game settings → General** in the launcher.
 
 ## Getting started
 
 Download the [latest launcher](https://github.com/kxrxh/lollipop-chainsaw-recomp/releases/latest)
 and run it. Requires Windows x64, internet for setup, and an ISO of the
 [supported Xbox 360 disc](docs/BUILDING.md#supported-game).
+The Japanese Premium Edition is also supported. Unpack `.7z` archives before
+selecting the ISO; the launcher lists the languages included on your disc.
 
 ## Updates
 

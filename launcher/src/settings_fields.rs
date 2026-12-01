@@ -1,5 +1,33 @@
 pub const FIELDS: &[Field] = &[
     Field {
+        name: "lollipop_language",
+        label: "Text language",
+        help: "Menus and subtitles included on your disc.",
+        default: "INT",
+        choices: &[
+            ("INT", "English"),
+            ("DEU", "German"),
+            ("ESM", "Spanish (Latin America)"),
+            ("ESN", "Spanish"),
+            ("FRA", "French"),
+            ("ITA", "Italian"),
+            ("PTB", "Portuguese (Brazil)"),
+            ("RUS", "Russian"),
+            ("JPN", "Japanese"),
+        ],
+    },
+    Field {
+        name: "lollipop_voice_language",
+        label: "Audio language",
+        help: "Spoken dialogue, independent of text.",
+        default: "auto",
+        choices: &[
+            ("auto", "Game default"),
+            ("INT", "English"),
+            ("JPN", "Japanese"),
+        ],
+    },
+    Field {
         name: "window_size",
         label: "Window resolution",
         help: "Borderless fullscreen uses your desktop resolution.",
@@ -89,10 +117,7 @@ pub const FIELDS: &[Field] = &[
         label: "Frame rate limit",
         help: "Choose the original 30 FPS or smoother 60 FPS gameplay.",
         default: "60",
-        choices: &[
-            ("30", "30 FPS / Original"),
-            ("60", "60 FPS"),
-        ],
+        choices: &[("30", "30 FPS / Original"), ("60", "60 FPS")],
     },
     Field {
         name: "present_dither",

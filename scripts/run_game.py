@@ -1,6 +1,7 @@
 """Run the native game, or prepare shaders without starting gameplay."""
 
 import argparse
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -54,11 +55,13 @@ def main(args):
     report = cache / "shader-precompile-progress.txt"
     report.write_bytes(b"")
     arguments += ["--lollipop_precompile_only=true", f"--lollipop_shader_progress={report}"]
+    options = {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {}
     if (build / "shader-precompile-headless-v1.ready").is_file():
         arguments += ["--ui.driver=none"]
     else:
-        arguments += ["--window_hidden=true"]
-    options = {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {}
+        arguments += ["--window_hidden=true", "--fullscreen=false"]
+        if WINDOWS:
+            options["env"] = {**os.environ, "SDL_VIDEO_DRIVER": "offscreen"}
     with subprocess.Popen([str(program), *arguments], **options) as process:
         previous = ""
         while process.poll() is None:
