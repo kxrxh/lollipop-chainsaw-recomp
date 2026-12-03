@@ -123,6 +123,15 @@ pub fn extract_tar_gz(path: &Path, destination: &Path) -> Result<()> {
                 link.is_file(),
                 "Compiler archive hard link has no regular target."
             );
+            ensure!(!target.exists(), "Duplicate compiler archive entry.");
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            // Some installation drives do not support filesystem hard links.
+            if fs::hard_link(&link, &target).is_err() {
+                fs::copy(&link, &target)?;
+            }
+            continue;
         }
         ensure!(
             entry.unpack_in(destination)?,
