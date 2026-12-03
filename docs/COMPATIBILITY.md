@@ -17,6 +17,7 @@ For setup, disc import or compiler errors, see [setup and build problems](BUILDI
 ### Shader preparation
 
 The first Direct3D 12 ROV launch can spend several minutes preparing shaders. Later launches reuse the cache. To run preparation separately, select **Manage game → Prepare shaders**. From a source checkout, run `python tools.py run --precompile-shaders`.
+Choosing **Cancel**, pressing **Escape**, or closing the preparation window stops preparation and exits the game. Existing cached files are kept for the next launch.
 
 ### Shader coverage
 

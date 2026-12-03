@@ -73,7 +73,7 @@ add_executable(lollipop WIN32
     src/ui/shader_loading.cpp)
 if(WIN32)
     enable_language(RC)
-    target_sources(lollipop PRIVATE assets/lollipop.rc)
+    target_sources(lollipop PRIVATE assets/lollipop.rc assets/windows.manifest)
     set_property(SOURCE assets/lollipop.rc APPEND PROPERTY OBJECT_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/launcher/assets/lollipop.ico")
     set_property(SOURCE assets/lollipop.rc APPEND PROPERTY OBJECT_DEPENDS
@@ -108,6 +108,7 @@ target_link_libraries(lollipop_dlc_tool PRIVATE lollipop_host_sdk)
 
 # Helpers also cross SDK module boundaries in player builds without tests.
 foreach(target IN ITEMS lollipop_shader_tool lollipop_dlc_tool)
+    target_sources(${target} PRIVATE assets/windows.manifest)
     rexglue_link_host_allocator(${target})
 endforeach()
 

@@ -66,6 +66,11 @@ protected:
   }
 
   rex::Result<void> OnInit() override {
+    if (GetTitleRuntime().GetTitlePaths().game_root.Get().empty())
+      return rex::Err(rex::ErrorCategory::kRuntime,
+                      "Please use the LAUNCHER to start Lollipop Chainsaw Recomp.\n\n"
+                      "Open Lollipop Chainsaw Launcher, select your game installation, "
+                      "and click Play.");
     auto& ui = GetUI();
     if (settings::Query<bool>("window_hidden")) {
       if (auto window = ui.GetNativeWindow(); window)
@@ -188,24 +193,36 @@ private:
         throw std::runtime_error("The pipeline inventory is missing from this build.");
       std::string_view inventory(static_cast<const char*>(LockResource(data)),
                                  SizeofResource(nullptr, resource));
-      prepare_shader_inventory(game, cache, inventory, report,
+      prepare_shader_inventory(game, cache, inventory,
+                               [&](auto stage, auto completed, auto total) {
+                                 if (rex::app::IsShutdownRequested())
+                                   throw std::runtime_error("Shader preparation cancelled");
+                                 report(stage, completed, total);
+                               },
                                {title.GetMembase().TranslateVirtual(kPPCImageConfig.image_base),
                                 kPPCImageConfig.image_size});
+      if (rex::app::IsShutdownRequested())
+        return;
       auto prepared = gpu.PrepareShaderStorage();
       if (!prepared)
         throw std::runtime_error(prepared.error().GetDescription());
     });
-    while (worker.wait_for(std::chrono::milliseconds(2)) != std::future_status::ready &&
-           RunFrame()) {
+    while (worker.wait_for(std::chrono::milliseconds(2)) != std::future_status::ready) {
+      if (!RunFrame())
+        rex::gpu::CancelShaderPrecompile();
     }
     try {
       worker.get();
-      if (!state->compiled || state->failed)
+      if (!rex::app::IsShutdownRequested() && (!state->compiled || state->failed))
         throw std::runtime_error("Some shader pipelines could not be prepared.");
     } catch (const std::exception& e) {
-      report("Failed", 0, 0, 1);
-      return rex::Err(rex::ErrorCategory::kRuntime, e.what());
+      if (!rex::app::IsShutdownRequested()) {
+        report("Failed", 0, 0, 1);
+        return rex::Err(rex::ErrorCategory::kRuntime, e.what());
+      }
     }
+    if (rex::app::IsShutdownRequested())
+      report("Cancelled", 0, 0);
     return rex::Ok();
   }
   std::jthread test_worker_;

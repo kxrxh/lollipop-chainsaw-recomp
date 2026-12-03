@@ -13,6 +13,7 @@
 /assets/*
 !/assets/banner.png
 !/assets/lollipop.rc
+!/assets/windows.manifest
 !/assets/shaders/
 /assets/shaders/*
 !/assets/shaders/pipelines.txt

@@ -187,11 +187,20 @@ C++, builds changed sources and runs CTest. Unchanged translations and compiled
 objects are reused. For launch behavior and shader caches, see
 [shader preparation](COMPATIBILITY.md#shader-preparation).
 
+Start the game through **Lollipop Chainsaw Launcher → Play**. Opening the game
+executable without a game path displays instructions to use the launcher.
+For source development, `python tools.py run` supplies the game, save and cache
+paths; custom runtime arguments remain supported.
+
+Windows game executables and helper tools use UTF-8 for paths, including accented
+characters, non-Latin scripts and emoji. This requires Windows 10 version 1903 or
+newer; no change to the Windows system locale is needed.
+
 The launcher and run script continue to use the installation's user and cache
-directories. Existing saves and their headers remain readable in place. Direct
-EXE launches default to `Documents/lollipop` for saves and the user directory's
-`cache` subfolder. Advanced configuration is loaded from `lollipop.toml` beside
-the EXE.
+directories. Existing saves and their headers remain readable in place.
+Custom runtime launches without save/cache arguments default to
+`Documents/lollipop` for saves and the user directory's `cache` subfolder.
+Advanced configuration is loaded from `lollipop.toml` beside the EXE.
 
 ### Custom paths
 

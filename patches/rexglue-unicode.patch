@@ -1,0 +1,27 @@
+diff --git a/resources/windows.manifest b/resources/windows.manifest
+new file mode 100644
+--- /dev/null
++++ b/resources/windows.manifest
+@@ -0,0 +1,8 @@
++<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
++<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
++  <application xmlns="urn:schemas-microsoft-com:asm.v3">
++    <windowsSettings>
++      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
++    </windowsSettings>
++  </application>
++</assembly>
+diff --git a/src/rexglue/CMakeLists.txt b/src/rexglue/CMakeLists.txt
+--- a/src/rexglue/CMakeLists.txt
++++ b/src/rexglue/CMakeLists.txt
+@@ -19,6 +19,10 @@ add_executable(
+ )
+
++if(WIN32)
++  target_sources(rexglue PRIVATE ${REXGLUE_ROOT}/resources/windows.manifest)
++endif()
++
+ rexglue_link_host_allocator(rexglue)
+ rex_config_postfix(rexglue)
+ rexglue_add_version_resource(rexglue DESCRIPTION "ReXGlue recompiler")
+

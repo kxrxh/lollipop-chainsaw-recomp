@@ -97,7 +97,7 @@ index 2efe2717..ab42b8c6 100644
 +
 +} // namespace rex::filesystem
 diff --git a/src/gpu/xenos/d3d12/pipeline_cache.cpp b/src/gpu/xenos/d3d12/pipeline_cache.cpp
-index c65641d9..0a2660fc 100644
+index c65641d..1465531 100644
 --- a/src/gpu/xenos/d3d12/pipeline_cache.cpp
 +++ b/src/gpu/xenos/d3d12/pipeline_cache.cpp
 @@ -29,30 +29,31 @@
@@ -157,6 +157,26 @@ index c65641d9..0a2660fc 100644
    u64 shader_storage_initialization_start = rex::Clock::GetHostTickCount();
    auto shader_storage_file_path =
        shader_storage_shareable_root / std::format("{:08X}.xsh", title_id);
+@@ -365,8 +370,8 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
+         D3D12Shader* shader_to_translate;
+         for (;;) {
+           std::unique_lock<std::mutex> lock(shaders_translation_thread_mutex);
+-          if (shaders_to_translate.empty()) {
+-            if (shader_translation_threads_shutdown) {
++          if (shaders_to_translate.empty() || IsShaderPrecompileCancelled()) {
++            if (shader_translation_threads_shutdown || IsShaderPrecompileCancelled()) {
+               return;
+             }
+             shaders_translation_thread_cond.wait(lock);
+@@ -383,7 +388,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
+         for (auto modification_it = shader_translations_needed.lower_bound(
+                  std::make_pair(ucode_data_hash, static_cast<u64>(0)));
+              modification_it != shader_translations_needed.end() &&
+-             modification_it->first == ucode_data_hash;
++             modification_it->first == ucode_data_hash && !IsShaderPrecompileCancelled();
+              ++modification_it) {
+           D3D12Shader::D3D12Translation* translation = static_cast<D3D12Shader::D3D12Translation*>(
+               shader_to_translate->GetOrCreateTranslation(modification_it->second));
 @@ -393,7 +398,11 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
                                         dxc_compiler)) {
              std::lock_guard<std::mutex> lock(shaders_failed_to_translate_mutex);
@@ -169,6 +189,15 @@ index c65641d9..0a2660fc 100644
          }
          {
            std::lock_guard<std::mutex> lock(shaders_translation_thread_mutex);
+@@ -412,7 +421,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
+     };
+     std::vector<std::unique_ptr<rex::platform::Thread>> shader_translation_threads;
+
+-    while (true) {
++    while (!IsShaderPrecompileCancelled()) {
+       if (platform::ReadStorageFile(storage_.shader_file, &shader_header, sizeof(shader_header)) !=
+           sizeof(shader_header)) {
+         break;
 @@ -441,7 +450,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
          std::lock_guard<std::mutex> lock(shaders_translation_thread_mutex);
          shader_translation_threads_needed = std::min(
@@ -178,7 +207,17 @@ index c65641d9..0a2660fc 100644
        }
        while (shader_translation_threads.size() < shader_translation_threads_needed) {
          auto thread = rex::platform::Thread::Create({}, shader_translation_thread_function);
-@@ -504,6 +513,10 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
+@@ -474,6 +483,9 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
+         }
+       }
+     }
++    if (IsShaderPrecompileCancelled()) {
++      return;
++    }
+     REXGPU_INFO("Translated {} shaders from the storage in {} milliseconds", shaders_translated,
+                 (rex::Clock::GetHostTickCount() - shader_storage_initialization_start) * 1000 /
+                     rex::Clock::GetHostTickFrequency());
+@@ -504,9 +516,16 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
        creation_threads_.push_back(std::move(creation_thread));
      }
 
@@ -189,7 +228,13 @@ index c65641d9..0a2660fc 100644
      size_t pipelines_created = 0;
      for (const PipelineStoredDescription& pipeline_stored_description :
           pipeline_stored_descriptions) {
-@@ -574,6 +587,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
++      if (IsShaderPrecompileCancelled()) {
++        break;
++      }
+       const PipelineDescription& pipeline_description = pipeline_stored_description.description;
+       auto found_range = pipelines_.equal_range(pipeline_stored_description.description_hash);
+       bool pipeline_found = false;
+@@ -574,6 +593,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
 
        auto new_pipeline_owner = std::make_unique<Pipeline>();
        Pipeline* new_pipeline = new_pipeline_owner.get();
@@ -197,7 +242,7 @@ index c65641d9..0a2660fc 100644
        std::memcpy(&new_pipeline->description, &pipeline_runtime_description,
                    sizeof(pipeline_runtime_description));
        new_pipeline->root_signature.store(pipeline_runtime_description.root_signature,
-@@ -606,6 +620,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
+@@ -606,6 +626,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
        } else {
          new_pipeline->state.store(CreateD3D12Pipeline(pipeline_runtime_description),
                                    std::memory_order_release);
@@ -205,7 +250,7 @@ index c65641d9..0a2660fc 100644
        }
        ++pipelines_created;
      }
-@@ -623,6 +638,8 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
+@@ -623,6 +644,8 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
            rex::platform::Wait(creation_threads_.back().get(), false);
            creation_threads_.pop_back();
          }
@@ -214,7 +259,17 @@ index c65641d9..0a2660fc 100644
          bool await_creation_completion_event;
          {
            std::lock_guard<std::mutex> lock(creation_request_lock_);
-@@ -661,6 +678,15 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
+@@ -640,6 +663,9 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
+       }
+     }
+
++    if (IsShaderPrecompileCancelled()) {
++      return;
++    }
+     REXGPU_INFO(
+         "Created {} graphics pipelines (not including reading the "
+         "descriptions) from the storage in {} milliseconds",
+@@ -661,6 +687,15 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
 
    storage_.cache_root = cache_root;
    storage_.title_id = title_id;
@@ -230,7 +285,7 @@ index c65641d9..0a2660fc 100644
 
    storage_.write_flush_shaders = false;
    storage_.write_flush_pipelines = false;
-@@ -689,7 +715,8 @@ void PipelineCache::EndSubmission() {
+@@ -689,7 +724,8 @@ void PipelineCache::EndSubmission() {
      storage_.shader_file_flush_needed = false;
      storage_.pipeline_file_flush_needed = false;
    }
@@ -240,7 +295,7 @@ index c65641d9..0a2660fc 100644
      CreateQueuedPipelinesOnProcessorThread();
      bool await_creation_completion_event;
      {
-@@ -2801,8 +2828,9 @@ bool PipelineCache::PrepareRuntimeDescriptionForQueuedCreation(
+@@ -2801,8 +2837,9 @@ bool PipelineCache::PrepareRuntimeDescriptionForQueuedCreation(
      if (!translation->IsTranslated()) {
        std::lock_guard<std::mutex> lock(translation_request_lock_);
        if (!translation->IsTranslated()) {
@@ -251,7 +306,16 @@ index c65641d9..0a2660fc 100644
          if (!TranslateAnalyzedShader(*shader_translator_, *translation, dxbc_converter_, dxc_utils_,
                                       dxc_compiler_)) {
            REXGPU_FAIL(false, "Failed to translate queued {} shader", shader_type);
-@@ -2884,6 +2912,7 @@ void PipelineCache::CreationThread(size_t thread_index) {
+@@ -2877,13 +2914,15 @@ void PipelineCache::CreationThread(size_t thread_index) {
+     }
+
+     PipelineRuntimeDescription runtime_description;
+-    if (!PrepareRuntimeDescriptionForQueuedCreation(pipeline_to_create, runtime_description)) {
++    if ((pipeline_to_create->precompile && IsShaderPrecompileCancelled()) ||
++        !PrepareRuntimeDescriptionForQueuedCreation(pipeline_to_create, runtime_description)) {
+       pipeline_to_create->state.store(nullptr, std::memory_order_release);
+     } else {
+       pipeline_to_create->state.store(CreateD3D12Pipeline(runtime_description),
                                        std::memory_order_release);
      }
 
@@ -259,9 +323,13 @@ index c65641d9..0a2660fc 100644
      {
        std::lock_guard<std::mutex> lock(creation_request_lock_);
        --creation_threads_busy_;
-@@ -2906,11 +2935,23 @@ void PipelineCache::CreateQueuedPipelinesOnProcessorThread() {
+@@ -2904,13 +2943,26 @@ void PipelineCache::CreateQueuedPipelinesOnProcessorThread() {
+       creation_queue_.pop();
+     }
      PipelineRuntimeDescription runtime_description;
-     if (!PrepareRuntimeDescriptionForQueuedCreation(pipeline_to_create, runtime_description)) {
+-    if (!PrepareRuntimeDescriptionForQueuedCreation(pipeline_to_create, runtime_description)) {
++    if ((pipeline_to_create->precompile && IsShaderPrecompileCancelled()) ||
++        !PrepareRuntimeDescriptionForQueuedCreation(pipeline_to_create, runtime_description)) {
        pipeline_to_create->state.store(nullptr, std::memory_order_release);
 +      CompletePrecompile(pipeline_to_create);
        continue;

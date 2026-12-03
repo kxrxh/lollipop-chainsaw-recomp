@@ -120,6 +120,30 @@ int main(int argc, char** argv) try {
         });
   };
   const std::string header = "lollipop-pipelines-v1 d3d12-rov 20260226\n";
+  {
+    const auto cache = root / "cancel-cache";
+    const auto library = cache / "shaders/disc-library.xsh";
+    const auto identity = cache / "shaders/disc-library.id";
+    write(library, valid_library);
+    std::ofstream(identity) << "previous-cache-identity";
+    bool cancelled = false;
+    rejects([&] {
+      lollipop::prepare_shader_inventory(root / "game", cache, header,
+                                         [&](auto stage, auto completed, auto) {
+                                           if (stage == "Reading game shaders" && completed != 0) {
+                                             cancelled = true;
+                                             throw std::runtime_error("Preparation cancelled");
+                                           }
+                                         });
+    });
+    std::ifstream saved_library(library, std::ios::binary);
+    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(saved_library)), {});
+    std::ifstream saved_identity(identity);
+    std::string stamp;
+    saved_identity >> stamp;
+    check(cancelled && bytes == valid_library && stamp == "previous-cache-identity",
+          "Cancelling a disc scan preserves the previous shader cache and identity");
+  }
   prepare(header);
   {
     const auto path = root / "cache/shaders/shareable/565707D0.xsh";

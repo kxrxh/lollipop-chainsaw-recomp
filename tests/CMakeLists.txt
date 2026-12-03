@@ -38,6 +38,9 @@ target_include_directories(lollipop_settings_test PRIVATE src)
 target_link_libraries(lollipop_settings_test PRIVATE lollipop_host_sdk)
 add_test(NAME lollipop_pc_settings COMMAND lollipop_settings_test
     "${CMAKE_CURRENT_BINARY_DIR}/settings-test/pc-settings.toml")
+target_sources(lollipop_settings_test PRIVATE assets/windows.manifest)
+add_test(NAME lollipop_unicode_settings COMMAND lollipop_settings_test
+    "${CMAKE_CURRENT_BINARY_DIR}/settings-test/é Ж 日本語 العربية 😀/pc-settings.toml")
 
 add_executable(lollipop_languages_test tests/languages_test.cpp src/game/languages.cpp
     src/game/game_bridge.cpp)
@@ -143,6 +146,11 @@ target_include_directories(lollipop_cheats_menu_test PRIVATE src)
 target_link_libraries(lollipop_cheats_menu_test PRIVATE lollipop_host_sdk)
 add_test(NAME lollipop_cheats_menu COMMAND lollipop_cheats_menu_test)
 
+add_executable(lollipop_shader_loading_test tests/shader_loading_test.cpp src/ui/shader_loading.cpp)
+target_include_directories(lollipop_shader_loading_test PRIVATE src)
+target_link_libraries(lollipop_shader_loading_test PRIVATE lollipop_host_sdk)
+add_test(NAME lollipop_shader_cancellation COMMAND lollipop_shader_loading_test)
+
 add_executable(lollipop_startup_test tests/startup_hooks_test.cpp src/game/startup_hooks.cpp)
 target_include_directories(lollipop_startup_test PRIVATE src)
 target_link_libraries(lollipop_startup_test PRIVATE lollipop_host_sdk)
@@ -160,6 +168,9 @@ option(LOLLIPOP_SCRIPT_TESTS "Run development Python script checks" ON)
 if(LOLLIPOP_SCRIPT_TESTS)
     find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
     get_filename_component(lollipop_compiler_directory "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    add_test(NAME lollipop_launcher_launch
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/installed_launch.py"
+            "$<TARGET_FILE:lollipop>" "$<TARGET_FILE:rex::rexglue>")
     add_test(NAME lollipop_frame_analysis
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools.py"
             check --pattern perf_analysis_test.py)

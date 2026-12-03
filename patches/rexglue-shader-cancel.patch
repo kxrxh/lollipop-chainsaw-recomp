@@ -1,0 +1,50 @@
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -29,6 +29,7 @@
+ #include <format>
+
+ #include <rex/assert.h>
++#include <rex/gpu/graphics_system.h>
+ #include <rex/platform/perf.h>
+ #include <rex/logging/log_category.h>
+ #include <rex/platform/file.h>
+@@ -355,6 +356,9 @@
+   }
+
+   for (const std::pair<u64, u64>& translation_needed : shader_translations_needed) {
++    if (IsShaderPrecompileCancelled()) {
++      return;
++    }
+     auto shader_it = shaders_.find(translation_needed.first);
+     if (shader_it == shaders_.end()) {
+       continue;
+@@ -379,6 +383,9 @@
+   pipeline_creations.reserve(pipeline_stored_descriptions.size());
+   for (const PipelineStoredDescription& pipeline_stored_description :
+        pipeline_stored_descriptions) {
++    if (IsShaderPrecompileCancelled()) {
++      return;
++    }
+     const PipelineDescription& pipeline_description = pipeline_stored_description.description;
+
+     auto find_it = pipelines_.find(pipeline_description);
+@@ -439,7 +446,7 @@
+     std::atomic<size_t> created_pipeline_count(0);
+     auto creation_worker = [this, &pipeline_creations, &next_creation_index,
+                             &created_pipeline_count]() {
+-      while (true) {
++      while (!IsShaderPrecompileCancelled()) {
+         size_t creation_index = next_creation_index.fetch_add(1);
+         if (creation_index >= pipeline_creations.size()) {
+           break;
+@@ -475,6 +482,9 @@
+     }
+   }
+
++  if (IsShaderPrecompileCancelled()) {
++    return;
++  }
+   platform::ResetStorageFile(
+       storage_.pipeline_file, storage_.pipeline_file_path,
+       static_cast<u64>(sizeof(pipeline_storage_file_header) +

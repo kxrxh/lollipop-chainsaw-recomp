@@ -58,10 +58,10 @@ index 00000000..dee1bfe7
 +
 +} // namespace rex::gpu
 diff --git a/include/rex/gpu/graphics_system.h b/include/rex/gpu/graphics_system.h
-index 3fb2a459..da4cb187 100644
+index 3fb2a45..b6b2a3c 100644
 --- a/include/rex/gpu/graphics_system.h
 +++ b/include/rex/gpu/graphics_system.h
-@@ -10,16 +10,42 @@
+@@ -10,16 +10,44 @@
 
  #pragma once
 
@@ -88,6 +88,8 @@ index 3fb2a459..da4cb187 100644
 +
 +REX_GPU_API void ReportShaderPrecompile(ShaderPrecompileStage stage, u32 completed, u32 total,
 +                                        u32 failed);
++REX_GPU_API void CancelShaderPrecompile();
++REX_GPU_API bool IsShaderPrecompileCancelled();
 +
 +using TextureDataCallback =
 +    std::function<std::span<const u8>(u32 width, u32 height, u32 format, std::span<const u8> data)>;
@@ -104,7 +106,7 @@ index 3fb2a459..da4cb187 100644
  struct FrameStats {
    f64 frame_time_ms = 0.0; /**< Average time between title frames over the last second. */
    f64 fps = 0.0;
-@@ -39,8 +65,8 @@ class REX_GPU_API GraphicsSettings final : public SettingOwner {
+@@ -39,8 +67,8 @@ class REX_GPU_API GraphicsSettings final : public SettingOwner {
    REX_SETTING(bool, vsync, true, "Wait for vertical blank when presenting");
    REX_SETTING(f64, frame_limit, 0.0, "Most presents per second, 0 for no limit",
                Range{0.0, 1000.0});
@@ -115,7 +117,7 @@ index 3fb2a459..da4cb187 100644
    REX_SETTING(i32, anisotropic_override, 3,
                "Anisotropic filtering, -1 for the title's choice, 0 for off, 1 to 5 for 1x to 16x",
                Range{-1, 5});
-@@ -51,21 +77,34 @@ class REX_GPU_API GraphicsSettings final : public SettingOwner {
+@@ -51,21 +79,34 @@ class REX_GPU_API GraphicsSettings final : public SettingOwner {
   * Vd calls and GPU register accesses to a Xenos driver. With no driver a project that presents
   * itself calls ReportFrame and UISystem::DrawOverlays from its own present.
   */
@@ -228,7 +230,7 @@ index 07b89de8..4382d90a 100644
      REXLOG_WARN("perf: failed to open CSV log at {}", path);
      return;
 diff --git a/src/gpu/graphics_system.cpp b/src/gpu/graphics_system.cpp
-index 5e9ea22a..efed4504 100644
+index 5e9ea22..91194e2 100644
 --- a/src/gpu/graphics_system.cpp
 +++ b/src/gpu/graphics_system.cpp
 @@ -1,6 +1,7 @@
@@ -239,11 +241,12 @@ index 5e9ea22a..efed4504 100644
 
  #include <rex/logging/log_category.h>
  #include <rex/platform.h>
-@@ -14,10 +15,63 @@ namespace rex::gpu {
+@@ -14,10 +15,71 @@ namespace rex::gpu {
 
  namespace {
 
 +std::atomic<std::shared_ptr<const ShaderPrecompileCallback>> shader_precompile_callback;
++std::atomic<bool> shader_precompile_cancelled{false};
 +std::atomic<std::shared_ptr<const TextureDataCallback>> texture_data_callback;
 +
  constexpr auto kStatsWindow = std::chrono::seconds(1);
@@ -276,7 +279,14 @@ index 5e9ea22a..efed4504 100644
 +  }
 +}
 +
++void CancelShaderPrecompile() { shader_precompile_cancelled.store(true); }
++
++bool IsShaderPrecompileCancelled() { return shader_precompile_cancelled.load(); }
++
 +void GraphicsSystem::SetShaderPrecompile(bool blocking, ShaderPrecompileCallback callback) {
++  if (blocking) {
++    shader_precompile_cancelled.store(false);
++  }
 +  blocking_shader_precompile_ = blocking;
 +  shader_precompile_callback.store(
 +      callback ? std::make_shared<const ShaderPrecompileCallback>(std::move(callback)) : nullptr);
@@ -303,7 +313,7 @@ index 5e9ea22a..efed4504 100644
  rex::gpu::GraphicsSettings::GraphicsSettings() : SettingOwner("gpu") {}
 
  GraphicsSystem::GraphicsSystem() : state_(std::make_unique<State>(*this)) {}
-@@ -161,6 +215,9 @@ Result<void> GraphicsSystem::AttachTitle(const TitleInfo& info, IPhysicalMemory&
+@@ -161,6 +223,9 @@ Result<void> GraphicsSystem::AttachTitle(const TitleInfo& info, IPhysicalMemory&
      state_->memory = &memory;
      return {};
    }

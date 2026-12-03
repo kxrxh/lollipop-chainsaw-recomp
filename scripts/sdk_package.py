@@ -6,7 +6,8 @@ from .build_tools import ROOT, sha256
 SDK_COMMIT = "a3e1d82678ca20d68d4837a8e9ee4652ff073745"
 SDK_PATCHES = (
     "rexglue-fixes.patch", "rexglue-shader-precompile.patch", "rexglue-live-settings.patch",
-    "rexglue-input.patch", "rexglue-game.patch",
+    "rexglue-input.patch", "rexglue-game.patch", "rexglue-unicode.patch",
+    "rexglue-shader-cancel.patch",
 )
 RUNTIME = (
     "rexapp.dll", "rexapu.dll", "rexapu-sdl3.dll", "rexbase.dll", "rexfilesystem.dll",
