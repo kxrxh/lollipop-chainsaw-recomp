@@ -31,16 +31,7 @@ Updates keep your saves and settings.
 
 ## Launcher
 
-![Launcher overview with the game ready to play](docs/screenshots/launcher-home.png)
-
-<details>
-<summary>Graphics settings and updates</summary>
-
-![Launcher display and graphics settings](docs/screenshots/launcher-settings.png)
-
-![Launcher versions and Markdown release notes](docs/screenshots/launcher-updates.png)
-
-</details>
+![Launcher overview with the game ready to play](docs/screenshots/launcher-home.jpg)
 
 ## DLC
 
