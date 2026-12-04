@@ -1,0 +1,38 @@
+diff --git a/src/gpu/xenos/pipeline/shader/dxbc_translator.cpp b/src/gpu/xenos/pipeline/shader/dxbc_translator.cpp
+--- a/src/gpu/xenos/pipeline/shader/dxbc_translator.cpp
++++ b/src/gpu/xenos/pipeline/shader/dxbc_translator.cpp
+@@ -1084,12 +1084,30 @@
+         if (float_constant_index == UINT32_MAX) {
+           return dxbc::Src::LF(0.0f);
+         }
+-        index.index = float_constant_index;
++        src = dxbc::Src::CB(cbuffer_index_float_constants_,
++                            std::to_underlying(CbufferRegister::kFloatConstants),
++                            float_constant_index);
+       } else {
+         REX_ASSERT(constant_register_map.float_dynamic_addressing);
+-      }
+-      src = dxbc::Src::CB(cbuffer_index_float_constants_,
+-                          std::to_underlying(CbufferRegister::kFloatConstants), index);
++        // Root CBVs have no bounds check. Validate the sum so valid negative offsets still work.
++        const u32 temp = PushSystemTemp();
++        temp_pushed_out = true;
++        const auto offset = operand.storage_addressing_mode ==
++                                    InstructionStorageAddressingMode::kAddressRegisterRelative
++                                ? dxbc::Src::R(system_temp_ps_pc_p0_a0_, dxbc::Src::kWWWW)
++                                : dxbc::Src::R(system_temp_al_, dxbc::Src::kXXXX);
++        const auto address = dxbc::Src::R(temp, dxbc::Src::kXXXX);
++        const auto valid = dxbc::Src::R(temp, dxbc::Src::kYYYY);
++        a_.OpIAdd(dxbc::Dest::R(temp, 0b0001), offset, dxbc::Src::LU(operand.storage_index));
++        a_.OpULT(dxbc::Dest::R(temp, 0b0010), address,
++                 dxbc::Src::LU(constant_register_map.float_count));
++        a_.OpAnd(dxbc::Dest::R(temp, 0b0001), address, valid);
++        a_.OpAnd(dxbc::Dest::R(temp), valid,
++                 dxbc::Src::CB(cbuffer_index_float_constants_,
++                               std::to_underlying(CbufferRegister::kFloatConstants),
++                               dxbc::Index(temp, 0)));
++        src = dxbc::Src::R(temp);
++      }
+     } break;
+     default:
+       REX_UNHANDLED_CASE(operand.storage_source);

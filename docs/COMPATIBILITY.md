@@ -67,7 +67,15 @@ python tools.py run --cache-directory out/cache-check --precompile-shaders -- --
 
 ### Graphics crash or slow scenes
 
-Try 60 FPS and a lower **Render resolution**. For a repeatable crash, a source checkout can collect D3D12 diagnostics with `python tools.py run -- --d3d12_debug=true --gpu_debug_markers=true`. Debug logging can slow rendering. To compare the RTV renderer, run `python tools.py run -- --render_target_path_d3d12=rtv --readback_memexport=true`.
+On AMD, Windows builds request D3D12 device removal diagnostics (DRED) and label guest
+draws with their shader IDs. On other GPUs, enable diagnostics with
+`python tools.py run -- --gpu.d3d12.dred=true`. If the game reports a lost graphics device, save the log before
+relaunching. Include the stage and the action just before the crash. A driver may
+report the failure several draws later.
+
+For slow scenes, try 60 FPS and a lower **Render resolution**. From a source checkout,
+compare performance with diagnostics disabled using `python tools.py run -- --gpu.d3d12.dred=false`.
+To compare the RTV renderer, run `python tools.py run -- --render_target_path_d3d12=rtv --readback_memexport=true`.
 
 ### Keyboard and controller prompts do not update
 

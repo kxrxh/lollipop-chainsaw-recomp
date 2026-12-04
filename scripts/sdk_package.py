@@ -8,6 +8,7 @@ SDK_PATCHES = (
     "rexglue-fixes.patch", "rexglue-shader-precompile.patch", "rexglue-live-settings.patch",
     "rexglue-input.patch", "rexglue-game.patch", "rexglue-unicode.patch",
     "rexglue-shader-cancel.patch", "rexglue-readback-lifetime.patch",
+    "rexglue-descriptor-heaps.patch", "rexglue-dred.patch", "rexglue-dxbc-bounds.patch",
 )
 RUNTIME = (
     "rexapp.dll", "rexapu.dll", "rexapu-sdl3.dll", "rexbase.dll", "rexfilesystem.dll",

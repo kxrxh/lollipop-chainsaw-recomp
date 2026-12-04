@@ -1,0 +1,114 @@
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_provider.cpp b/src/gpu/xenos/host/d3d12/d3d12_provider.cpp
+--- a/src/gpu/xenos/host/d3d12/d3d12_provider.cpp
++++ b/src/gpu/xenos/host/d3d12/d3d12_provider.cpp
+@@ -199,24 +199,6 @@
+     } else {
+       REXUI_WARN("Failed to enable the Direct3D 12 debug layer");
+       debug = false;
+-    }
+-
+-    {
+-      Microsoft::WRL::ComPtr<ID3D12DeviceRemovedExtendedDataSettings> dred_settings;
+-      if (SUCCEEDED(pfn_d3d12_get_debug_interface_(IID_PPV_ARGS(&dred_settings)))) {
+-        dred_settings->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+-        dred_settings->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+-        ID3D12DeviceRemovedExtendedDataSettings1* context_settings = nullptr;
+-        if (SUCCEEDED(dred_settings->QueryInterface(IID_PPV_ARGS(&context_settings)))) {
+-          context_settings->SetBreadcrumbContextEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+-          context_settings->Release();
+-        }
+-        REXUI_INFO("DRED (Device Removed Extended Data) enabled");
+-      } else {
+-        REXUI_WARN(
+-            "Failed to enable DRED, device removal diagnostics will be "
+-            "limited");
+-      }
+     }
+   }
+   IDXGIFactory2* dxgi_factory;
+@@ -274,6 +256,26 @@
+                             adapter_name_mb_size, nullptr, nullptr) != 0) {
+       REXGPU_INFO("DXGI adapter: {} (vendor 0x{:04X}, device 0x{:04X})", adapter_name_mb,
+                   adapter_desc.VendorId, adapter_desc.DeviceId);
++    }
++  }
++
++  if (debug || settings_->debug_markers.Get() || IsDredEnabled()) {
++    {
++      Microsoft::WRL::ComPtr<ID3D12DeviceRemovedExtendedDataSettings> dred_settings;
++      if (SUCCEEDED(pfn_d3d12_get_debug_interface_(IID_PPV_ARGS(&dred_settings)))) {
++        dred_settings->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
++        dred_settings->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
++        ID3D12DeviceRemovedExtendedDataSettings1* context_settings = nullptr;
++        if (SUCCEEDED(dred_settings->QueryInterface(IID_PPV_ARGS(&context_settings)))) {
++          context_settings->SetBreadcrumbContextEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
++          context_settings->Release();
++        }
++        REXUI_INFO("DRED (Device Removed Extended Data) enabled");
++      } else {
++        REXUI_WARN(
++            "Failed to enable DRED, device removal diagnostics will be "
++            "limited");
++      }
+     }
+   }
+ 
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_provider.h b/src/gpu/xenos/host/d3d12/d3d12_provider.h
+--- a/src/gpu/xenos/host/d3d12/d3d12_provider.h
++++ b/src/gpu/xenos/host/d3d12/d3d12_provider.h
+@@ -83,6 +83,12 @@
+   }
+ 
+   GPUVendorID GetAdapterVendorID() const { return adapter_vendor_id_; }
++
++  bool IsDredEnabled() const {
++    return settings_->dred.GetLayer() == SettingLayer::kDefault
++               ? adapter_vendor_id_ == GPUVendorID::kAMD
++               : settings_->dred.Get();
++  }
+ 
+   D3D12_HEAP_FLAGS GetHeapFlagCreateNotZeroed() const { return heap_flag_create_not_zeroed_; }
+   D3D12_PROGRAMMABLE_SAMPLE_POSITIONS_TIER
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_settings.h b/src/gpu/xenos/host/d3d12/d3d12_settings.h
+--- a/src/gpu/xenos/host/d3d12/d3d12_settings.h
++++ b/src/gpu/xenos/host/d3d12/d3d12_settings.h
+@@ -55,6 +55,8 @@
+               kStartupOnly);
+   REX_SETTING(bool, tiled_shared_memory, true, "Use tiled shared memory", kRestart);
+   REX_SETTING(bool, allow_tearing, true, "Allow variable refresh rate and tearing");
++  REX_SETTING(bool, dred, false, "Collect device removal diagnostics (automatic on AMD)",
++              kStartupOnly, kNoSave);
+   REX_SETTING(bool, debug, false, "Enable Direct3D 12 and DXGI debug layer", kStartupOnly);
+   REX_SETTING(bool, break_on_error, false, "Break on Direct3D 12 validation errors");
+   REX_SETTING(bool, break_on_warning, false, "Break on Direct3D 12 validation warnings");
+diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/command_processor.cpp
+--- a/src/gpu/xenos/d3d12/command_processor.cpp
++++ b/src/gpu/xenos/d3d12/command_processor.cpp
+@@ -69,14 +69,14 @@
+ 
+ namespace {
+ 
+-bool IsGPUDebugMarkersEnabled(const D3D12Settings& settings) {
++bool IsGPUDebugMarkersEnabled(const D3D12Settings& settings, bool dred) {
+   static bool cached = false;
+   static bool result = false;
+   if (!cached) {
+     cached = true;
+-    if (settings.debug_markers.Get()) {
++    if (settings.debug_markers.Get() || dred) {
+       result = true;
+-      REXGPU_INFO("GPU debug markers enabled via CVar");
++      REXGPU_INFO("GPU debug markers enabled");
+     } else {
+       auto renderdoc_api = rex::gpu::RenderDocAPI::CreateIfConnected();
+       if (renderdoc_api) {
+@@ -91,7 +91,8 @@
+ }  // namespace
+ 
+ void D3D12CommandProcessor::UpdateDebugMarkersEnabled() {
+-  debug_markers_enabled_ = IsGPUDebugMarkersEnabled(GetD3D12Settings());
++  debug_markers_enabled_ =
++      IsGPUDebugMarkersEnabled(GetD3D12Settings(), GetD3D12Provider().IsDredEnabled());
+ }
+ 
+ void D3D12CommandProcessor::PushDebugMarker(const char* format, ...) {

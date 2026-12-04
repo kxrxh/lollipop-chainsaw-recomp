@@ -8,6 +8,7 @@ import zipfile
 
 from scripts.build import default_sdk
 from scripts.build_tools import ROOT, WINDOWS, executable, get_build_tools, host_tag, run
+from scripts.sdk_package import SDK_PATCHES
 
 
 def add_arguments(parser):
@@ -48,7 +49,8 @@ def main(args):
             names = archive.namelist()
             for name in ("CMakeLists.txt", "assets/windows.manifest", "lollipop_japan_manifest.toml", "src/game/addresses.h", "launcher/assets/lollipop.ico", "src/main.cpp", "VERSION", "THIRD_PARTY.md",
                          "launcher/assets/LICENSE.Slint", "launcher/assets/LICENSE.Fluent", "launcher/assets/LICENSE.LLVM",
-                         "launcher/assets/LICENSE.Clang", "launcher/assets/LICENSE.LLD", "patches/rexglue-input.patch", "patches/rexglue-game.patch", "patches/rexglue-unicode.patch", "patches/rexglue-shader-cancel.patch", "patches/rexglue-readback-lifetime.patch"):
+                         "launcher/assets/LICENSE.Clang", "launcher/assets/LICENSE.LLD",
+                         *(f"patches/{patch}" for patch in SDK_PATCHES)):
                 if name not in names:
                     raise RuntimeError(f"Game source kit is missing {name}")
             if any(re.search(r"^(game|user|cache|out|generated|tests|scripts|launcher/tests)/|\.(ps1|py|cs|csproj|xaml)$|default\.xex$|launcher/assets/(LICENSE\.(NET|Markdig)|NOTICES\.NET)$", name) for name in names):

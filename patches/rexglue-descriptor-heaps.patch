@@ -1,0 +1,30 @@
+diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/command_processor.cpp
+--- a/src/gpu/xenos/d3d12/command_processor.cpp
++++ b/src/gpu/xenos/d3d12/command_processor.cpp
+@@ -497,6 +497,8 @@
+   ID3D12DescriptorHeap* heap = view_bindful_heap_pool_->GetLastRequestHeap();
+   if (view_bindful_heap_current_ != heap) {
+     view_bindful_heap_current_ = heap;
++    // A heap switch invalidates all descriptor tables, including those in the other heap.
++    current_graphics_root_up_to_date_ &= (1u << kRootParameterBindfulSharedMemoryAndEDRAM) - 1;
+     deferred_command_list_.SetDescriptorHeaps(view_bindful_heap_current_,
+                                               sampler_bindful_heap_current_);
+   }
+@@ -674,6 +676,8 @@
+   ID3D12DescriptorHeap* heap = sampler_bindful_heap_pool_->GetLastRequestHeap();
+   if (sampler_bindful_heap_current_ != heap) {
+     sampler_bindful_heap_current_ = heap;
++    // A heap switch invalidates all descriptor tables, including those in the other heap.
++    current_graphics_root_up_to_date_ &= (1u << kRootParameterBindfulSharedMemoryAndEDRAM) - 1;
+     deferred_command_list_.SetDescriptorHeaps(view_bindful_heap_current_,
+                                               sampler_bindful_heap_current_);
+   }
+@@ -4286,7 +4290,7 @@
+           texture_cache_bindless_sampler_map_.clear();
+           deferred_command_list_.SetDescriptorHeaps(view_bindless_heap_,
+                                                     sampler_bindless_heap_current_);
+-          current_graphics_root_up_to_date_ &= ~(1u << kRootParameterBindlessSamplerHeap);
++          current_graphics_root_up_to_date_ &= (1u << kRootParameterBindlessSharedMemory) - 1;
+         }
+         bool samplers_overflowed = false;
+         if (sampler_count_vertex && !cbuffer_binding_descriptor_indices_vertex_.up_to_date) {

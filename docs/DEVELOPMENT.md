@@ -289,10 +289,11 @@ the same segment using the updated inventory and a fresh pipeline cache. A
 second run with the learned cache only measures a returning player's experience.
 Long frames with zero misses warrant separate investigation.
 
-Measure frame times with `--d3d12_debug=false --gpu_debug_markers=false` and
-keep screenshot or GPU captures outside the measured interval. Repeat the same
-route with diagnostics enabled only as a separate comparison: D3D12 diagnostics
-can introduce long frames even when the release configuration stays smooth.
+Measure the release configuration first, keeping captures outside the measured interval.
+D3D12 requests DRED breadcrumbs, page faults and shader markers by default on AMD.
+To isolate their cost, compare `--gpu.d3d12.dred=true` and `--gpu.d3d12.dred=false`
+on the same route outside RenderDoc with the debug layer and explicit markers off.
+Enabling the debug layer or explicit markers also requests DRED.
 
 The disc scan finds shader programs. A D3D12 pipeline also depends on the
 vertex and pixel shader modifications, depth/stencil and blend state, and render

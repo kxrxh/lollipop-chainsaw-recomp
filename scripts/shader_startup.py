@@ -39,6 +39,8 @@ def main(args):
                      "--store_shaders=true", "--window_hidden=true", "--fullscreen=false", "--audio_mute=true"]
         if WINDOWS:
             arguments += ["--gpu.driver=d3d12", "--render_target_path_d3d12=rov", "--d3d12_pipeline_creation_threads=4"]
+            arguments += ["--gpu.d3d12.debug=false", "--gpu.d3d12.debug_markers=false"]
+            arguments.append("--gpu.d3d12.dred=" + ("true" if name == "cold" else "false"))
         else:
             arguments += ["--gpu.driver=vulkan"]
         if args.prepare_only:
@@ -71,6 +73,10 @@ def main(args):
 
             game.wait(ready, 600, f"{name} launch timed out", interval=0.25, allow_exit=args.prepare_only)
             text = read_text(log)
+            if WINDOWS:
+                diagnostics = "DRED (Device Removed Extended Data) enabled" in text or "Failed to enable DRED" in text
+                if diagnostics != (name == "cold") or ("GPU debug markers enabled" in text) != (name == "cold"):
+                    raise RuntimeError(f"Unexpected D3D12 diagnostics with the debug layer off; see {log}")
             if args.prepare_only:
                 game.clean_exit()
                 if not WINDOWS:

@@ -126,6 +126,9 @@ pub fn sdk_identity(kit: &Path) -> Result<String> {
         "rexglue-unicode",
         "rexglue-shader-cancel",
         "rexglue-readback-lifetime",
+        "rexglue-descriptor-heaps",
+        "rexglue-dred",
+        "rexglue-dxbc-bounds",
     ] {
         identity.push('\n');
         identity.push_str(&files::hash_file(

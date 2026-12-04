@@ -1,5 +1,14 @@
 use super::temp_dir;
 
+const SAFETY_PATCHES: &[&str] = &[
+    "rexglue-unicode",
+    "rexglue-shader-cancel",
+    "rexglue-readback-lifetime",
+    "rexglue-descriptor-heaps",
+    "rexglue-dred",
+    "rexglue-dxbc-bounds",
+];
+
 #[test]
 #[ignore = "requires the packaged launcher SDK"]
 fn bundled_sdk_installs_with_its_source_kit() {
@@ -13,11 +22,7 @@ fn bundled_sdk_installs_with_its_source_kit() {
         sdk_identity(&kit).unwrap()
     );
     assert_eq!(install_sdk(&kit, temp.path()).unwrap(), sdk);
-    for name in [
-        "rexglue-unicode",
-        "rexglue-shader-cancel",
-        "rexglue-readback-lifetime",
-    ] {
+    for name in SAFETY_PATCHES {
         let patch = kit.join(format!("patches/{name}.patch"));
         let original = std::fs::read(&patch).unwrap();
         let mut changed = original.clone();
@@ -34,11 +39,7 @@ fn sdk_identity_includes_runtime_safety_patches() {
     let temp = temp_dir();
     let kit = lollipop_launcher::packages::extract_kit(temp.path()).unwrap();
     let identity = lollipop_launcher::packages::sdk_identity(&kit).unwrap();
-    for name in [
-        "rexglue-unicode",
-        "rexglue-shader-cancel",
-        "rexglue-readback-lifetime",
-    ] {
+    for name in SAFETY_PATCHES {
         let patch = kit.join(format!("patches/{name}.patch"));
         let original = std::fs::read(&patch).unwrap();
         let mut changed = original.clone();
