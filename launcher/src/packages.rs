@@ -87,6 +87,8 @@ pub fn sdk_identity(kit: &Path) -> Result<String> {
         "rexglue-live-settings",
         "rexglue-input",
         "rexglue-game",
+        "rexglue-unicode",
+        "rexglue-shader-cancel",
     ] {
         identity.push('\n');
         identity.push_str(&files::hash_file(

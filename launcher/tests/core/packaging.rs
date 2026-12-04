@@ -1,6 +1,31 @@
 use super::temp_dir;
 
 #[test]
+#[ignore = "requires the packaged launcher SDK"]
+fn bundled_sdk_installs_with_its_source_kit() {
+    use lollipop_launcher::packages::{extract_kit, install_sdk, sdk_identity};
+
+    let temp = temp_dir();
+    let kit = extract_kit(temp.path()).unwrap();
+    let sdk = install_sdk(&kit, temp.path()).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(sdk.join("lollipop-sdk.id")).unwrap(),
+        sdk_identity(&kit).unwrap()
+    );
+    assert_eq!(install_sdk(&kit, temp.path()).unwrap(), sdk);
+    for name in ["rexglue-unicode", "rexglue-shader-cancel"] {
+        let patch = kit.join(format!("patches/{name}.patch"));
+        let original = std::fs::read(&patch).unwrap();
+        let mut changed = original.clone();
+        changed.push(b'\n');
+        std::fs::write(&patch, changed).unwrap();
+        let destination = temp_dir();
+        assert!(install_sdk(&kit, destination.path()).is_err());
+        std::fs::write(patch, original).unwrap();
+    }
+}
+
+#[test]
 fn bundled_source_kit_excludes_disc_and_generated_code() {
     let temp = temp_dir();
     let kit = lollipop_launcher::packages::extract_kit(temp.path()).unwrap();

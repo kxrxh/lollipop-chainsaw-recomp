@@ -30,6 +30,10 @@ def main(args):
              "--sdk-directory", sdk, "--llvm-directory", tools.clangxx.parent], cwd=root, env=tools.env)
         if not installer.is_file():
             raise RuntimeError("Standalone launcher was not published.")
+        run(["cargo", "test", "--locked", "--release", "--target", "x86_64-pc-windows-msvc",
+             "--target-dir", ROOT / "out/launcher/cargo", "--manifest-path", ROOT / "launcher/Cargo.toml",
+             "--test", "core", "packaging::bundled_sdk_installs_with_its_source_kit", "--", "--ignored"],
+            cwd=root, env=dict(tools.env, LOLLIPOP_BUNDLE_WINDOWS="1"))
         candidates = [path for path in (ROOT / "out/launcher/cargo/x86_64-pc-windows-msvc/release/build").rglob("kit.zip")
                       if any(part.startswith("lollipop-launcher") for part in path.parts)]
         if not candidates:
