@@ -13,7 +13,11 @@ fn bundled_sdk_installs_with_its_source_kit() {
         sdk_identity(&kit).unwrap()
     );
     assert_eq!(install_sdk(&kit, temp.path()).unwrap(), sdk);
-    for name in ["rexglue-unicode", "rexglue-shader-cancel"] {
+    for name in [
+        "rexglue-unicode",
+        "rexglue-shader-cancel",
+        "rexglue-readback-lifetime",
+    ] {
         let patch = kit.join(format!("patches/{name}.patch"));
         let original = std::fs::read(&patch).unwrap();
         let mut changed = original.clone();
@@ -26,11 +30,15 @@ fn bundled_sdk_installs_with_its_source_kit() {
 }
 
 #[test]
-fn sdk_identity_includes_unicode_and_shader_cancellation_patches() {
+fn sdk_identity_includes_runtime_safety_patches() {
     let temp = temp_dir();
     let kit = lollipop_launcher::packages::extract_kit(temp.path()).unwrap();
     let identity = lollipop_launcher::packages::sdk_identity(&kit).unwrap();
-    for name in ["rexglue-unicode", "rexglue-shader-cancel"] {
+    for name in [
+        "rexglue-unicode",
+        "rexglue-shader-cancel",
+        "rexglue-readback-lifetime",
+    ] {
         let patch = kit.join(format!("patches/{name}.patch"));
         let original = std::fs::read(&patch).unwrap();
         let mut changed = original.clone();

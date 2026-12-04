@@ -36,6 +36,7 @@ fn main() {
         "patches/rexglue-game.patch",
         "patches/rexglue-unicode.patch",
         "patches/rexglue-shader-cancel.patch",
+        "patches/rexglue-readback-lifetime.patch",
         "patches/LICENSE.rexglue",
         "patches/LICENSE.libmspack",
         "patches/SSX-RexGlue-LICENSE.txt",

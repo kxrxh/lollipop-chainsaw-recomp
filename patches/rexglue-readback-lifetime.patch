@@ -1,0 +1,60 @@
+diff --git a/include/rex/gpu/readback_lifetime.h b/include/rex/gpu/readback_lifetime.h
+new file mode 100644
+--- /dev/null
++++ b/include/rex/gpu/readback_lifetime.h
+@@ -0,0 +1,14 @@
++#pragma once
++
++#include <cstdint>
++
++namespace rex::gpu {
++
++inline constexpr bool CanEvictReadbackBuffer(uint64_t last_used_frame, uint64_t completed_frame,
++                                             uint64_t eviction_frame_floor, bool over_capacity) {
++  // Frame zero also represents the startup state before any frame has completed.
++  return last_used_frame < completed_frame &&
++         (over_capacity || last_used_frame < eviction_frame_floor);
++}
++
++} // namespace rex::gpu
+diff --git a/src/gpu/xenos/command_processor.h b/src/gpu/xenos/command_processor.h
+--- a/src/gpu/xenos/command_processor.h
++++ b/src/gpu/xenos/command_processor.h
+@@ -26,6 +26,7 @@
+ #include <rex/math.h>
+ #include <rex/setting.h>
+ #include <rex/types.h>
++#include <rex/gpu/readback_lifetime.h>
+ #include <rex/xenos/register.h>
+ #include <rex/xenos/format.h>
+ #include <rex/xenos/packet.h>
+diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/command_processor.cpp
+--- a/src/gpu/xenos/d3d12/command_processor.cpp
++++ b/src/gpu/xenos/d3d12/command_processor.cpp
+@@ -4686,8 +4686,9 @@
+                                        : 0;
+   for (auto it = buffer_map.begin(); it != buffer_map.end();) {
+     ReadbackBuffer& readback = it->second;
+-    bool evict =
+-        buffer_map.size() > kMaxReadbackBuffers || readback.last_used_frame < eviction_frame_floor;
++    const bool evict =
++        CanEvictReadbackBuffer(readback.last_used_frame, frame_completed_, eviction_frame_floor,
++                               buffer_map.size() > kMaxReadbackBuffers);
+     if (!evict) {
+       ++it;
+       continue;
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -4435,8 +4435,9 @@
+   const VkDevice device = vulkan_device->GetDevice();
+   for (auto it = buffer_map.begin(); it != buffer_map.end();) {
+     ReadbackBuffer& readback = it->second;
+-    bool evict =
+-        buffer_map.size() > kMaxReadbackBuffers || readback.last_used_frame < eviction_frame_floor;
++    const bool evict =
++        CanEvictReadbackBuffer(readback.last_used_frame, frame_completed_, eviction_frame_floor,
++                               buffer_map.size() > kMaxReadbackBuffers);
+     if (!evict) {
+       ++it;
+       continue;

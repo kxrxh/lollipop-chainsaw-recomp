@@ -10,6 +10,10 @@ add_executable(lollipop_copy_export_test tests/copy_export_test.cpp)
 target_link_libraries(lollipop_copy_export_test PRIVATE lollipop_host_sdk)
 add_test(NAME lollipop_checkpoint_copy_export COMMAND lollipop_copy_export_test)
 
+add_executable(lollipop_readback_lifetime_test tests/readback_lifetime_test.cpp)
+target_link_libraries(lollipop_readback_lifetime_test PRIVATE lollipop_host_sdk)
+add_test(NAME lollipop_readback_lifetime COMMAND lollipop_readback_lifetime_test)
+
 add_executable(lollipop_imgui_repaint_test tests/imgui_repaint_test.cpp)
 target_link_libraries(lollipop_imgui_repaint_test PRIVATE lollipop_host_sdk)
 add_test(NAME lollipop_imgui_repaint COMMAND lollipop_imgui_repaint_test)
