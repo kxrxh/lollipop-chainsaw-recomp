@@ -7,7 +7,7 @@ import tempfile
 import zipfile
 
 from scripts.build import default_sdk
-from scripts.build_tools import ROOT, WINDOWS, get_build_tools, run
+from scripts.build_tools import ROOT, WINDOWS, executable, get_build_tools, host_tag, run
 
 
 def add_arguments(parser):
@@ -17,24 +17,28 @@ def add_arguments(parser):
 
 
 def main(args):
-    if not WINDOWS:
-        print("Windows player-kit integration requires a Windows host; portable tooling tests run with check.")
+    if host_tag() not in ("win-amd64", "linux-amd64"):
+        print("Player-kit integration runs on x86-64 Windows and Linux.")
         return
     tools = get_build_tools(args.llvm_directory)
     sdk = args.rexglue_directory.resolve().parents[2]
     with tempfile.TemporaryDirectory(prefix="lollipop-path-test-") as temporary:
         root = Path(temporary)
-        installer = root / "launcher output [1]/Lollipop Chainsaw Launcher.exe"
+        installer = root / "launcher output [1]" / executable("Lollipop Chainsaw Launcher")
         # Invoke the public entrypoint from outside the checkout.
         run([sys.executable, ROOT / "tools.py", "launcher", "--package", "--output", installer,
              "--sdk-directory", sdk, "--llvm-directory", tools.clangxx.parent], cwd=root, env=tools.env)
         if not installer.is_file():
             raise RuntimeError("Standalone launcher was not published.")
-        run(["cargo", "test", "--locked", "--release", "--target", "x86_64-pc-windows-msvc",
-             "--target-dir", ROOT / "out/launcher/cargo", "--manifest-path", ROOT / "launcher/Cargo.toml",
-             "--test", "core", "packaging::bundled_sdk_installs_with_its_source_kit", "--", "--ignored"],
-            cwd=root, env=dict(tools.env, LOLLIPOP_BUNDLE_WINDOWS="1"))
-        candidates = [path for path in (ROOT / "out/launcher/cargo/x86_64-pc-windows-msvc/release/build").rglob("kit.zip")
+        if WINDOWS:
+            run(["cargo", "test", "--locked", "--release", "--target", "x86_64-pc-windows-msvc",
+                 "--target-dir", ROOT / "out/launcher/cargo", "--manifest-path", ROOT / "launcher/Cargo.toml",
+                 "--test", "core", "packaging::bundled_sdk_installs_with_its_source_kit", "--", "--ignored"],
+                cwd=root, env=dict(tools.env, LOLLIPOP_BUNDLE_WINDOWS="1"))
+        cargo = ROOT / "out/launcher/cargo"
+        if WINDOWS:
+            cargo /= "x86_64-pc-windows-msvc"
+        candidates = [path for path in (cargo / "release/build").rglob("kit.zip")
                       if any(part.startswith("lollipop-launcher") for part in path.parts)]
         if not candidates:
             raise RuntimeError("The launcher source kit was not generated.")
@@ -57,7 +61,7 @@ def main(args):
              f"-DLOLLIPOP_GENERATED_DIR={args.generated_directory.resolve()}", "-DBUILD_TESTING=OFF", "-DCMAKE_BUILD_TYPE=Release"], env=tools.env)
         targets = run([tools.ninja, "-C", build, "-t", "targets", "all"], env=tools.env, capture=True).stdout
         for target in ("lollipop", "lollipop_shader_tool", "lollipop_dlc_tool"):
-            if not re.search(rf"(?m)^{target}\.exe:", targets):
+            if not re.search(rf"(?m)^{re.escape(executable(target))}:", targets):
                 raise RuntimeError(f"Player build is missing {target}.")
         if re.search(r"(?m)^lollipop_([a-z_]*test|header_check|setup_check)(\.exe)?:", targets):
             raise RuntimeError("Player build includes development targets.")

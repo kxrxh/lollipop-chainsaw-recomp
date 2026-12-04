@@ -2,7 +2,33 @@
 
 A player reported completing the prologue and all six stages on Windows. They saw occasional stutter, some cutscene dialogue drifted out of sync, and a few surfaces flickered in Stage 4. [Playthrough report](https://github.com/kxrxh/lollipop-chainsaw-recomp/issues/6#issuecomment-7075747322) · [Stage 4 report](https://github.com/kxrxh/lollipop-chainsaw-recomp/issues/6#issuecomment-7002269759)
 
-The tested configuration is Windows x64, Direct3D 12 ROV, an i7-10700K, 32 GB of RAM and an RTX 3080 at 2560×1440. Setup requires the [supported Xbox 360 disc](BUILDING.md#supported-game). Linux, macOS, multi-monitor setups and physical controllers have limited or no test coverage.
+The Windows playthrough configuration is Windows x64, Direct3D 12 ROV, an i7-10700K, 32 GB of RAM and an RTX 3080 at 2560×1440. Setup requires the [supported Xbox 360 disc](BUILDING.md#supported-game). Multi-monitor setups, physical controllers and Steam Deck hardware have limited test coverage.
+
+## Native Linux
+
+On x86-64 Linux, use the native Slint launcher and a Vulkan-capable graphics driver. On Ubuntu 24.04, install Clang 20.1.8, CMake, Ninja, GCC 13's C++ headers, Cairo and OpenSSL development files. The [build guide](BUILDING.md#linux-build-dependencies) lists the packages.
+
+1. Download `Lollipop-Chainsaw-Launcher-linux-x86_64`. Enable **Allow executing file as program** in its file properties, or run `chmod +x Lollipop-Chainsaw-Launcher-linux-x86_64`.
+2. Open the launcher, select your supported Xbox 360 ISO, then choose a writable installation folder. **Install game** extracts the disc and builds the Linux executable.
+3. Choose **Play** to use Vulkan. **Prepare shaders** indexes shaders from your disc and replays Vulkan pipelines recorded on this installation. A new effect can compile the first time you see it.
+4. Start subsequent sessions through the launcher's **Play** button. Keep the game executable, its libraries and `pipelines.txt` in the installed build folder.
+
+Native and Proton builds use different executable and pipeline-cache formats. Native setup writes `out/launcher/latest.log` and shader preparation writes `cache/shader-precompile.log`.
+
+Use your GPU's Vulkan driver for play. In an Ubuntu 24.04 virtual machine, Mesa 25.2.8's llvmpipe software driver completed shader preparation but crashed in LLVM while drawing the startup sequence. If your game log names `llvmpipe`, check that the graphics driver is installed and that the game can access the GPU.
+
+## Steam Proton
+
+1. Put the Windows release launcher in a writable folder on your Linux filesystem. In Steam, choose **Games → Add a Non-Steam Game** and browse to the launcher `.exe`.
+2. Open that entry's **Properties → Compatibility**, enable **Force the use of a specific Steam Play compatibility tool**, and select Proton 11.
+3. Start the launcher from Steam. Select your Xbox 360 ISO and an empty folder on Proton's `C:` drive, such as `C:\Games\Lollipop`. You can browse to the ISO on `Z:`. Wine can present Linux mount points as folder links, which the installer rejects as destinations. For an existing installation, use **Locate game** and select the folder containing `game/`, `user/` and `out/`.
+4. Choose **Manage game → Prepare shaders** or **Play**. Preparing the bundled pipelines requires a Vulkan driver that exposes D3D12 rasterizer-ordered views through vkd3d-proton. The launcher can use software rendering independently of the game.
+
+Use the same launcher Steam entry for subsequent launches, then choose **Play**. The launcher supplies the installation's game, save and shader-cache paths.
+
+If clicking a launcher button closes the window under Proton 11, set the launcher's **Properties → General → Launch Options** to `WINEDLLOVERRIDES="tabtip.exe=" %command%` and restart it. This disables Wine's touch-keyboard helper for that shortcut.
+
+For diagnostics, set the Steam entry's launch options to `PROTON_LOG=1 %command%`. Include the Proton version, GPU and driver along with the failing action's log. Setup writes `out/launcher/latest.log`, shader preparation writes `cache/shader-precompile.log`, and Proton writes `steam-<appid>.log` in your home directory by default. [Proton runtime options](https://github.com/ValveSoftware/Proton#runtime-config-options)
 
 ## Known issues
 
@@ -12,7 +38,7 @@ The tested configuration is Windows x64, Direct3D 12 ROV, an i7-10700K, 32 GB of
 
 ## Gameplay problems
 
-For setup, disc import or compiler errors, see [setup and build problems](BUILDING.md#setup-and-build-problems). For a gameplay issue, include your game version, GPU, frame-rate limit, render resolution, and the steps that trigger it. Game logs are in `out/build/win-amd64-release/logs/` under the installation folder.
+For setup, disc import or compiler errors, see [setup and build problems](BUILDING.md#setup-and-build-problems). For a gameplay issue, include your game version, GPU, frame-rate limit, render resolution, and the steps that trigger it. After a crash, open the `logs` folder inside your installation folder and attach `lollipop.log` before launching again. This location applies to launcher Play and `python tools.py run` on Windows, Linux and Proton. Older releases keep game logs under `out/build/win-amd64-release/logs/` on Windows and Proton or `out/build/linux-amd64-release/logs/` on native Linux.
 
 ### Shader preparation
 
@@ -21,9 +47,9 @@ Choosing **Cancel**, pressing **Escape**, or closing the preparation window stop
 
 ### Shader coverage
 
-The inventory includes effects from all seven stages, including boss transformations, Juliet’s unlockable finishers and barrel explosions, with additional coverage for gym, barn, water and driving scenes. Other moves, outfits and effects can still compile during play.
+The bundled D3D12 pipeline inventory includes effects from all seven stages, including boss transformations, Juliet’s unlockable finishers and barrel explosions, with additional coverage for gym, barn, water and driving scenes. Other moves, outfits and effects can still compile during play.
 
-To report a hitch, close the game and run this command from the installation folder. Replace the quoted text with the stage and effect you saw.
+To report a D3D12 hitch, close the game and run this command from the installation folder. Replace the quoted text with the stage and effect you saw.
 
 ```powershell
 ./out/build/win-amd64-release/lollipop_shader_tool.exe collect cache stage-pipelines.txt "Stage 5, exploding barrel"
@@ -33,10 +59,10 @@ Attach `stage-pipelines.txt` to the issue. On older installations without the to
 
 ### Shader preparation fails
 
-Check `cache/shader-precompile.log` after using **Prepare shaders**. Preparation requires D3D12 ROV and shader storage. To test from a source checkout, choose an unused cache directory so your existing cache stays intact.
+Check `cache/shader-precompile.log` after using **Prepare shaders**. Enable shader storage. The Windows build uses D3D12 ROV and the native Linux build uses Vulkan. To test from a source checkout, choose an unused cache directory so your existing cache stays intact.
 
 ```powershell
-python tools.py run --cache-directory out/cache-check --precompile-shaders -- --render_target_path_d3d12=rov --store_shaders=true
+python tools.py run --cache-directory out/cache-check --precompile-shaders -- --store_shaders=true
 ```
 
 ### Graphics crash or slow scenes

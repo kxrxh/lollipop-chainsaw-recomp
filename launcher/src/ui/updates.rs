@@ -22,6 +22,10 @@ pub(super) fn set_notes(window: &MainWindow, markdown: &str) {
 }
 
 pub(super) fn check_release(window: &MainWindow, tx: &mpsc::Sender<Event>) {
+    if crate::platform::managed() {
+        window.set_update_status(crate::platform::MANAGED_UPDATES.into());
+        return;
+    }
     if window.get_checking() || window.get_busy() {
         return;
     }

@@ -4,9 +4,10 @@ mod launch;
 
 use build::build_game;
 pub use build::{configure_options, manifest};
+pub(crate) use installation::build_complete;
 pub use installation::{
-    IDENTITY, can_update, initialize, install_launcher, publish, ready, recover, stage,
-    validate_game,
+    IDENTITY, build_state, can_update, initialize, install_launcher, publish, ready, recover,
+    stage, validate_game,
 };
 use launch::play_game;
 
@@ -20,11 +21,20 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(not(target_os = "linux"))]
 const DISC: Package = Package {
     name: "Disc",
     url: "https://github.com/XboxDev/extract-xiso/releases/download/build-202609111233/extract-xiso-Win64_Release.zip",
     hash: "fc891dfa72f08e3838a2f8b7ec34a8e4d61678da1cc8fee879677f00bf114ce3",
     file: "artifacts/extract-xiso.exe",
+};
+
+#[cfg(target_os = "linux")]
+const DISC: Package = Package {
+    name: "Disc",
+    url: "https://github.com/XboxDev/extract-xiso/releases/download/build-202609111233/extract-xiso_Linux.zip",
+    hash: "c4b9fbf86b57c74d07fb643522740ae82034d8280ccde24528752cd1cb0b798d",
+    file: "extract-xiso",
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -52,10 +62,9 @@ pub fn run(
         );
     } else if !play {
         ensure!(
-            source.is_some_and(
-                |p| p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("iso"))
-            ),
-            "Choose an Xbox 360 ISO file to install."
+            source.is_some_and(|p| p.is_dir()
+                || p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("iso"))),
+            "Choose an Xbox 360 ISO or extracted game folder to install."
         );
         initialize(destination)?;
     } else {
@@ -73,10 +82,14 @@ pub fn run(
             recover(destination)?;
             had_playable = ready(destination);
         }
-        let cache = destination.join("out/tools/packages");
+        let cache = destination.join(if platform::managed() {
+            "cache/tools/packages"
+        } else {
+            "out/tools/packages"
+        });
         if play {
             let build = platform::build_directory(destination);
-            if !platform::runtime_available(&build) {
+            if cfg!(windows) && !platform::runtime_available(&build) {
                 let system = std::env::var_os("SystemRoot")
                     .map(PathBuf::from)
                     .unwrap_or_else(|| PathBuf::from("C:/Windows"))
@@ -94,7 +107,15 @@ pub fn run(
             }
             return play_game(&mut tools, destination, matches!(action, Action::Shaders));
         }
-        let pending = destination.join("out/launcher/setup.pending");
+        #[cfg(feature = "main-source")]
+        let main_kit = if platform::managed() {
+            kit.to_owned()
+        } else {
+            packages::download_main_kit(kit, &tools, destination)?
+        };
+        #[cfg(feature = "main-source")]
+        let kit = main_kit.as_path();
+        let pending = build_state(destination).join("setup.pending");
         files::atomic_write(&pending, if repair { b"Updating" } else { b"Installing" })?;
         tools.report(
             "Preparing game tools",
@@ -116,25 +137,53 @@ pub fn run(
         );
         if !game.exists() {
             let source = source.context("Choose an Xbox 360 ISO file to import.")?;
-            let extractor = tools.get(&DISC, &cache, None)?;
-            packages::copy_runtime(
-                &runtime,
-                extractor.parent().context("Missing extractor directory")?,
-            )?;
-            let import = destination.join(format!("import-{}", uuid::Uuid::new_v4().simple()));
-            tools.run(
-                &extractor,
-                destination,
-                &[
-                    "-x".into(),
-                    "-s".into(),
-                    "-d".into(),
-                    import.to_string_lossy().into_owned(),
-                    source.to_string_lossy().into_owned(),
-                ],
-                "Extracting disc",
-            )?;
-            validate_game(&import)?;
+            if source.is_dir() {
+                validate_game(source)?;
+                let source = platform::canonical_path(source)?;
+                let data = platform::canonical_path(destination)?;
+                ensure!(
+                    !data.starts_with(&source) && !source.starts_with(&data),
+                    "Choose separate folders for the game copy and its data."
+                );
+            }
+            let import = destination.join("cache/disc-import");
+            files::no_links(&import)?;
+            if import.exists() {
+                fs::remove_dir_all(&import)?;
+            }
+            fs::create_dir_all(import.parent().context("Missing import directory")?)?;
+            if source.is_dir() {
+                files::sync_kit(source, &import)?;
+            } else {
+                let extractor = tools.get(&DISC, &cache, None)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::set_permissions(&extractor, fs::Permissions::from_mode(0o755))?;
+                }
+                #[cfg(windows)]
+                packages::copy_runtime(
+                    &runtime,
+                    extractor.parent().context("Missing extractor directory")?,
+                )?;
+                tools.run(
+                    &extractor,
+                    destination,
+                    &[
+                        "-x".into(),
+                        "-s".into(),
+                        "-d".into(),
+                        import.to_string_lossy().into_owned(),
+                        source.to_string_lossy().into_owned(),
+                    ],
+                    "Extracting disc",
+                )?;
+            }
+            validate_game(&import).inspect_err(|error| {
+                if platform::managed() {
+                    println!("wrong-input game {error}");
+                }
+            })?;
             fs::rename(import, &game)?;
         }
         validate_game(&game)?;
@@ -146,12 +195,15 @@ pub fn run(
         let toolchain = toolchain::prepare(&mut tools, &cache, destination, &runtime)?;
         tools.report(
             "Building your game",
-            "Step 4 of 4 / Compiling your Windows game.",
+            "Step 4 of 4 / Compiling your game.",
             -1,
         );
         build_game(&tools, kit, destination, &sdk, &toolchain)?;
+        #[cfg(windows)]
         packages::copy_runtime(&runtime, &stage(destination))?;
-        install_launcher(executable, destination)?;
+        if !platform::managed() {
+            install_launcher(executable, destination)?;
+        }
         publish(destination, had_playable)?;
         tools.report("Installation complete", "Ready to play", 100);
         Ok(())
@@ -161,11 +213,11 @@ pub fn run(
         if repair
             && had_playable
             && platform::build_directory(destination)
-                .join("lollipop.exe")
+                .join(platform::executable("lollipop"))
                 .is_file()
-            && !destination.join("out/launcher/publish.pending").is_file()
+            && !build_state(destination).join("publish.pending").is_file()
         {
-            let _ = fs::remove_file(destination.join("out/launcher/setup.pending"));
+            let _ = fs::remove_file(build_state(destination).join("setup.pending"));
         }
     }
     result

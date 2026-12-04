@@ -6,7 +6,12 @@ use std::{
 };
 
 include!(concat!(env!("OUT_DIR"), "/payload.rs"));
+#[cfg(feature = "main-source")]
+mod main_source;
+#[cfg(feature = "main-source")]
+pub use main_source::download_main_kit;
 pub const SDK_COMMIT: &str = "a3e1d82678ca20d68d4837a8e9ee4652ff073745";
+#[cfg(not(target_os = "linux"))]
 pub const RUNTIME: &[&str] = &[
     "rexapp.dll",
     "rexapu.dll",
@@ -28,6 +33,26 @@ pub const RUNTIME: &[&str] = &[
     "rexxbdm.dll",
     "SDL3.dll",
 ];
+#[cfg(target_os = "linux")]
+pub const RUNTIME: &[&str] = &[
+    "librexapp.so",
+    "librexapu.so",
+    "librexapu-sdl3.so",
+    "librexbase.so",
+    "librexfilesystem.so",
+    "librexgpu.so",
+    "librexgpu-xenos-null.so",
+    "librexgpu-xenos-vulkan.so",
+    "librexhid.so",
+    "librexhid-sdl3.so",
+    "librexkernel.so",
+    "librexppc.so",
+    "librexui.so",
+    "librexui-sdl3.so",
+    "librexxam.so",
+    "librexxbdm.so",
+    "libSDL3.so.0",
+];
 pub const CPP_RUNTIME: &[&str] = &[
     "msvcp140.dll",
     "msvcp140_1.dll",
@@ -39,6 +64,7 @@ pub const CPP_RUNTIME: &[&str] = &[
     "vcruntime140_threads.dll",
     "concrt140.dll",
 ];
+#[cfg(not(target_os = "linux"))]
 const REQUIRED: &[&str] = &[
     "lollipop-sdk.id",
     "bin/rexglue.exe",
@@ -58,6 +84,16 @@ const REQUIRED: &[&str] = &[
     "lib/cmake/rexglue/rexglueModules-Release.cmake",
     "cmake/SDL3Config.cmake",
     "cmake/SDL3sharedTargets-release.cmake",
+    "licenses/rexglue/LICENSE",
+    "licenses/SOURCES.txt",
+];
+
+#[cfg(target_os = "linux")]
+const REQUIRED: &[&str] = &[
+    "lollipop-sdk.id",
+    "bin/rexglue",
+    "include/rex/app/title_app.h",
+    "lib/cmake/rexglue/rexglueConfig.cmake",
     "licenses/rexglue/LICENSE",
     "licenses/SOURCES.txt",
 ];
@@ -101,9 +137,14 @@ pub fn sdk_identity(kit: &Path) -> Result<String> {
 fn validate_sdk(path: &Path, identity: &str) -> Result<()> {
     ensure!(
         REQUIRED.iter().all(|name| path.join(name).is_file())
-            && RUNTIME
-                .iter()
-                .all(|name| path.join("bin").join(name).is_file()),
+            && RUNTIME.iter().all(|name| path
+                .join(if cfg!(target_os = "linux") {
+                    "lib"
+                } else {
+                    "bin"
+                })
+                .join(name)
+                .is_file()),
         "The bundled SDK is incomplete. Use a complete launcher download."
     );
     ensure!(
@@ -118,7 +159,11 @@ pub fn install_sdk(kit: &Path, destination: &Path) -> Result<PathBuf> {
         !SDK.is_empty(),
         "This launcher was built without the bundled game tools. Download the packaged launcher release to install or repair the game."
     );
-    let cache = destination.join("out/tools/sdk");
+    let cache = destination.join(if crate::platform::managed() {
+        "cache/tools/sdk"
+    } else {
+        "out/tools/sdk"
+    });
     files::no_links(&cache)?;
     fs::create_dir_all(&cache)?;
     let folder = cache.join(&files::hash(SDK)[..16]);
@@ -136,6 +181,14 @@ pub fn install_sdk(kit: &Path, destination: &Path) -> Result<PathBuf> {
     let stage = tempfile::tempdir_in(&cache)?;
     files::extract_zip(SDK, stage.path())?;
     validate_sdk(stage.path(), &identity)?;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(
+            stage.path().join("bin/rexglue"),
+            fs::Permissions::from_mode(0o755),
+        )?;
+    }
     files::move_directory(stage.path(), &folder)?;
     Ok(folder)
 }

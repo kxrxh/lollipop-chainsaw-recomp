@@ -146,7 +146,9 @@ export component MainWindow inherits Window {
     property <int> help-topic: 0;
     in property <bool> busy;
     in property <bool> checking;
+    in property <bool> windows-tools;
     in property <bool> game-supported;
+    in property <bool> managed-updates;
     in property <bool> ready;
     in property <bool> repairable;
     in property <bool> shaders-available;
@@ -274,9 +276,9 @@ export component MainWindow inherits Window {
                             ActionButton { text: root.iso-name; accessible-name: "Choose Xbox 360 disc image"; trailing-text: "Browse"; elide: true; horizontal-stretch: 1; enabled: root.interactive && root.game-supported; clicked => { root.action("choose-iso"); } }
                         }
                     }
-                    if !root.ready: CheckBox { text: "Add a desktop shortcut"; checked <=> root.desktop-shortcut; enabled: root.interactive && root.game-supported; }
+                    if !root.ready && !root.managed-updates: CheckBox { text: "Add a desktop shortcut"; checked <=> root.desktop-shortcut; enabled: root.interactive && root.game-supported; }
                     if !root.ready && !root.repairable: VerticalLayout { spacing: 10px;
-                        if root.game-supported: StyledText { text: @markdown("Installing accepts the [C++ tools](https://visualstudio.microsoft.com/license-terms/vs2022-ga-diagnosticbuildtools/) and [Windows SDK](https://aka.ms/WinSDKLicense) terms."); default-color: #bdb3c4; link-color: #ffb2d4; default-font-size: 12px; default-font-family: "Inter"; link-clicked(url) => { root.web-link(url); } }
+                        if root.windows-tools: StyledText { text: @markdown("Installing accepts the [C++ tools](https://visualstudio.microsoft.com/license-terms/vs2022-ga-diagnosticbuildtools/) and [Windows SDK](https://aka.ms/WinSDKLicense) terms."); default-color: #bdb3c4; link-color: #ffb2d4; default-font-size: 12px; default-font-family: "Inter"; link-clicked(url) => { root.web-link(url); } }
                         HorizontalLayout { alignment: start; ActionButton { text: root.setup-details ? "Hide setup details" : "Setup details"; compact: true; quiet: true; enabled: root.interactive; clicked => { root.setup-details = !root.setup-details; } } }
                         if root.setup-details: BodyText { text: "Use the original Xbox 360 disc: media ID 31BE13D9, version 0.0.0.2. Setup builds the game locally and downloads missing tools into the game folder. No system components or administrator access are needed."; }
                     }
@@ -285,7 +287,7 @@ export component MainWindow inherits Window {
                         Rectangle { height: 1px; background: #5b4b5b50; }
                         ActionRow { title: "Smoother gameplay"; hint: "Optional. Cache shaders in the background to reduce stutter."; action-text: "Prepare shaders"; enabled: root.interactive && root.shaders-available && root.game-supported; clicked => { root.action("shaders"); } }
                         Rectangle { height: 1px; background: #5b4b5b50; }
-                        ActionRow { title: "Launch from your desktop"; hint: "Create a shortcut that opens this game in the launcher."; action-text: "Create shortcut"; action-name: "Desktop shortcut"; enabled: root.interactive && root.game-supported; clicked => { root.action("shortcut"); } }
+                        if !root.managed-updates: ActionRow { title: "Launch from your desktop"; hint: "Create a shortcut that opens this game in the launcher."; action-text: "Create shortcut"; action-name: "Desktop shortcut"; enabled: root.interactive && root.game-supported; clicked => { root.action("shortcut"); } }
                     }
                 } }
             }
@@ -354,9 +356,10 @@ export component MainWindow inherits Window {
                 width: min(parent.width, 960px); height: min(parent.height, 416px);
                 background: #12141cf2; border-radius: 16px;
                 ScrollView { VerticalLayout { alignment: start; padding: 24px; spacing: 12px;
+                    if root.managed-updates: BodyText { text: "RecompLauncher keeps this up to date. Use Set Up Again there to rebuild."; }
                     Rectangle { height: 40px; background: transparent;
                         updates-title := PageTitle { x: 0px; y: 0px; width: parent.width - 184px; height: parent.height; text: "Updates"; vertical-alignment: center; }
-                        ActionButton { x: parent.width - self.width; width: 160px; height: 40px; text: root.checking ? "Checking…" : "Check for updates"; enabled: root.interactive && !root.checking; clicked => { root.action("check-updates"); } }
+                        if !root.managed-updates: ActionButton { x: parent.width - self.width; width: 160px; height: 40px; text: root.checking ? "Checking…" : "Check for updates"; enabled: root.interactive && !root.checking; clicked => { root.action("check-updates"); } }
                     }
                     VerticalLayout { spacing: 0px;
                         ActionRow {
@@ -365,7 +368,7 @@ export component MainWindow inherits Window {
                             hint: root.checking ? "Checking for a new release…" : root.update-status;
                             action-text: root.game-supported ? "Update launcher" : "Coming soon";
                             action-name: "Update launcher";
-                            enabled: root.interactive && !root.checking && root.game-supported;
+                            enabled: root.interactive && !root.checking && root.game-supported && !root.managed-updates;
                             primary: root.update-badge && root.game-supported;
                             clicked => { root.action("update-launcher"); }
                         }
@@ -375,7 +378,7 @@ export component MainWindow inherits Window {
                             version: root.ready || root.repairable ? "Installed version: " + root.installed-version : "Not installed";
                             hint: !root.game-supported ? "Requires the native game port." : !root.ready && !root.repairable ? "Available version: " + root.game-version : !root.repairable ? "Locate an installation created by this launcher to update it." : root.update-badge ? "Update the launcher first to get the latest game version." : root.game-update-available ? "Update available: " + root.game-version : root.installed-version == root.game-version ? "Up to date" : "Bundled version: " + root.game-version;
                             action-text: root.game-update-available ? "Update game" : "Repair game";
-                            enabled: root.interactive && root.game-supported && root.repairable;
+                            enabled: root.interactive && root.game-supported && root.repairable && !root.managed-updates;
                             primary: root.game-update-available && root.repairable && root.game-supported;
                             clicked => { root.action("repair"); }
                         }

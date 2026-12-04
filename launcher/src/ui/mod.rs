@@ -67,6 +67,9 @@ pub struct Controller {
 }
 
 fn default_data(executable: &Path) -> PathBuf {
+    if let Some(data) = platform::data_directory() {
+        return data.join("cache/launcher");
+    }
     #[cfg(windows)]
     {
         executable
@@ -97,11 +100,24 @@ pub fn create(
     location_file: Option<PathBuf>,
     check_updates: bool,
 ) -> Result<Controller> {
+    if let Some(data) = platform::data_directory() {
+        anyhow::ensure!(
+            data.is_absolute(),
+            "The data folder must be an absolute path."
+        );
+        crate::files::no_links(&data)?;
+        crate::game::initialize(&data)?;
+    }
     let executable = platform::canonical_path(&executable).unwrap_or(executable);
     let window = MainWindow::new()?;
+    window.set_windows_tools(cfg!(windows));
     window.set_game_supported(platform::GAME_AVAILABLE);
+    window.set_managed_updates(platform::managed());
     window.set_game_version(releases::GAME_VERSION.trim().into());
     window.set_launcher_version(releases::LAUNCHER_VERSION.trim().into());
+    #[cfg(feature = "main-source")]
+    window
+        .set_launcher_version(format!("{} (main test)", releases::LAUNCHER_VERSION.trim()).into());
     let data = location_file
         .as_ref()
         .and_then(|p| p.parent())
@@ -112,7 +128,9 @@ pub fn create(
         .parent()
         .filter(|p| game::ready(p) || game::can_update(p))
         .map(Path::to_owned);
-    let destination = installed.or_else(|| files::load_location(&location));
+    let destination = platform::data_directory()
+        .or(installed)
+        .or_else(|| files::load_location(&location));
     let destination = destination.map(|path| platform::canonical_path(&path).unwrap_or(path));
     let state = Rc::new(RefCell::new(State {
         executable,

@@ -15,7 +15,7 @@ fn release_assets_require_exact_github_url_size_and_digest() {
     let mut release = lollipop_launcher::releases::Release {
         tag: "v0.2.16".into(),
         assets: vec![lollipop_launcher::releases::Asset {
-            name: "Lollipop-Chainsaw-Launcher.exe".into(),
+            name: releases::LAUNCHER_ASSET.into(),
             url: "https://evil.invalid/launcher.exe".into(),
             digest: Some(format!("sha256:{}", "a".repeat(64))),
             size: 100,
@@ -23,7 +23,10 @@ fn release_assets_require_exact_github_url_size_and_digest() {
         ..Default::default()
     };
     assert!(lollipop_launcher::releases::launcher_asset(&release).is_err());
-    release.assets[0].url = "https://github.com/kxrxh/lollipop-chainsaw-recomp/releases/download/v0.2.16/Lollipop-Chainsaw-Launcher.exe".into();
+    release.assets[0].url = format!(
+        "https://github.com/kxrxh/lollipop-chainsaw-recomp/releases/download/v0.2.16/{}",
+        releases::LAUNCHER_ASSET
+    );
     assert!(lollipop_launcher::releases::launcher_asset(&release).is_ok());
     release.assets[0].digest = None;
     assert!(lollipop_launcher::releases::launcher_asset(&release).is_err());

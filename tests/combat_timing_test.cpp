@@ -7,9 +7,9 @@
 #include <iostream>
 #include <limits>
 #include <rex/memory.h>
+#include <rex/memory/virtual_memory.h>
 #include <stdexcept>
 #include <string_view>
-#include <windows.h>
 
 namespace {
 void check(bool value, const char* message) {
@@ -17,19 +17,25 @@ void check(bool value, const char* message) {
     throw std::runtime_error(message);
 }
 struct guest_memory {
-  uint8_t* base =
-      static_cast<uint8_t*>(VirtualAlloc(nullptr, 0xC0000000ull, MEM_RESERVE, PAGE_NOACCESS));
+  uint8_t* base = static_cast<uint8_t*>(
+      rex::memory::AllocFixed(nullptr, 0xC0000000ull, rex::memory::AllocationType::kReserve,
+                              rex::memory::PageAccess::kNoAccess));
   ~guest_memory() {
     if (base)
-      VirtualFree(base, 0, MEM_RELEASE);
+      rex::memory::DeallocFixed(base, 0xC0000000ull, rex::memory::DeallocationType::kRelease);
   }
 };
 } // namespace
 
 int main() try {
   guest_memory memory;
-  check(memory.base && VirtualAlloc(memory.base + 0x10000, 0x10000, MEM_COMMIT, PAGE_READWRITE) &&
-            VirtualAlloc(memory.base + 0x83367000, 4096, MEM_COMMIT, PAGE_READWRITE),
+  check(memory.base &&
+            rex::memory::AllocFixed(memory.base + 0x10000, 0x10000,
+                                    rex::memory::AllocationType::kCommit,
+                                    rex::memory::PageAccess::kReadWrite) &&
+            rex::memory::AllocFixed(memory.base + 0x83367000, 4096,
+                                    rex::memory::AllocationType::kCommit,
+                                    rex::memory::PageAccess::kReadWrite),
         "Allocate synthetic guest objects and name table");
   const auto put = [&](uint32_t address, auto value) {
     rex::memory::store_and_swap(memory.base + address, value);

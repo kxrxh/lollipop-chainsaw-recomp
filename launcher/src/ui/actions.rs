@@ -13,6 +13,10 @@ use std::{
 };
 
 pub(super) fn handle(window: &MainWindow, state: &mut State, name: &str, tx: &mpsc::Sender<Event>) {
+    if platform::managed() && matches!(name, "update-launcher" | "check-updates" | "shortcut") {
+        window.set_update_detail(platform::MANAGED_UPDATES.into());
+        return;
+    }
     if window.get_busy()
         || window.get_release_notes_open()
         || (window.get_help_open() && name != "notices")
@@ -44,13 +48,6 @@ pub(super) fn handle(window: &MainWindow, state: &mut State, name: &str, tx: &mp
                 fail(window, state, &e.to_string());
                 return;
             }
-            if !save_settings(window, state) {
-                return;
-            }
-            let Some(destination) = state.destination.clone() else {
-                fail(window, state, "Choose a game folder first.");
-                return;
-            };
             let action = if name == "shaders" {
                 game::Action::Shaders
             } else if name == "repair" || window.get_repairable() && !window.get_ready() {
@@ -60,7 +57,20 @@ pub(super) fn handle(window: &MainWindow, state: &mut State, name: &str, tx: &mp
             } else {
                 game::Action::Install
             };
-            let shortcut = window.get_desktop_shortcut()
+            if platform::managed() && matches!(action, game::Action::Install | game::Action::Repair)
+            {
+                fail(window, state, platform::MANAGED_UPDATES);
+                return;
+            }
+            if !save_settings(window, state) {
+                return;
+            }
+            let Some(destination) = state.destination.clone() else {
+                fail(window, state, "Choose a game folder first.");
+                return;
+            };
+            let shortcut = !platform::managed()
+                && window.get_desktop_shortcut()
                 && (matches!(action, game::Action::Install)
                     || matches!(action, game::Action::Repair) && !window.get_ready());
             begin(

@@ -5,9 +5,19 @@ from the repository folder, or pass the full path to `tools.py` from any directo
 Use `python3` instead of `python` where that is your interpreter's name.
 For installation and play instructions, see the [README](../README.md).
 
-The tooling runs on Windows, Linux and macOS. The playable game currently requires
-Windows x64: the native game APIs, renderer and player tool bundles still need a
-Linux/macOS port. The Rust launcher can be built on all three platforms.
+The Windows and x86-64 Linux launchers build the game for their respective platforms.
+Linux players can also run the Windows version through [Steam Proton](COMPATIBILITY.md#steam-proton).
+The macOS launcher supports browsing and settings management.
+
+## Linux build dependencies
+
+On Ubuntu 24.04, install Clang 20 and LLD 20 from the [LLVM package repository](https://apt.llvm.org/). Native player setup also needs CMake 3.25 or newer, Ninja, GCC 13's C++ standard library headers, pkg-config, Cairo and OpenSSL development files. Install your GPU vendor's Vulkan driver and the XKB X11 runtime for X11 desktop sessions.
+
+```sh
+sudo apt install clang-20 lld-20 cmake ninja-build g++-13 pkg-config libcairo2-dev libssl-dev libvulkan-dev libxkbcommon-x11-0
+```
+
+To build the SDK and launcher from source, also install the [SDK's Linux build dependencies](https://github.com/rexglue/rexglue-sdk/blob/v0.11.0/.github/actions/setup-toolchain/action.yml) and Rust 1.95 or newer. When Clang is installed with a versioned name, pass `--llvm-directory /usr/lib/llvm-20` to `tools.py sdk` and `tools.py build`.
 
 ## Build the launcher
 
@@ -20,12 +30,21 @@ Install Rust 1.95 or newer with Cargo and the platform's native build tools.
 For a Windows player package, run the commands above with the MSVC Rust toolchain.
 Output: `out/launcher/Lollipop Chainsaw Launcher.exe`, containing the patched
 ReXGlue SDK, runtime DLLs, minimal LLVM 20.1.8, source kit and dependency notices.
-Players do not need Visual Studio, LLVM, Rust, Python or .NET installed.
+Windows players do not need Visual Studio, LLVM, Rust, Python or .NET installed.
+On x86-64 Linux, the same packaging command bundles the native SDK and source kit into `out/launcher/Lollipop-Chainsaw-Launcher-linux-x86_64`. Player setup uses the system compiler, CMake and Ninja.
 
 Cargo dependencies are recorded in `launcher/Cargo.lock`. Pass
 `--sdk-directory <folder>` for an existing patched SDK, or
 `--llvm-directory <LLVM bin or root>` if LLVM is not on PATH.
 The SDK's patch identity must match the game sources.
+
+For a Proton test launcher that downloads GitHub `main` on each install or repair,
+add `--main-source` to `python tools.py launcher --package`. The launcher resolves
+`main` to an exact commit, checks its SDK patches against the bundled tools, and
+records `github-main-commit.txt` beside the installed game executable. Play and
+shader preparation reuse the installed build. If `main` changes its SDK patches,
+rebuild the SDK and test launcher before updating the game. Keep this test launcher
+during testing; a stable launcher update replaces it with the release build.
 
 For development on Windows, Linux or macOS:
 
@@ -53,8 +72,8 @@ OpenGL renderer for transparent window corners and native file dialogs. Headless
 checks use the software renderer.
 
 Development builds omit the SDK and compiler payloads. Installing or repairing a
-Windows game requires the packaged launcher produced by `python tools.py launcher --package`.
-Linux/macOS can navigate the launcher, read releases and manage an existing settings
+game requires the packaged launcher produced by `python tools.py launcher --package`.
+The macOS launcher can navigate the UI, read releases and manage an existing settings
 profile; game installation, Play, shaders, DLC installation, shortcuts and launcher
 self-update remain unavailable until native game tools and release packages exist.
 
@@ -86,7 +105,7 @@ Setup extracts the bundled SDK into `out/tools/sdk/<archive hash>/` and reuses i
 on repair. It compiles the game locally from your disc; Git and an SDK build are
 not required. The launcher contains no game files or generated translations.
 
-Compatible installed tools are reused. Bundled LLVM is extracted into
+The Windows launcher reuses compatible installed tools. Bundled LLVM is extracted into
 `out/tools/packages/` by the Rust launcher, without requiring
 `tar.exe` or `xz` on the player's computer. Missing CMake, Ninja, Microsoft C++
 headers/libraries and Windows SDK files are downloaded there from pinned official
@@ -140,7 +159,8 @@ spoken-language recordings.
 ### Requirements
 
 - Python 3.10 or newer and Git on PATH.
-- Visual Studio 2022 Build Tools: x64 C++ tools, Windows SDK, CMake and Ninja.
+- On Windows, Visual Studio 2022 Build Tools with x64 C++ tools, Windows SDK, CMake and Ninja.
+- On Linux, the [native Linux build dependencies](#linux-build-dependencies).
 - [LLVM 20.1.8](https://github.com/llvm/llvm-project/releases/tag/llvmorg-20.1.8).
 - The supported disc files.
 
@@ -179,8 +199,8 @@ python tools.py run
 
 The SDK script downloads ReXGlue 0.11.0 at
 `a3e1d82678ca20d68d4837a8e9ee4652ff073745`, applies the patches in `patches/`,
-and installs to `out/sdk-0.11.0/`. It fetches the pinned Vulkan 1.4.313 headers
-and Vulkan Memory Allocator 3.3.0 for the Windows SDK build. The new
+and installs to `out/sdk-0.11.0/` on Windows or `out/sdk-0.11.0-linux-amd64/` on Linux. It fetches the pinned Vulkan 1.4.313 headers
+and Vulkan Memory Allocator 3.3.0 for the SDK build. The new
 versioned SDK source, build and install directories leave earlier checkouts
 and caches intact. `python tools.py build` validates the executable, updates generated
 C++, builds changed sources and runs CTest. Unchanged translations and compiled
@@ -191,7 +211,6 @@ Start the game through **Lollipop Chainsaw Launcher → Play**. Opening the game
 executable without a game path displays instructions to use the launcher.
 For source development, `python tools.py run` supplies the game, save and cache
 paths; custom runtime arguments remain supported.
-
 Windows game executables and helper tools use UTF-8 for paths, including accented
 characters, non-Latin scripts and emoji. This requires Windows 10 version 1903 or
 newer; no change to the Windows system locale is needed.
@@ -230,6 +249,49 @@ with the chosen paths into its build directory.
 
 ## Files and logs
 
+### RecompLauncher
+
+`python tools.py launcher --package` also creates a portable Windows ZIP or Linux
+tarball containing `recomplauncher.json` beside the launcher. Publish that archive
+with each release. Keep the existing standalone launcher download for users of
+older launchers' built-in updater. Linux setup has the same native build
+requirements described in [Compatibility](COMPATIBILITY.md#native-linux).
+
+The release program supports these windowless commands (paths must be absolute):
+
+```sh
+lollipop-launcher --prepare --data="/path/to/recompdata" --game="/path/to/game.iso"
+lollipop-launcher --play --data="/path/to/recompdata"
+```
+
+On Windows use `"Lollipop Chainsaw Launcher.exe"`. `--game` also accepts an
+extracted folder with `default.xex`, `AshGame/` and `Engine/`. Preparation checks the
+same executable hashes as ordinary setup and emits UTF-8 `progress` lines. It
+reuses the imported game on updates; omit `--game` when the original is gone.
+A current build exits with `progress 1 Already built`. Changing to a different
+copy requires a new data folder. `RECOMPLAUNCHER_DATA` supplies the default data
+folder for these commands and for the normal launcher UI.
+
+Windows builds additionally require `--accept-msvc-license` and
+`--accept-windows-sdk-license`, after accepting the
+[Microsoft C++ tools](https://visualstudio.microsoft.com/license-terms/vs2022-ga-diagnosticbuildtools/)
+and [Windows SDK](https://aka.ms/WinSDKLicense) terms. RecompLauncher presents both
+as required Windows-only setup options. A current build needs neither flag.
+
+All writable paths are beneath that folder, on both Windows and Linux: `user/`
+holds saves and `pc-settings.toml`, `cache/` holds shaders, unpacked tools and the
+source kit, `logs/lollipop.log` is the game log, and `out/launcher/latest.log` is
+the setup log. The platform-specific game build lives under `out/build/`; its
+completion marker is `out/launcher/recomplauncher-build.txt`. No release ships the data folder. No old saves are copied or
+moved when this opt-in mode is used.
+
+With `RECOMPLAUNCHER=1`, startup/manual update checks, launcher replacement and
+the UI's update/repair commands are disabled; RecompLauncher runs preparation
+after installing a release. The released program remains the entrypoint for
+both preparation and Play and is not copied into the data folder.
+
+### Standalone installations
+
 Paths are relative to the checkout or chosen install folder.
 
 | Location | Contents |
@@ -246,7 +308,7 @@ Paths are relative to the checkout or chosen install folder.
 | `out/build/win-amd64-release/lollipop_shader_tool.exe` | Exports a pipeline report from the local shader cache |
 | `out/launcher/latest.log` | Setup and launcher log |
 | `out/build/win-amd64-release/recomp-version.txt` | Installed recomp version, published with the game |
-| `out/build/win-amd64-release/logs/` | Game logs; override with `--log_file` |
+| `logs/lollipop.log` | Game log from launcher Play or `python tools.py run`; override with `--log_file` |
 | `cache/shader-precompile.log` | Prepare shaders log |
 
 The launcher caches its source kit under `launcher-data/source/` beside its EXE.

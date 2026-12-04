@@ -67,7 +67,11 @@ pub(super) fn build_game(
 ) -> Result<()> {
     let source = destination.join("out/source");
     files::sync_kit(kit, &source)?;
-    let build = destination.join("out/build/game-compile");
+    let build = destination.join(if cfg!(target_os = "linux") {
+        "out/build/linux-compile"
+    } else {
+        "out/build/game-compile"
+    });
     fs::create_dir_all(&build)?;
     let generated = destination.join("out/generated");
     let game = destination.join("game");
@@ -81,7 +85,7 @@ pub(super) fn build_game(
         files::atomic_write(&manifest_path, content.as_bytes())?;
     }
     tools.run(
-        &sdk.join("bin/rexglue.exe"),
+        &sdk.join("bin").join(platform::executable("rexglue")),
         destination,
         &[
             "codegen".into(),
@@ -133,6 +137,17 @@ pub(super) fn build_game(
             "6".into(),
         ],
         "Building the game",
+    )?;
+    files::atomic_write(
+        &stage(destination).join("recomp-version.txt"),
+        fs::read_to_string(source.join("VERSION"))?
+            .trim()
+            .as_bytes(),
+    )?;
+    #[cfg(feature = "main-source")]
+    files::atomic_write(
+        &stage(destination).join("github-main-commit.txt"),
+        &fs::read(source.join("github-main-commit.txt"))?,
     )?;
     Ok(())
 }

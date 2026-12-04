@@ -34,8 +34,7 @@ std::vector<prompt_variants> make_prompt_variants(std::span<const uint8_t> keybo
 std::span<const uint8_t> select_prompt_artwork(std::span<const prompt_variants> variants,
                                                std::span<const uint8_t> texture, bool keyboard);
 std::vector<uint8_t> make_keyboard_title(std::span<const uint8_t> coalesced);
-std::vector<uint8_t> pack_keyboard_prompts(std::span<const uint8_t> package,
-                                           const std::filesystem::path& directory);
+std::vector<uint8_t> pack_keyboard_prompts(std::span<const uint8_t> package);
 bool cache_keyboard_prompts(std::span<const uint8_t> package,
                             const std::filesystem::path& directory);
 void mount_game_ui_assets(rex::filesystem::IFileSystem& files, const std::filesystem::path& game,

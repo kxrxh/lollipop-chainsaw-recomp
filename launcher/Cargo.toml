@@ -8,6 +8,7 @@ build = "build.rs"
 
 [features]
 default = ["ui"]
+main-source = []
 ui = ["dep:slint", "dep:slint-build", "dep:rfd", "dep:winresource"]
 
 [dependencies]

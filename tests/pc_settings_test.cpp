@@ -6,7 +6,9 @@
 #include <iterator>
 #include <memory>
 #include <stdexcept>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <rex/path_settings.h>
 
@@ -14,6 +16,7 @@
 
 #include "settings_fixture.h"
 
+#ifdef _WIN32
 namespace {
 using move_file = decltype(&MoveFileExW);
 std::unique_ptr<void, decltype(&CloseHandle)> held_settings(nullptr, CloseHandle);
@@ -38,6 +41,7 @@ BOOL WINAPI replace_settings(LPCWSTR from, LPCWSTR to, DWORD flags) {
 extern "C" {
 move_file __imp_MoveFileExW = replace_settings;
 }
+#endif
 
 static void check(bool value, const char* message) {
   if (!value)
@@ -96,6 +100,7 @@ int main(int argc, char** argv) try {
       std::ifstream file(path);
       return std::string(std::istreambuf_iterator<char>(file), {});
     };
+#ifdef _WIN32
     auto lock = [&] {
       const auto handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                                       OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -125,6 +130,13 @@ int main(int argc, char** argv) try {
     check(!save_pc_settings(path, values, error) && replace_calls == 1 && read() == saved,
           "Permanent errors preserve the previous file without retrying");
     forced_error = 0;
+#else
+    std::ifstream held(path);
+    values["lollipop_fps"] = "30";
+    check(save_pc_settings(path, values, error) &&
+              read().find("lollipop_fps = \"30\"") != std::string::npos,
+          "Replacing settings succeeds while the old file is held open");
+#endif
     check(save_pc_settings(path, values, error) && error.empty(),
           "A later successful save clears the previous error");
     return 0;

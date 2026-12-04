@@ -1,10 +1,15 @@
 #include "app/application.h"
 
 #include <chrono>
+#include <filesystem>
 #include <fstream>
 #include <future>
 #include <stdexcept>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <SDL3/SDL.h>
+#endif
 
 #include <rex/app/title_app.h>
 #include <rex/gpu/graphics_system.h>
@@ -41,8 +46,11 @@ public:
 protected:
   rex::AppSysRequirements GetRequirements() const override {
     auto needs = TitleApp::GetRequirements();
-    if (settings::Query<bool>("lollipop_precompile_only"))
+    if (settings::Query<bool>("lollipop_precompile_only")) {
+      needs.audio = false;
+      needs.input = false;
       needs.ui = false;
+    }
     return needs;
   }
 
@@ -50,18 +58,22 @@ protected:
     settings::register_settings();
     constexpr auto layer = rex::SettingLayer::kTitle;
     // The graphics driver freezes its selection before OnInit.
+#ifdef _WIN32
     REX_TRY_VOID(registry.SetText(layer, "gpu.d3d12.render_target_path", "rov"));
     // NVIDIA's bindless path can hang during junkyard texture-cache churn.
     REX_TRY_VOID(registry.SetText(layer, "gpu.d3d12.bindless", "false"));
+#else
+    REX_TRY_VOID(registry.SetText(layer, "gpu.driver", "vulkan"));
+#endif
     // Complete missing pipelines before presenting new scenery.
     REX_TRY_VOID(registry.SetText(layer, "gpu.xenos.async_shader_compilation", "false"));
-    // Preserve paths used by builds launched directly before the SDK upgrade.
+    const auto binary = rex::platform::GetExecutableFolder();
     auto& paths = REX_PATHS();
     REX_TRY_VOID(paths.user_root.SetText(
         layer, rex::string::PathToUTF8(rex::platform::GetUserFolder() / "lollipop")));
     REX_TRY_VOID(paths.cache_root.SetText(layer, "{app.user_root}/cache"));
-    REX_TRY_VOID(paths.config_file.SetText(
-        layer, rex::string::PathToUTF8(rex::platform::GetExecutableFolder() / "lollipop.toml")));
+    REX_TRY_VOID(
+        paths.config_file.SetText(layer, rex::string::PathToUTF8(binary / "lollipop.toml")));
     return registry.SetText(rex::SettingLayer::kTitle, "ui.bind.settings", "");
   }
 
@@ -72,10 +84,22 @@ protected:
                       "Open Lollipop Chainsaw Launcher, select your game installation, "
                       "and click Play.");
     auto& ui = GetUI();
+#ifdef _WIN32
     if (settings::Query<bool>("window_hidden")) {
       if (auto window = ui.GetNativeWindow(); window)
         ShowWindow(static_cast<HWND>(window->window), SW_HIDE);
     }
+#else
+    if (settings::Query<bool>("window_hidden")) {
+      int count = 0;
+      auto** windows = SDL_GetWindows(&count);
+      if (windows) {
+        for (int i = 0; i < count; ++i)
+          SDL_HideWindow(windows[i]);
+        SDL_free(windows);
+      }
+    }
+#endif
     const auto config = REX_PATHS().user_root.Get() / "pc-settings.toml";
     configure_pc_settings(config);
     // UE3 also supports disc languages without an Xbox system-language ID.
@@ -106,12 +130,15 @@ protected:
         rex::platform::SetCSVLogPath(settings::GetFlagByName("perf_log_csv"));
         prefetch_recompiled_code();
       }
-      const bool can_prepare = GetGraphics().GetDriverName() == "d3d12" &&
-                               settings::Query<bool>("store_shaders") && !cache.empty() &&
-                               settings::GetFlagByName("render_target_path_d3d12") == "rov";
+      const auto driver = GetGraphics().GetDriverName();
+      const bool can_prepare =
+          !cache.empty() && settings::Query<bool>("store_shaders") &&
+          (driver == "vulkan" ||
+           (driver == "d3d12" && settings::GetFlagByName("render_target_path_d3d12") == "rov"));
       if (prepare_only && !can_prepare)
-        throw std::runtime_error("Shader preparation requires a cache directory and the D3D12 ROV "
-                                 "renderer with shader storage enabled.");
+        throw std::runtime_error(
+            "Shader preparation requires a cache directory and a Vulkan or D3D12 ROV "
+            "renderer with shader storage enabled.");
       if (can_prepare) {
         REX_TRY_VOID(prepare_shaders(title, game, cache));
         if (prepare_only)
@@ -187,25 +214,39 @@ private:
     rex::ScopeGuard reset([&] { gpu.SetShaderPrecompile(false, {}); });
     REX_TRY_VOID(title.AttachForLaunch());
     auto worker = std::async(std::launch::async, [&] {
+      const bool vulkan = gpu.GetDriverName() == "vulkan";
+#ifdef _WIN32
       auto resource = FindResourceA(nullptr, MAKEINTRESOURCEA(104), RT_RCDATA);
       auto data = resource ? LoadResource(nullptr, resource) : nullptr;
       if (!data)
         throw std::runtime_error("The pipeline inventory is missing from this build.");
       std::string_view inventory(static_cast<const char*>(LockResource(data)),
                                  SizeofResource(nullptr, resource));
-      prepare_shader_inventory(game, cache, inventory,
-                               [&](auto stage, auto completed, auto total) {
-                                 if (rex::app::IsShutdownRequested())
-                                   throw std::runtime_error("Shader preparation cancelled");
-                                 report(stage, completed, total);
-                               },
-                               {title.GetMembase().TranslateVirtual(kPPCImageConfig.image_base),
-                                kPPCImageConfig.image_size});
+#else
+      std::ifstream file(rex::platform::GetExecutableFolder() / "pipelines.txt", std::ios::binary);
+      if (!file)
+        throw std::runtime_error("The pipeline inventory is missing from this build.");
+      const std::string inventory{std::istreambuf_iterator<char>(file), {}};
+#endif
+      const auto program_count = prepare_shader_inventory(
+          game, cache, inventory,
+          [&](auto stage, auto completed, auto total) {
+            if (rex::app::IsShutdownRequested())
+              throw std::runtime_error("Shader preparation cancelled");
+            report(stage, completed, total);
+          },
+          {title.GetMembase().TranslateVirtual(kPPCImageConfig.image_base),
+           kPPCImageConfig.image_size},
+          !vulkan);
       if (rex::app::IsShutdownRequested())
         return;
       auto prepared = gpu.PrepareShaderStorage();
       if (!prepared)
         throw std::runtime_error(prepared.error().GetDescription());
+      if (vulkan && !rex::app::IsShutdownRequested()) {
+        // Vulkan replays its own recorded pipeline state after importing the disc shader library.
+        report("Complete", program_count, program_count);
+      }
     });
     while (worker.wait_for(std::chrono::milliseconds(2)) != std::future_status::ready) {
       if (!RunFrame())

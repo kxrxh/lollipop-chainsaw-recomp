@@ -9,9 +9,21 @@ pub(super) fn play_game(tools: &mut Tools, destination: &Path, shaders: bool) ->
         format!("--game_data_root={}", destination.join("game").display()),
         format!("--user_data_root={}", destination.join("user").display()),
         format!("--cache_root={}", cache.display()),
-        "--d3d12_pipeline_creation_threads=4".into(),
-        "--render_target_path_d3d12=rov".into(),
     ];
+    if !shaders {
+        let logs = destination.join("logs");
+        fs::create_dir_all(&logs)?;
+        args.push(format!(
+            "--log_file={}",
+            logs.join("lollipop.log").display()
+        ));
+    }
+    if cfg!(windows) {
+        args.extend([
+            "--d3d12_pipeline_creation_threads=4".into(),
+            "--render_target_path_d3d12=rov".into(),
+        ]);
+    }
     let report = cache.join("shader-precompile-progress.txt");
     if shaders {
         ensure!(
@@ -45,7 +57,7 @@ pub(super) fn play_game(tools: &mut Tools, destination: &Path, shaders: bool) ->
     let mut previous = String::new();
     let mut last = Instant::now();
     tools.run_polled(
-        &build.join("lollipop.exe"),
+        &build.join(platform::executable("lollipop")),
         destination,
         &args,
         if shaders {
@@ -102,7 +114,8 @@ mod tests {
     fn shader_preparation_uses_the_installed_builds_ui_capability() {
         for (shaders, headless) in [(true, false), (true, true), (false, true)] {
             let temp = tempfile::tempdir().unwrap();
-            let build = platform::build_directory(temp.path());
+            let destination = temp.path().join("Game installation Ж");
+            let build = platform::build_directory(&destination);
             fs::create_dir_all(&build).unwrap();
             fs::write(build.join("shader-precompile-v1.ready"), "").unwrap();
             if headless {
@@ -111,9 +124,16 @@ mod tests {
             let log = temp.path().join("launcher.log");
             let mut tools = Tools::new(std::sync::Arc::new(|_| {}), &log).unwrap();
             // Stop at process creation so the real launch command can be checked without game files.
-            let error = play_game(&mut tools, temp.path(), shaders).unwrap_err();
+            let error = play_game(&mut tools, &destination, shaders).unwrap_err();
             assert!(error.to_string().contains("Could not start"));
             let command = fs::read_to_string(&log).unwrap();
+            assert_eq!(command.matches("--log_file=").count(), 1);
+            let game_log = destination.join("logs").join("lollipop.log");
+            let shader_log = destination.join("cache").join("shader-precompile.log");
+            let expected_log = if shaders { &shader_log } else { &game_log };
+            let log_argument = format!("--log_file={}", expected_log.display());
+            assert!(command.contains(&format!("{log_argument:?}")));
+            assert_eq!(game_log.parent().unwrap().is_dir(), !shaders);
             assert_eq!(command.contains("--ui.driver=none"), shaders && headless);
             assert_eq!(command.contains("--fullscreen=false"), shaders && !headless);
             #[cfg(windows)]

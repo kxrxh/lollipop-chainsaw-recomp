@@ -7,7 +7,9 @@
 #include <iomanip>
 #include <set>
 #include <sstream>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include "settings/runtime_settings.h"
 #include <rex/logging/log_category.h>
@@ -282,6 +284,7 @@ bool save_pc_settings(const std::filesystem::path& path, const pc_values& values
       error = "Could not save settings. Check that your user folder is writable.";
       return false;
     }
+#ifdef _WIN32
     for (unsigned attempt = 0;; ++attempt) {
       if (MoveFileExW(temporary.c_str(), path.c_str(),
                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
@@ -299,6 +302,11 @@ bool save_pc_settings(const std::filesystem::path& path, const pc_values& values
       }
       Sleep(25);
     }
+#else
+    std::filesystem::rename(temporary, path);
+    error.clear();
+    return true;
+#endif
   } catch (const std::exception&) {
     error = "Could not save settings. Check that your user folder is writable.";
     return false;

@@ -11,7 +11,9 @@
 #include <thread>
 #include <utility>
 #include <vector>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <rex/hash.h>
 
@@ -144,7 +146,19 @@ int main(int argc, char** argv) try {
     check(cancelled && bytes == valid_library && stamp == "previous-cache-identity",
           "Cancelling a disc scan preserves the previous shader cache and identity");
   }
+  {
+    const auto cache = root / "vulkan-cache";
+    const auto count = lollipop::prepare_shader_inventory(
+        root / "game", cache, header, [](auto, auto, auto) {}, {}, false);
+    std::ifstream file(cache / "shaders/shareable/565707D0.xsh", std::ios::binary);
+    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), {});
+    auto expected = valid_library;
+    be32(expected, 4, 0x20261017);
+    check(bytes == expected && count == 1 && lollipop::read_shader_library(bytes).size() == count,
+          "Vulkan shader storage preserves the SDK version and microcode");
+  }
   prepare(header);
+#ifdef _WIN32
   {
     const auto path = root / "cache/shaders/shareable/565707D0.xsh";
     const auto handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
@@ -168,6 +182,7 @@ int main(int argc, char** argv) try {
     const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(preserved)), {});
     check(bytes == valid_library, "Failed publication preserves the original cache");
   }
+#endif
   prepare(header);
   prepare("lollipop-pipelines-v1 d3d12-rov 20260226\r\n");
   rejects([&] { prepare(header + "not-a-pipeline\n"); });

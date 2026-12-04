@@ -47,7 +47,7 @@ impl Tools {
             percent,
         });
     }
-    fn log(&self, line: &str) -> Result<()> {
+    pub(crate) fn log(&self, line: &str) -> Result<()> {
         let mut log = self
             .log
             .lock()
@@ -299,7 +299,9 @@ impl Tools {
             "Extracting verified download",
             -1,
         );
-        if url.ends_with(".exe") {
+        if url.ends_with(".exe")
+            || (name == "Launcher" && url.ends_with(crate::releases::LAUNCHER_ASSET))
+        {
             fs::copy(&download, stage.path().join(&relative))?;
         } else if [".zip", ".vsix", ".nupkg"]
             .iter()

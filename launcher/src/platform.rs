@@ -1,13 +1,29 @@
 use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 
-pub const GAME_AVAILABLE: bool = cfg!(all(windows, target_arch = "x86_64"));
+pub const GAME_AVAILABLE: bool = cfg!(all(
+    any(windows, target_os = "linux"),
+    target_arch = "x86_64"
+));
 pub const UNAVAILABLE: &str = "The launcher is ready on this platform. Installing and playing the game will be available after the native game port.";
 pub const LAUNCHER_NAME: &str = if cfg!(windows) {
     "Lollipop Chainsaw Launcher.exe"
 } else {
     "lollipop-launcher"
 };
+
+pub const MANAGED_UPDATES: &str =
+    "RecompLauncher keeps this up to date. Use its Set Up Again option to rebuild.";
+
+pub fn managed() -> bool {
+    std::env::var_os("RECOMPLAUNCHER").is_some_and(|s| s == "1")
+}
+
+pub fn data_directory() -> Option<PathBuf> {
+    std::env::var_os("RECOMPLAUNCHER_DATA")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
 
 pub fn require_game_support() -> Result<()> {
     if !GAME_AVAILABLE {
@@ -22,7 +38,7 @@ pub fn build_directory(destination: &Path) -> PathBuf {
     } else if cfg!(target_os = "macos") {
         "out/build/macos-release"
     } else {
-        "out/build/linux-release"
+        "out/build/linux-amd64-release"
     })
 }
 
@@ -80,7 +96,26 @@ pub fn check_closed(destination: &Path, launcher: &Path) -> Result<()> {
                 })?;
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let _ = launcher;
+        if let Ok(game) = std::fs::metadata(build_directory(destination).join("lollipop")) {
+            for entry in std::fs::read_dir("/proc")?.filter_map(Result::ok) {
+                if entry
+                    .file_name()
+                    .to_string_lossy()
+                    .bytes()
+                    .all(|c| c.is_ascii_digit())
+                    && std::fs::metadata(entry.path().join("exe"))
+                        .is_ok_and(|m| m.dev() == game.dev() && m.ino() == game.ino())
+                {
+                    bail!("Close the game before updating this installation.");
+                }
+            }
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     let _ = (destination, launcher);
     Ok(())
 }

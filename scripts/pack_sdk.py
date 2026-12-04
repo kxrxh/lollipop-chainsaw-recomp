@@ -1,10 +1,11 @@
-"""Package the Windows player SDK with its licenses and relocatable CMake files."""
+"""Package the player SDK with its licenses and relocatable CMake files."""
 
 import fnmatch
 from pathlib import Path
 import re
 import shutil
 import stat
+import sys
 import tempfile
 import zipfile
 
@@ -23,13 +24,21 @@ REQUIRED = (
 ) + tuple("bin/" + name for name in RUNTIME)
 
 
-def regular_files(directory):
+LINUX_REQUIRED = ("lollipop-sdk.id", "bin/rexglue", "include/rex/app/title_app.h",
+                  "include/renderdoc_app.h", "lib/librexapp.so", "lib/librexgpu-xenos-vulkan.so",
+                  "lib/cmake/rexglue/rexglueConfig.cmake", "licenses/rexglue/LICENSE", "licenses/SOURCES.txt")
+
+
+def regular_files(directory, link_root=None):
     for path in sorted(directory.iterdir()):
         reparse = getattr(path.lstat(), "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+        if path.is_symlink() and link_root and path.resolve().is_relative_to(link_root) and path.is_file():
+            yield path
+            continue
         if path.is_symlink() or reparse:
             raise RuntimeError(f"Package inputs must be regular files: {path}")
         if path.is_dir():
-            yield from regular_files(path)
+            yield from regular_files(path, link_root)
         elif path.is_file():
             yield path
 
@@ -50,18 +59,20 @@ def cmake_imports(path):
                   imports, text).encode("utf-8")
 
 
-def package(sdk, output):
+def package(sdk, output, linux=False):
     sdk, output = Path(sdk).resolve(), Path(output).resolve()
     if output.is_relative_to(sdk):
         raise ValueError("Write the SDK package outside the SDK installation.")
-    for name in REQUIRED:
+    for name in LINUX_REQUIRED if linux else REQUIRED:
         if not (sdk / name).is_file():
             raise RuntimeError(f"SDK package is missing {name}. Run python tools.py sdk first.")
     if (sdk / "lollipop-sdk.id").read_text(encoding="utf-8") != sdk_identity():
         raise RuntimeError("The SDK revision or patches changed. Run python tools.py sdk before packaging.")
     binaries = {"bin/" + name for name in (*RUNTIME, *CPP_RUNTIME, "vccorlib140.dll", "rexglue.exe")}
     files = []
-    for path in regular_files(sdk):
+    if linux:
+        binaries = {"bin/rexglue"}
+    for path in regular_files(sdk, sdk if linux else None):
         name = path.relative_to(sdk).as_posix()
         if re.fullmatch(r"bin/logs/rexglue_[0-9]+\.log", name) or path.suffix.lower() in (".pdb", ".ilk", ".exp", ".pc") or re.match(r"SDL(_|3[-_])test", path.name):
             continue
@@ -99,4 +110,4 @@ def add_arguments(parser):
 
 
 def main(args):
-    package(args.sdk_directory, args.output)
+    package(args.sdk_directory, args.output, linux=sys.platform.startswith("linux"))

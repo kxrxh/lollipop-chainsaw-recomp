@@ -1,11 +1,13 @@
 #include "prompt_artwork.h"
-#include "game/package_lzx.h"
+#include "game/asset_file.h"
 #include "game/main_menu.h"
+#include "game/package_lzx.h"
 
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <chrono>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -13,12 +15,15 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#ifdef _WIN32
 #include <windows.h>
 
-#include <bcrypt.h>
 #include <objidl.h>
 
 #include <gdiplus.h>
+#else
+#include <cairo.h>
+#endif
 
 #include "settings/runtime_settings.h"
 #include <rex/filesystem/file_system.h>
@@ -121,6 +126,7 @@ std::wstring key_label(const prompt &p) {
   return std::wstring(key.begin(), key.end());
 }
 
+#ifdef _WIN32
 void comic_shading(Gdiplus::Graphics &g, Gdiplus::GraphicsPath &shape) {
   Gdiplus::RectF bounds;
   shape.GetBounds(&bounds);
@@ -279,6 +285,12 @@ struct gdiplus_session {
   ~gdiplus_session() { Gdiplus::GdiplusShutdown(token); }
 };
 
+#endif
+
+struct prompt_pixel {
+  uint8_t r, g, b, a;
+};
+
 size_t tiled_offset(unsigned x, unsigned y, unsigned pitch) {
   const unsigned macro = ((x >> 5) + (y >> 5) * ((pitch + 31) >> 5)) << 11;
   const unsigned micro = ((x & 7) + ((y & 14) << 2)) << 4;
@@ -288,8 +300,7 @@ size_t tiled_offset(unsigned x, unsigned y, unsigned pitch) {
          (((((y & 8) >> 2) + (x >> 3)) & 3) << 6) + (offset & 63);
 }
 
-std::array<uint8_t, 16> encode_dxt5(
-    const std::array<Gdiplus::Color, 16> &pixels) {
+std::array<uint8_t, 16> encode_dxt5(const std::array<prompt_pixel, 16>& pixels) {
   std::array<uint8_t, 16> block{};
   block[0] = 255;
   constexpr int alpha[] = {255, 0, 218, 182, 145, 109, 72, 36};
@@ -298,12 +309,12 @@ std::array<uint8_t, 16> encode_dxt5(
   for (unsigned i = 0; i < 16; ++i) {
     unsigned best = 0;
     for (unsigned a = 1; a < 8; ++a)
-      if (std::abs(int(pixels[i].GetA()) - alpha[a]) <
-          std::abs(int(pixels[i].GetA()) - alpha[best]))
+      if (std::abs(int(pixels[i].a) - alpha[a]) < std::abs(int(pixels[i].a) - alpha[best]))
         best = a;
     alpha_bits |= uint64_t(best) << (i * 3);
-    if (!pixels[i].GetA()) continue;
-    const int rgb[] = {pixels[i].GetR(), pixels[i].GetG(), pixels[i].GetB()};
+    if (!pixels[i].a)
+      continue;
+    const int rgb[] = {pixels[i].r, pixels[i].g, pixels[i].b};
     for (unsigned c = 0; c < 3; ++c) {
       lo[c] = std::min(lo[c], rgb[c]);
       hi[c] = std::max(hi[c], rgb[c]);
@@ -330,7 +341,7 @@ std::array<uint8_t, 16> encode_dxt5(
   }
   uint32_t color_bits = 0;
   for (unsigned i = 0; i < 16; ++i) {
-    const int rgb[] = {pixels[i].GetR(), pixels[i].GetG(), pixels[i].GetB()};
+    const int rgb[] = {pixels[i].r, pixels[i].g, pixels[i].b};
     unsigned best = 0;
     int distance = 3 * 256 * 256;
     for (unsigned p = 0; p < 4; ++p) {
@@ -355,6 +366,7 @@ void paint_prompt(std::vector<uint8_t> &package, const prompt &p) {
   const auto offset = p.offset;
   const unsigned size = std::max(128u, read32(package, offset + 28));
   const auto label = key_label(p);
+#ifdef _WIN32
   Gdiplus::Bitmap image(size, size, PixelFormat32bppARGB);
   Gdiplus::Graphics graphics(&image);
   graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
@@ -374,15 +386,75 @@ void paint_prompt(std::vector<uint8_t> &package, const prompt &p) {
              wide ? 114.0f : 76.0f, wide ? 64.0f : 76.0f);
   }
   graphics.Flush();
+  auto pixel = [&](unsigned x, unsigned y) -> prompt_pixel {
+    Gdiplus::Color color;
+    if (image.GetPixel(x, y, &color) != Gdiplus::Ok)
+      throw std::runtime_error("Could not render keyboard artwork");
+    return {color.GetR(), color.GetG(), color.GetB(), color.GetA()};
+  };
+#else
+  std::unique_ptr<cairo_surface_t, decltype(&cairo_surface_destroy)> surface(
+      cairo_image_surface_create(CAIRO_FORMAT_ARGB32, size, size), cairo_surface_destroy);
+  std::unique_ptr<cairo_t, decltype(&cairo_destroy)> context(cairo_create(surface.get()),
+                                                             cairo_destroy);
+  auto* g = context.get();
+  cairo_scale(g, size / 128.0, size / 128.0);
+  if (p.depressed)
+    cairo_translate(g, 0, 6);
+  cairo_select_font_face(g, "sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+  auto key = [&](const std::string& text, double x, double y, double w, double h) {
+    cairo_rectangle(g, x, y, w, h);
+    cairo_set_source_rgb(g, 0.96, 0.90, 0.77);
+    cairo_fill_preserve(g);
+    cairo_set_source_rgb(g, 0.12, 0.05, 0.10);
+    cairo_set_line_width(g, 3);
+    cairo_stroke(g);
+    cairo_set_font_size(g, h * 0.65);
+    cairo_text_extents_t extents{};
+    cairo_text_extents(g, text.c_str(), &extents);
+    if (extents.width > w - 5)
+      cairo_set_font_size(g, h * 0.65 * (w - 5) / extents.width);
+    cairo_text_extents(g, text.c_str(), &extents);
+    cairo_move_to(g, x + (w - extents.width) / 2 - extents.x_bearing,
+                  y + (h - extents.height) / 2 - extents.y_bearing);
+    cairo_show_text(g, text.c_str());
+  };
+  if (label == L"WASD") {
+    key("W", 46, 18, 32, 34);
+    key("A", 7, 60, 32, 34);
+    key("S", 46, 60, 32, 34);
+    key("D", 85, 60, 32, 34);
+    if (p.offset == startup_offset(package, 0x16001c))
+      key("CW", 44, 99, 38, 21);
+    else if (p.offset == startup_offset(package, 0x16417d))
+      key("CCW", 38, 99, 51, 21);
+  } else {
+    key(std::string(label.begin(), label.end()), 6, 27, 116, 74);
+  }
+  cairo_surface_flush(surface.get());
+  if (cairo_status(g) != CAIRO_STATUS_SUCCESS ||
+      cairo_surface_status(surface.get()) != CAIRO_STATUS_SUCCESS)
+    throw std::runtime_error("Could not render keyboard artwork");
+  auto pixel = [&](unsigned x, unsigned y) -> prompt_pixel {
+    auto* row = cairo_image_surface_get_data(surface.get()) +
+                y * cairo_image_surface_get_stride(surface.get());
+    uint32_t argb;
+    std::memcpy(&argb, row + x * 4, sizeof(argb));
+    const auto alpha = static_cast<uint8_t>(argb >> 24);
+    auto channel = [&](unsigned shift) -> uint8_t {
+      return alpha ? static_cast<uint8_t>((((argb >> shift) & 255) * 255 + alpha / 2) / alpha) : 0;
+    };
+    return {channel(16), channel(8), channel(0), alpha};
+  };
+#endif
   const size_t payload = offset + 325;
   const size_t payload_size = p.size - 353;
   std::fill_n(package.begin() + payload, payload_size, uint8_t(0));
   for (unsigned y = 0; y < size; y += 4) {
     for (unsigned x = 0; x < size; x += 4) {
-      std::array<Gdiplus::Color, 16> pixels;
+      std::array<prompt_pixel, 16> pixels;
       for (unsigned i = 0; i < 16; ++i)
-        if (image.GetPixel(x + i % 4, y + i / 4, &pixels[i]) != Gdiplus::Ok)
-          throw std::runtime_error("Could not render keyboard artwork");
+        pixels[i] = pixel(x + i % 4, y + i / 4);
       const auto block = encode_dxt5(pixels);
       const auto block_offset = payload + tiled_offset(x / 4, y / 4, size / 4);
       if (block_offset + block.size() > payload + payload_size)
@@ -446,8 +518,7 @@ void upscale_controller_prompt(std::vector<uint8_t> &package, const prompt &p) {
 
 }  // namespace
 
-std::vector<uint8_t> pack_keyboard_prompts(
-    std::span<const uint8_t> package, const std::filesystem::path &directory) {
+std::vector<uint8_t> pack_keyboard_prompts(std::span<const uint8_t> package) {
   constexpr size_t chunk_size = 0x20000;
   const size_t chunks = (package.size() + chunk_size - 1) / chunk_size;
   std::vector<uint8_t> result(16 + chunks * 8);
@@ -455,81 +526,41 @@ std::vector<uint8_t> pack_keyboard_prompts(
   write32(result, 4, chunk_size);
   write32(result, 12, static_cast<uint32_t>(package.size()));
   for (size_t chunk = 0; chunk < chunks; ++chunk) {
-    const auto input = package.subspan(
-        chunk * chunk_size,
-        std::min(chunk_size, package.size() - chunk * chunk_size));
-    const auto temp =
-        directory / ("lzx-" + std::to_string(GetCurrentProcessId()));
-    const auto input_path = temp.wstring() + L".bin",
-               cab_path = temp.wstring() + L".cab";
-    std::ofstream file(std::filesystem::path(input_path),
-                       std::ios::binary | std::ios::trunc);
-    file.write(reinterpret_cast<const char *>(input.data()), input.size());
-    file.close();
-    if (!file) throw std::runtime_error("Could not write LZX input");
-    std::array<wchar_t, MAX_PATH> system{};
-    const auto length = GetSystemDirectoryW(system.data(), system.size());
-    if (!length || length >= system.size())
-      throw std::runtime_error("Could not locate Windows compressor");
-    const auto executable =
-        std::filesystem::path(std::wstring(system.data(), length)) /
-        "makecab.exe";
-    auto command = L"\"" + executable.wstring() +
-                   L"\" /D CompressionType=LZX /D CompressionMemory=17 /V0 \"" +
-                   input_path + L"\" \"" + cab_path + L"\"";
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
-    PROCESS_INFORMATION process{};
-    if (!CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr,
-                        false, CREATE_NO_WINDOW, nullptr, nullptr, &startup,
-                        &process))
-      throw std::runtime_error("Could not start Windows LZX compressor");
-    const auto waited = WaitForSingleObject(process.hProcess, INFINITE);
-    DWORD exit_code = 1;
-    GetExitCodeProcess(process.hProcess, &exit_code);
-    CloseHandle(process.hThread);
-    CloseHandle(process.hProcess);
-    if (waited != WAIT_OBJECT_0 || exit_code)
-      throw std::runtime_error("Windows LZX compression failed");
-    std::ifstream cabinet(std::filesystem::path(cab_path),
-                          std::ios::binary | std::ios::ate);
-    if (!cabinet || cabinet.tellg() < 44 || cabinet.tellg() > 1024 * 1024)
-      throw std::runtime_error("Invalid LZX cabinet");
-    std::vector<uint8_t> cab(static_cast<size_t>(cabinet.tellg()));
-    cabinet.seekg(0);
-    cabinet.read(reinterpret_cast<char *>(cab.data()), cab.size());
-    if (!cabinet) throw std::runtime_error("Could not read LZX cabinet");
-    cabinet.close();
-    auto le16 = [&](size_t p) -> uint32_t {
-      if (p > cab.size() || cab.size() - p < 2)
-        throw std::runtime_error("Truncated LZX cabinet");
-      return cab[p] | (uint32_t(cab[p + 1]) << 8);
-    };
-    if (le16(0) != 0x534d || le16(2) != 0x4643 || le16(26) != 1 ||
-        le16(30) != 0 || le16(42) != 0x1103)
-      throw std::runtime_error("Unsupported LZX cabinet layout");
-    size_t cursor = le16(36) | (le16(38) << 16);
-    const auto frames = le16(40);
+    const auto input = package.subspan(chunk * chunk_size,
+                                       std::min(chunk_size, package.size() - chunk * chunk_size));
+    // LZX stores bits in little-endian 16-bit words. One uncompressed block spans the XMem frames.
+    const uint32_t header = 0x30000000u | (static_cast<uint32_t>(input.size()) << 4);
+    const std::array<uint8_t, 16> block_header = {uint8_t(header >> 16),
+                                                  uint8_t(header >> 24),
+                                                  uint8_t(header),
+                                                  uint8_t(header >> 8),
+                                                  1,
+                                                  0,
+                                                  0,
+                                                  0,
+                                                  1,
+                                                  0,
+                                                  0,
+                                                  0,
+                                                  1,
+                                                  0,
+                                                  0,
+                                                  0}; // Initial repeated match offsets.
+    constexpr size_t frame_size = 32768;
     std::vector<uint8_t> packed;
-    for (unsigned frame = 0; frame < frames; ++frame) {
-      const auto compressed = le16(cursor + 4), size = le16(cursor + 6);
-      cursor += 8;
-      if (!compressed || size > 32768 || cursor > cab.size() ||
-          compressed > cab.size() - cursor)
-        throw std::runtime_error("Invalid LZX cabinet frame");
-      if (frame + 1 == frames || size < 32768) {
-        packed.push_back(255);
-        packed.push_back(static_cast<uint8_t>(size >> 8));
-        packed.push_back(static_cast<uint8_t>(size));
-      }
-      packed.push_back(static_cast<uint8_t>(compressed >> 8));
-      packed.push_back(static_cast<uint8_t>(compressed));
-      packed.insert(packed.end(), cab.begin() + cursor,
-                    cab.begin() + cursor + compressed);
-      cursor += compressed;
+    for (size_t offset = 0; offset < input.size(); offset += frame_size) {
+      const auto frame = input.subspan(offset, std::min(frame_size, input.size() - offset));
+      const bool last = offset + frame.size() == input.size();
+      const size_t padding = last ? input.size() % 2 : 0;
+      const size_t encoded = frame.size() + (offset == 0 ? block_header.size() : 0) + padding;
+      if (last)
+        packed.insert(packed.end(), {0xff, uint8_t(frame.size() >> 8), uint8_t(frame.size())});
+      packed.insert(packed.end(), {uint8_t(encoded >> 8), uint8_t(encoded)});
+      if (offset == 0)
+        packed.insert(packed.end(), block_header.begin(), block_header.end());
+      packed.insert(packed.end(), frame.begin(), frame.end());
+      packed.insert(packed.end(), padding, 0);
     }
-    std::filesystem::remove(input_path);
-    std::filesystem::remove(cab_path);
     packed.resize(packed.size() + 9);
     std::vector<uint8_t> decoded(input.size());
     if (!decode_package_lzx(packed, decoded) ||
@@ -552,7 +583,8 @@ void mount_game_ui_assets(rex::filesystem::IFileSystem& files, const std::filesy
       continue;
     const auto name = entry.path().filename().string();
     const auto prefix = name.starts_with("Xbox360TOC") ? "AshGame\\" : "AshGame\\CookedXbox360\\";
-    if (std::filesystem::is_regular_file(game / (std::string(prefix) + name)))
+    if (std::filesystem::is_regular_file(
+            game / "AshGame" / (name.starts_with("Xbox360TOC") ? "" : "CookedXbox360") / name))
       mount.replacements.emplace_back(prefix + name, entry.path());
   }
   auto check = [](auto result) {
@@ -584,15 +616,15 @@ bool cache_keyboard_prompts(std::span<const uint8_t> package,
         return true;
     }
   }
-  const auto packed = pack_keyboard_prompts(package, directory);
+  const auto packed = pack_keyboard_prompts(package);
   auto publish = [&](const std::filesystem::path& target, const char* data, size_t size) {
-    auto temporary = target;
-    temporary += "." + std::to_string(GetCurrentProcessId()) + ".tmp";
+    const auto temporary = temporary_asset_path(target);
     std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
     out.write(data, size);
     out.close();
-    if (!out || !MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING))
+    if (!out)
       throw std::runtime_error("Could not publish keyboard artwork cache");
+    std::filesystem::rename(temporary, target);
   };
   publish(path, reinterpret_cast<const char*>(packed.data()), packed.size());
   const auto hashes = std::to_string(source_hash) + " " + std::to_string(rex::HashXXH3(packed));
@@ -611,9 +643,7 @@ std::vector<uint8_t> make_keyboard_prompts(std::span<const uint8_t> startup,
                                              0xc6, 0xe2, 0x08, 0xc9, 0x73, 0x4f, 0xb3, 0x9d,
                                              0xa0, 0x65, 0xf4, 0x8d, 0x3c, 0x8b, 0x7f, 0xc9};
   std::array<uint8_t, 32> digest{};
-  if (startup.size() != 294912 ||
-      BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, const_cast<uint8_t*>(startup.data()),
-                 static_cast<ULONG>(startup.size()), digest.data(), digest.size()) < 0 ||
+  if (startup.size() != 294912 || !sha256(startup, digest) ||
       (digest != expected && digest != japan))
     throw std::runtime_error(
         "Keyboard prompts require the verified disc's Startup.xxx");
@@ -638,7 +668,9 @@ std::vector<uint8_t> make_keyboard_prompts(std::span<const uint8_t> startup,
     output += size;
   }
   if (output != total) throw std::runtime_error("Incomplete startup artwork");
+#ifdef _WIN32
   gdiplus_session renderer;
+#endif
   for (const auto& p : startup_prompts(package)) {
     if (controller)
       upscale_controller_prompt(package, p);
@@ -651,7 +683,9 @@ std::vector<uint8_t> make_keyboard_prompts(std::span<const uint8_t> startup,
 std::array<std::vector<uint8_t>, 5> make_settings_prompt_artwork(std::span<const uint8_t> startup,
                                                                  bool keyboard) {
   auto package = make_keyboard_prompts(startup, true);
+#ifdef _WIN32
   gdiplus_session renderer;
+#endif
   constexpr size_t offsets[] = {0x198b24, 0x19cc85, 0x1ad209, 0x1b962c, 0x1a4f47};
   constexpr const char* labels[] = {"ENT", "ESC", "TAB", "TAB", "WASD"};
   std::array<std::vector<uint8_t>, 5> result;

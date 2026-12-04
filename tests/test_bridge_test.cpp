@@ -4,8 +4,8 @@
 
 #include <array>
 #include <atomic>
+#include <rex/memory/virtual_memory.h>
 #include <thread>
-#include <windows.h>
 
 #include "input_fixture.h"
 #include "settings/runtime_settings.h"
@@ -29,15 +29,19 @@ bool check_game_bridge() {
       !game_bridge::read_string(nullptr, 0x40000000).empty())
     return false;
   // Reserve the guest address range without allocating physical memory for it.
-  auto* memory =
-      static_cast<unsigned char*>(VirtualAlloc(nullptr, 0xC0000000ull, MEM_RESERVE, PAGE_NOACCESS));
+  auto* memory = static_cast<unsigned char*>(
+      rex::memory::AllocFixed(nullptr, 0xC0000000ull, rex::memory::AllocationType::kReserve,
+                              rex::memory::PageAccess::kNoAccess));
   if (!memory)
     return false;
   struct release {
     void* address;
-    ~release() { VirtualFree(address, 0, MEM_RELEASE); }
+    ~release() {
+      rex::memory::DeallocFixed(address, 0xC0000000ull, rex::memory::DeallocationType::kRelease);
+    }
   } reservation{memory};
-  if (!VirtualAlloc(memory + 0x40000000, 4096, MEM_COMMIT, PAGE_READWRITE))
+  if (!rex::memory::AllocFixed(memory + 0x40000000, 4096, rex::memory::AllocationType::kCommit,
+                               rex::memory::PageAccess::kReadWrite))
     return false;
   auto put = [&](uint32_t at, uint32_t value) {
     for (unsigned i = 0; i < 4; ++i)

@@ -17,7 +17,7 @@ add_test(NAME lollipop_imgui_repaint COMMAND lollipop_imgui_repaint_test)
 set(LOLLIPOP_HEADERS
     game/dlc_package.h game/costume_dlc.h
     app/application.h game/game_settings.h game/game_bridge.h game/game_menus.h game/languages.h game/cheats.h
-    game/native_quit_dialog.h game/main_menu.h game/package_lzx.h
+    game/native_quit_dialog.h game/main_menu.h game/package_lzx.h game/asset_file.h
     game/startup_hooks.h game/timing_hooks.h game/shadow_settings.h game/post_process.h
     game/shader_inventory.h ui/shader_loading.h
     input/keyboard_controls.h input/live_prompts.h input/prompt_artwork.h
@@ -38,9 +38,11 @@ target_include_directories(lollipop_settings_test PRIVATE src)
 target_link_libraries(lollipop_settings_test PRIVATE lollipop_host_sdk)
 add_test(NAME lollipop_pc_settings COMMAND lollipop_settings_test
     "${CMAKE_CURRENT_BINARY_DIR}/settings-test/pc-settings.toml")
-target_sources(lollipop_settings_test PRIVATE assets/windows.manifest)
-add_test(NAME lollipop_unicode_settings COMMAND lollipop_settings_test
-    "${CMAKE_CURRENT_BINARY_DIR}/settings-test/é Ж 日本語 العربية 😀/pc-settings.toml")
+if(WIN32)
+    target_sources(lollipop_settings_test PRIVATE assets/windows.manifest)
+    add_test(NAME lollipop_unicode_settings COMMAND lollipop_settings_test
+        "${CMAKE_CURRENT_BINARY_DIR}/settings-test/é Ж 日本語 العربية 😀/pc-settings.toml")
+endif()
 
 add_executable(lollipop_languages_test tests/languages_test.cpp src/game/languages.cpp
     src/game/game_bridge.cpp)
@@ -81,7 +83,7 @@ add_executable(lollipop_keyboard_test tests/keyboard_controls_test.cpp
     src/input/keyboard_controls.cpp src/input/prompt_artwork.cpp
     src/game/package_lzx.cpp src/game/main_menu.cpp)
 target_include_directories(lollipop_keyboard_test PRIVATE src assets)
-target_link_libraries(lollipop_keyboard_test PRIVATE lollipop_host_sdk gdiplus bcrypt)
+target_link_libraries(lollipop_keyboard_test PRIVATE lollipop_host_sdk ${prompt_renderer})
 add_test(NAME lollipop_keyboard_controls COMMAND lollipop_keyboard_test
     "${LOLLIPOP_GAME_DIR}/AshGame/CookedXbox360/Startup.xxx"
     "${CMAKE_CURRENT_BINARY_DIR}/keyboard-startup.xxx")
@@ -93,7 +95,7 @@ add_test(NAME lollipop_input_identity
 add_executable(lollipop_main_menu_test tests/main_menu_test.cpp src/game/main_menu.cpp
     src/game/package_lzx.cpp)
 target_include_directories(lollipop_main_menu_test PRIVATE src assets)
-target_link_libraries(lollipop_main_menu_test PRIVATE lollipop_host_sdk bcrypt)
+target_link_libraries(lollipop_main_menu_test PRIVATE lollipop_host_sdk)
 add_test(NAME lollipop_main_menu COMMAND lollipop_main_menu_test
     "${LOLLIPOP_GAME_DIR}/AshGame/CookedXbox360/MENU_PL.xxx"
     "${LOLLIPOP_GAME_DIR}/AshGame/CookedXbox360/OptionMenu_kis_common.xxx"
@@ -168,7 +170,7 @@ option(LOLLIPOP_SCRIPT_TESTS "Run development Python script checks" ON)
 if(LOLLIPOP_SCRIPT_TESTS)
     find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
     get_filename_component(lollipop_compiler_directory "${CMAKE_CXX_COMPILER}" DIRECTORY)
-    add_test(NAME lollipop_launcher_launch
+    add_test(NAME lollipop_installed_launch
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/installed_launch.py"
             "$<TARGET_FILE:lollipop>" "$<TARGET_FILE:rex::rexglue>")
     add_test(NAME lollipop_frame_analysis

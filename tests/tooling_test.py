@@ -15,10 +15,30 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from scripts import build_tools, pack_compiler, pack_sdk, run_game, sdk_package, test_control
+from scripts import build_tools, launcher_build, pack_compiler, pack_sdk, run_game, sdk_package, test_control
 
 
 class ToolingTest(unittest.TestCase):
+    def test_player_archives_include_launcher_profile_at_the_root(self):
+        with tempfile.TemporaryDirectory(prefix="lollipop release [1] Ж ") as directory:
+            root = Path(directory)
+            program = root / "launcher"
+            program.write_bytes(b"launcher fixture")
+            for windows in (True, False):
+                output = launcher_build.release_archive(program, root, windows=windows)
+                name = "Lollipop Chainsaw Launcher.exe" if windows else "lollipop-launcher"
+                if windows:
+                    with zipfile.ZipFile(output) as archive:
+                        self.assertEqual(archive.read(name), b"launcher fixture")
+                        profile = archive.read("recomplauncher.json")
+                else:
+                    with tarfile.open(output) as archive:
+                        self.assertEqual(archive.getmember(name).mode, 0o755)
+                        self.assertEqual(archive.extractfile(name).read(), b"launcher fixture")
+                        profile = archive.extractfile("recomplauncher.json").read()
+                self.assertIn(name, json.loads(profile)["start"]["program"])
+                self.assertEqual(profile, (build_tools.ROOT / "recomplauncher.json").read_bytes())
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="lollipop-tooling-")
         self.addCleanup(self.temporary.cleanup)
@@ -74,6 +94,28 @@ class ToolingTest(unittest.TestCase):
         self.assertEqual(sum(a.startswith("--game_data_root=") for a in arguments), 1)
         self.assertNotIn("--render_target_path_d3d12=rov", arguments)
         self.assertIn("--game_data_root=other [2]", arguments)
+
+    def test_game_logs_use_a_simple_path_and_keep_shader_and_explicit_logs_separate(self):
+        with patch.object(run_game, "ROOT", self.root.resolve()):
+            for precompile in (False, True):
+                expected = self.root.resolve() / ("cache/shader-precompile.log" if precompile else "logs/lollipop.log")
+                arguments = run_game.launch_arguments(self.root / "game", self.root / "user",
+                                                      self.root / "cache", [], precompile)
+                self.assertEqual([a for a in arguments if a.startswith("--log_file=")],
+                                 [f"--log_file={expected}"])
+                override = f"--log_file={self.root / 'custom crash.log'}"
+                arguments = run_game.launch_arguments(self.root / "game", self.root / "user",
+                                                      self.root / "cache", [override], precompile)
+                self.assertEqual([a for a in arguments if a.startswith("--log_file=")], [override])
+            build = self.root / "out/build"
+            build.mkdir(parents=True)
+            (build / build_tools.executable("lollipop")).write_bytes(b"fixture")
+            parser = run_game.argparse.ArgumentParser()
+            run_game.add_arguments(parser)
+            with patch.object(run_game, "run") as run:
+                run_game.main(parser.parse_args(["--build-directory", str(build)]))
+            self.assertTrue((self.root / "logs").is_dir())
+            self.assertIn(f"--log_file={self.root.resolve() / 'logs/lollipop.log'}", run.call_args.args[0])
 
     def test_linux_tool_discovery_needs_no_visual_studio(self):
         with patch.object(build_tools, "WINDOWS", False), patch.object(build_tools.shutil, "which", side_effect=lambda name, **kw: "/usr/bin/" + name), patch.object(build_tools, "run", return_value=subprocess.CompletedProcess([], 0, "clang version 20.1.8\n")):

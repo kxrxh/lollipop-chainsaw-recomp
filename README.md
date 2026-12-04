@@ -1,10 +1,12 @@
 # Lollipop Chainsaw Recomp
 
+<a href="https://recomplauncher.com/game/lollipop-chainsaw-recomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 <p align="center">
   <img src="assets/banner.png" alt="Lollipop Chainsaw Recomp" width="100%">
 </p>
 
-Lollipop Chainsaw recompiled for Windows.
+Lollipop Chainsaw recompiled for Windows and x86-64 Linux.
 
 - Press **F6** for health, medal, and Star Soul cheats.
 - Change resolution, adjust frame rate, or toggle film grain while playing.
@@ -12,11 +14,18 @@ Lollipop Chainsaw recompiled for Windows.
 
 ## Getting started
 
-Download the [latest launcher](https://github.com/kxrxh/lollipop-chainsaw-recomp/releases/latest)
-and run it. Requires Windows x64, internet for setup, and an ISO of the
+Download the [launcher for your platform](https://github.com/kxrxh/lollipop-chainsaw-recomp/releases/latest).
+On Linux, follow the [native Linux setup](docs/COMPATIBILITY.md#native-linux) for Vulkan
+or the [Steam Proton instructions](docs/COMPATIBILITY.md#steam-proton) for the Windows build.
+Setup requires internet access and an ISO of the
 [supported Xbox 360 disc](docs/BUILDING.md#supported-game).
 The Japanese Premium Edition is also supported. Unpack `.7z` archives before
 selecting the ISO; the launcher lists the languages included on your disc.
+
+RecompLauncher's Easy Setup accepts a supported ISO or extracted Xbox 360 folder,
+builds the game, and starts it directly. It keeps saves, settings, logs and build
+files in `recompdata/` inside its installation. RecompLauncher manages updates;
+existing standalone installations keep their current data paths.
 
 ## Updates
 

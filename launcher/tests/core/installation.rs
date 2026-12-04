@@ -31,7 +31,7 @@ fn cmake_recovers_unknown_compilers_without_refreshing_valid_builds() {
 #[test]
 fn interrupted_repair_restores_ready_build_and_keeps_saves() {
     let temp = temp_dir();
-    let state = temp.path().join("out/launcher");
+    let state = lollipop_launcher::game::build_state(temp.path());
     fs::create_dir_all(&state).unwrap();
     let id = "0123456789abcdef0123456789abcdef";
     fs::create_dir_all(state.join(id)).unwrap();
@@ -65,9 +65,9 @@ fn interrupted_repair_restores_ready_build_and_keeps_saves() {
 #[test]
 fn invalid_recovery_record_cannot_select_arbitrary_directories() {
     let temp = temp_dir();
-    fs::create_dir_all(temp.path().join("out/launcher")).unwrap();
+    fs::create_dir_all(lollipop_launcher::game::build_state(temp.path())).unwrap();
     fs::write(
-        temp.path().join("out/launcher/publish.pending"),
+        lollipop_launcher::game::build_state(temp.path()).join("publish.pending"),
         "../../user\nready",
     )
     .unwrap();
@@ -104,7 +104,11 @@ fn incomplete_publish_keeps_the_previous_build_and_saves() {
             .unwrap(),
         "old"
     );
-    assert!(!temp.path().join("out/launcher/publish.pending").exists());
+    assert!(
+        !lollipop_launcher::game::build_state(temp.path())
+            .join("publish.pending")
+            .exists()
+    );
 }
 
 #[test]
@@ -130,9 +134,27 @@ fn successful_publish_preserves_bindings_and_player_saves() {
     for name in lollipop_launcher::packages::RUNTIME {
         fs::write(stage.join(name), "runtime fixture").unwrap();
     }
-    fs::create_dir_all(temp.path().join("out/launcher")).unwrap();
-    fs::write(temp.path().join("out/launcher/setup.pending"), "Updating").unwrap();
+    for name in ["lollipop_shader_tool", "lollipop_dlc_tool"] {
+        fs::write(
+            stage.join(lollipop_launcher::platform::executable(name)),
+            "helper fixture",
+        )
+        .unwrap();
+    }
+    #[cfg(target_os = "linux")]
+    fs::write(stage.join("pipelines.txt"), "pipeline fixture").unwrap();
+    fs::write(stage.join("recomp-version.txt"), "9.8.7-dev").unwrap();
+    fs::create_dir_all(lollipop_launcher::game::build_state(temp.path())).unwrap();
+    fs::write(
+        lollipop_launcher::game::build_state(temp.path()).join("setup.pending"),
+        "Updating",
+    )
+    .unwrap();
     lollipop_launcher::game::publish(temp.path(), true).unwrap();
+    assert_eq!(
+        fs::read_to_string(active.join("recomp-version.txt")).unwrap(),
+        "9.8.7-dev"
+    );
     assert_eq!(
         fs::read_to_string(active.join("bindings.toml")).unwrap(),
         "player bindings"
@@ -146,8 +168,16 @@ fn successful_publish_preserves_bindings_and_player_saves() {
         fs::read_to_string(temp.path().join("user/save")).unwrap(),
         "save"
     );
-    assert!(!temp.path().join("out/launcher/publish.pending").exists());
-    assert!(!temp.path().join("out/launcher/setup.pending").exists());
+    assert!(
+        !lollipop_launcher::game::build_state(temp.path())
+            .join("publish.pending")
+            .exists()
+    );
+    assert!(
+        !lollipop_launcher::game::build_state(temp.path())
+            .join("setup.pending")
+            .exists()
+    );
 }
 
 #[test]

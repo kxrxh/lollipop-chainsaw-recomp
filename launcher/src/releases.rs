@@ -53,6 +53,9 @@ pub fn parse(text: &str) -> Result<Release> {
     Ok(release)
 }
 pub fn latest() -> Result<Option<Release>> {
+    if platform::managed() {
+        return Ok(None);
+    }
     let response = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(15))
         .user_agent(format!(
@@ -97,15 +100,21 @@ pub fn installed_version(destination: &Path) -> String {
         .filter(|s| !s.is_empty() && s.len() <= 80 && !s.chars().any(char::is_whitespace))
         .unwrap_or_else(|| "Unknown (older installation)".into())
 }
+pub const LAUNCHER_ASSET: &str = if cfg!(target_os = "linux") {
+    "Lollipop-Chainsaw-Launcher-linux-x86_64"
+} else {
+    "Lollipop-Chainsaw-Launcher.exe"
+};
+
 pub fn launcher_asset(release: &Release) -> Result<(&Asset, &str)> {
     let assets: Vec<_> = release
         .assets
         .iter()
-        .filter(|a| a.name == "Lollipop-Chainsaw-Launcher.exe")
+        .filter(|a| a.name == LAUNCHER_ASSET)
         .collect();
     ensure!(
         assets.len() == 1,
-        "This release does not contain a Windows launcher. Open View release to check its downloads."
+        "This release does not contain a launcher for this platform. Open View release to check its downloads."
     );
     let asset = assets[0];
     let digest = asset

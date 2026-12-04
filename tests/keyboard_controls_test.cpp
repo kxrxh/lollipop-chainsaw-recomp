@@ -50,6 +50,29 @@ int main(int argc, char** argv) try {
     check(!lollipop::decode_package_lzx(block, decoded), "Invalid LZX frame bounds or terminator");
     --block[i];
   }
+  // The supported discs use both even and odd final blocks.
+  for (size_t size : {1, 32767, 32768, 32769, 131072, 131073}) {
+    std::vector<uint8_t> input(size);
+    for (size_t i = 0; i < size; ++i)
+      input[i] = static_cast<uint8_t>(i);
+    const auto packed = lollipop::pack_keyboard_prompts(input);
+    const size_t chunks = (size + 131071) / 131072;
+    size_t cursor = 16 + 8 * chunks;
+    for (size_t i = 0; i < chunks; ++i) {
+      const auto table = 16 + 8 * i;
+      const size_t length = (size_t(packed.at(table)) << 24) |
+                            (size_t(packed.at(table + 1)) << 16) |
+                            (size_t(packed.at(table + 2)) << 8) | packed.at(table + 3);
+      const auto expected =
+          std::span(input).subspan(i * 131072, std::min(size - i * 131072, size_t{131072}));
+      std::vector<uint8_t> output(expected.size());
+      check(length <= packed.size() - cursor &&
+                lollipop::decode_package_lzx(std::span(packed).subspan(cursor, length), output) &&
+                std::ranges::equal(output, expected),
+            "Stored prompt package round trip");
+      cursor += length;
+    }
+  }
   input_fixture app("lollipop-keyboard-controls-test");
   lollipop::testing::settings_fixture fixture;
   fixture.add("readback_memexport", "true");

@@ -18,9 +18,11 @@ using shader_progress = std::function<void(std::string_view, uint32_t, uint32_t)
 
 std::vector<shader_program> scan_shader_containers(std::span<const uint8_t> data);
 std::vector<shader_program> read_shader_library(std::span<const uint8_t> data);
-void prepare_shader_inventory(const std::filesystem::path& game, const std::filesystem::path& cache,
-                              std::string_view inventory, const shader_progress& progress,
-                              std::span<const uint8_t> executable = {});
+uint32_t prepare_shader_inventory(const std::filesystem::path& game,
+                                  const std::filesystem::path& cache, std::string_view inventory,
+                                  const shader_progress& progress,
+                                  std::span<const uint8_t> executable = {},
+                                  bool d3d12_pipelines = true);
 void collect_shader_inventory(const std::filesystem::path& cache,
                               const std::filesystem::path& output, std::string_view coverage);
 void discover_shader_pipelines(const std::filesystem::path& inventory,

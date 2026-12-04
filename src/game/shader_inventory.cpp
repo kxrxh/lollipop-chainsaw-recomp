@@ -11,7 +11,9 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <rex/hash.h>
 #include <rex/xenos/ucode.h>
@@ -23,6 +25,7 @@ namespace {
 constexpr size_t description_size = 64;
 constexpr size_t max_file_size = 512 * 1024 * 1024;
 constexpr std::array<uint8_t, 8> shader_header{'X', 'E', 'S', 'H', 0x20, 0x20, 0x12, 0x19};
+constexpr std::array<uint8_t, 8> vulkan_shader_header{'X', 'E', 'S', 'H', 0x20, 0x26, 0x10, 0x17};
 constexpr std::array<uint8_t, 12> pipeline_header{'X', 'E', 'P',  'S',  'D',  'X',
                                                   'R', 'O', 0x20, 0x26, 0x02, 0x26};
 using descriptions = std::map<uint64_t, std::array<uint8_t, description_size>>;
@@ -150,6 +153,7 @@ void publish(const std::filesystem::path& path, std::span<const uint8_t> data) {
   file.close();
   if (!file)
     throw std::runtime_error("Could not write shader inventory: " + temporary.string());
+#ifdef _WIN32
   for (unsigned attempt = 0;; ++attempt) {
     if (MoveFileExW(temporary.c_str(), path.c_str(),
                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
@@ -162,6 +166,9 @@ void publish(const std::filesystem::path& path, std::span<const uint8_t> data) {
                                std::to_string(error) + "): " + path.string());
     Sleep(25);
   }
+#else
+  std::filesystem::rename(temporary, path);
+#endif
 }
 void add_programs(std::map<uint64_t, shader_program>& programs,
                   std::vector<shader_program> additions) {
@@ -175,8 +182,9 @@ void add_programs(std::map<uint64_t, shader_program>& programs,
     }
   }
 }
-std::vector<uint8_t> serialize_programs(const std::map<uint64_t, shader_program>& programs) {
-  std::vector<uint8_t> data(shader_header.begin(), shader_header.end());
+std::vector<uint8_t> serialize_programs(const std::map<uint64_t, shader_program>& programs,
+                                        std::span<const uint8_t, 8> header = shader_header) {
+  std::vector<uint8_t> data(header.begin(), header.end());
   for (const auto& [hash, program] : programs) {
     append64(data, hash);
     append32(data, uint32_t(program.code.size() / 4) | (uint32_t(!program.vertex) << 31));
@@ -384,7 +392,8 @@ std::vector<shader_program> scan_shader_containers(std::span<const uint8_t> data
 
 std::vector<shader_program> read_shader_library(std::span<const uint8_t> data) {
   if (data.size() < shader_header.size() ||
-      !std::ranges::equal(data.first(shader_header.size()), shader_header))
+      (!std::ranges::equal(data.first(shader_header.size()), shader_header) &&
+       !std::ranges::equal(data.first(shader_header.size()), vulkan_shader_header)))
     throw std::runtime_error("Unsupported shader library");
   std::vector<shader_program> programs;
   size_t offset = shader_header.size();
@@ -407,9 +416,10 @@ std::vector<shader_program> read_shader_library(std::span<const uint8_t> data) {
   return programs;
 }
 
-void prepare_shader_inventory(const std::filesystem::path& game, const std::filesystem::path& cache,
-                              std::string_view inventory, const shader_progress& progress,
-                              std::span<const uint8_t> executable) {
+uint32_t prepare_shader_inventory(const std::filesystem::path& game,
+                                  const std::filesystem::path& cache, std::string_view inventory,
+                                  const shader_progress& progress,
+                                  std::span<const uint8_t> executable, bool d3d12_pipelines) {
   const auto directory = cache / "shaders/shareable";
   const auto library = cache / "shaders/disc-library.xsh";
   const auto identity = cache / "shaders/disc-library.id";
@@ -510,6 +520,11 @@ void prepare_shader_inventory(const std::filesystem::path& game, const std::file
           pipelines, [](const auto& entry) { return le64(entry.second, 0) == loading_copy_hash; }))
     add_programs(programs, {make_loading_copy_shader()});
   apply_variants(inventory, programs);
+  if (!d3d12_pipelines) {
+    publish(runtime_library, serialize_programs(programs, vulkan_shader_header));
+    progress("Loaded game shaders", uint32_t(programs.size()), uint32_t(programs.size()));
+    return uint32_t(programs.size());
+  }
   const auto missing_shader = [&](const auto& entry) {
     for (size_t offset : {size_t(0), size_t(16)}) {
       const auto shader = le64(entry.second, offset);
@@ -538,6 +553,7 @@ void prepare_shader_inventory(const std::filesystem::path& game, const std::file
   }
   publish(pipeline_file, data);
   progress("Game shader inventory ready", uint32_t(programs.size()), uint32_t(programs.size()));
+  return uint32_t(programs.size());
 }
 
 void collect_shader_inventory(const std::filesystem::path& cache,

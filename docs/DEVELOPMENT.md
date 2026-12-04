@@ -85,11 +85,12 @@ This opt-in check downloads the pinned packages, builds and runs a C++23 program
 using Windows resources and the bundled SDK, and keeps evidence under
 `out/launcher/toolchain-smoke-*/`. It requires internet access; routine tests skip it.
 
-Set `LOLLIPOP_IGNORE_INSTALLED_TOOLS=1` to force launcher setup to use bundled LLVM
+On Windows, set `LOLLIPOP_IGNORE_INSTALLED_TOOLS=1` to force launcher setup to use bundled LLVM
 and pinned downloads instead of discovering installed development tools. The
 opt-in `ui::tests::installation::full_fresh_iso_installation_downloads_builds_and_plays`
 test exercises the actual Install and Play actions. Build its test runner with
-`LOLLIPOP_BUNDLE_WINDOWS=1`, then run it with `--ignored --nocapture` and set
+`LOLLIPOP_BUNDLE_WINDOWS=1` on Windows or `LOLLIPOP_BUNDLE_LINUX=1` on Linux.
+Run it with `--ignored --nocapture` and set
 `LOLLIPOP_TEST_ISO`, `LOLLIPOP_TEST_INSTALL_ROOT` (a new folder), and
 `LOLLIPOP_TEST_LAUNCHER` (the packaged launcher executable). It keeps its isolated
 installation, setup log, game log and frame capture for inspection.
@@ -98,15 +99,16 @@ Installation paths support spaces and square brackets. The launcher fixes CMake'
 compiler-module glob escaping in its private package without modifying installed
 tools. Repair refreshes CMake caches left with an unidentified compiler.
 
-Launcher builds use `out/build/game-compile/` and the stable source copy in
-`out/source/`. Unchanged sources and manifests retain their timestamps. ReXGlue
+Launcher builds use `out/build/game-compile/` on Windows and `out/build/linux-compile/` on Linux.
+Both compile the source in `out/source/`. Unchanged sources and manifests retain their timestamps. ReXGlue
 skips unchanged translations; Ninja reuses objects and precompiled headers. Fixed
 SDK/compiler archive timestamps keep package cache paths stable. CMake starts fresh
 when source or compiler paths change, or compiler detection failed. Automatic
 regeneration is disabled for launcher builds to avoid loops from archived timestamps.
 
-Runtime files are staged in `out/build/game-staging/` and checked before replacing
-the playable build. Recovery records in `out/launcher/` protect directory swaps.
+Before replacing a playable build, the launcher checks its staged runtime in
+`out/build/game-staging/` on Windows or `out/build/linux-staging/` on Linux.
+Windows keeps recovery records in `out/launcher/` and Linux uses `out/launcher/linux/`.
 The version marker is published with the build and restored on rollback. Older
 installations show an unknown version until rebuilt.
 
@@ -114,11 +116,10 @@ The launcher embeds `VERSION` and `launcher/VERSION`; release notes come from Gi
 startup check compares the latest stable tag with the bundled recomp version.
 Newer releases show an Updates badge and a notice that can be dismissed for the
 session. Failed checks stay on the Updates page. Self-update selects the latest
-release's `Lollipop-Chainsaw-Launcher.exe`, checks its official
-URL, size and SHA-256, and downloads it through the resumable package cache. Its
-file version prevents launcher downgrades independently of the recomp version.
-A copy of the current launcher waits for the old process to exit, replaces its
-EXE atomically and restarts it. State stays beside the original EXE.
+release's `Lollipop-Chainsaw-Launcher.exe` or `Lollipop-Chainsaw-Launcher-linux-x86_64`,
+checks its official URL, size and SHA-256, and downloads it through the resumable package cache.
+On Windows, the EXE file version guards against downgrades and a helper replaces it after exit.
+On Linux, the launcher sets the executable permissions on the verified file, replaces the running binary atomically and restarts it.
 
 `launcher/src/settings.rs` edits `user/pc-settings.toml`. It preserves unrelated
 settings and comments, migrates the legacy FPS key, rejects malformed profiles and
@@ -128,8 +129,8 @@ executable or runtime DLLs are in use.
 
 The launcher is Rust with Slint 1.19.1, pinned in Cargo.toml and Cargo.lock.
 `build.rs` compiles the existing artwork and Slint UI, and packages the native game
-sources. `python tools.py launcher --package` packages the Windows SDK and compiler,
-then embeds those archives into the release executable. `--tests` runs the Rust test suite.
+sources. `python tools.py launcher --package` embeds the host's SDK in the release executable.
+The Windows package also includes the compiler. `--tests` runs the Rust test suite.
 Inter 4.1 and JetBrains Mono 2.304 are embedded with the UI, so interface text and
 logs use the same fonts on each platform without a font installation.
 

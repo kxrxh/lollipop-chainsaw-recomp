@@ -357,11 +357,15 @@ fn launcher_keeps_navigation_drafts_settings_and_platform_guards() {
         );
         window.set_help_open(false);
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
     {
         window.invoke_action("shaders".into());
         assert_eq!(window.get_status().as_str(), "Needs attention");
-        assert!(!destination.join("out/launcher/setup.pending").exists());
+        assert!(
+            !lollipop_launcher::game::build_state(&destination)
+                .join("setup.pending")
+                .exists()
+        );
         window.invoke_action("primary".into());
         assert!(!window.get_primary_enabled());
     }

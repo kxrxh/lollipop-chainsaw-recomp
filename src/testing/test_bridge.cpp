@@ -9,7 +9,11 @@
 #include <imgui_internal.h>
 #include <sstream>
 #include <stdexcept>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
 
 #include "settings/runtime_settings.h"
 #include <renderdoc_app.h>
@@ -30,21 +34,22 @@ std::string capture_frame(const std::filesystem::path& path) {
       image->rgba.size() != size_t(image->width) * image->height * 4)
     return "error invalid capture dimensions";
 
-  BITMAPFILEHEADER header{};
-  BITMAPINFOHEADER info{};
-  header.bfType = 0x4D42;
-  header.bfOffBits = sizeof(header) + sizeof(info);
-  header.bfSize = header.bfOffBits + DWORD(image->rgba.size());
-  info.biSize = sizeof(info);
-  info.biWidth = LONG(image->width);
-  info.biHeight = -LONG(image->height);
-  info.biPlanes = 1;
-  info.biBitCount = 32;
+  std::array<uint8_t, 54> header{'B', 'M'};
+  auto word = [&](size_t at, uint32_t value) {
+    for (size_t i = 0; i < 4; ++i)
+      header[at + i] = static_cast<uint8_t>(value >> (i * 8));
+  };
+  word(2, static_cast<uint32_t>(header.size() + image->rgba.size()));
+  word(10, header.size());
+  word(14, 40);
+  word(18, image->width);
+  word(22, 0u - image->height);
+  header[26] = 1;
+  header[28] = 32;
   for (size_t offset = 0; offset < image->rgba.size(); offset += 4)
     std::swap(image->rgba[offset], image->rgba[offset + 2]);
   std::ofstream file(path, std::ios::binary | std::ios::trunc);
-  file.write(reinterpret_cast<const char*>(&header), sizeof(header));
-  file.write(reinterpret_cast<const char*>(&info), sizeof(info));
+  file.write(reinterpret_cast<const char*>(header.data()), header.size());
   file.write(reinterpret_cast<const char*>(image->rgba.data()), image->rgba.size());
   file.close();
   if (!file)
@@ -53,10 +58,14 @@ std::string capture_frame(const std::filesystem::path& path) {
 }
 
 std::string control_gpu_capture(bool start) {
+#ifdef _WIN32
   const auto module = GetModuleHandleW(L"renderdoc.dll");
   const auto get_api =
       module ? reinterpret_cast<pRENDERDOC_GetAPI>(GetProcAddress(module, "RENDERDOC_GetAPI"))
              : nullptr;
+#else
+  const auto get_api = reinterpret_cast<pRENDERDOC_GetAPI>(dlsym(RTLD_DEFAULT, "RENDERDOC_GetAPI"));
+#endif
   void* api_pointer = nullptr;
   if (!get_api || !get_api(eRENDERDOC_API_Version_1_0_0, &api_pointer) || !api_pointer)
     return "error launch this test under RenderDoc first";

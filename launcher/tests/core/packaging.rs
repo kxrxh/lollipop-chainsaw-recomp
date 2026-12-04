@@ -26,6 +26,26 @@ fn bundled_sdk_installs_with_its_source_kit() {
 }
 
 #[test]
+fn sdk_identity_includes_unicode_and_shader_cancellation_patches() {
+    let temp = temp_dir();
+    let kit = lollipop_launcher::packages::extract_kit(temp.path()).unwrap();
+    let identity = lollipop_launcher::packages::sdk_identity(&kit).unwrap();
+    for name in ["rexglue-unicode", "rexglue-shader-cancel"] {
+        let patch = kit.join(format!("patches/{name}.patch"));
+        let original = std::fs::read(&patch).unwrap();
+        let mut changed = original.clone();
+        changed.push(b'\n');
+        std::fs::write(&patch, changed).unwrap();
+        assert_ne!(
+            lollipop_launcher::packages::sdk_identity(&kit).unwrap(),
+            identity,
+            "{name} must participate in the SDK identity"
+        );
+        std::fs::write(patch, original).unwrap();
+    }
+}
+
+#[test]
 fn bundled_source_kit_excludes_disc_and_generated_code() {
     let temp = temp_dir();
     let kit = lollipop_launcher::packages::extract_kit(temp.path()).unwrap();

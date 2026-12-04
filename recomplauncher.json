@@ -1,0 +1,617 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Lollipop Chainsaw Recomp",
+  "repo": "kxrxh/lollipop-chainsaw-recomp",
+  "inputs": [
+    {
+      "id": "game",
+      "role": "game",
+      "label": "Your Xbox 360 ISO or extracted folder (31BE13D9, or Japan Premium 3759EFF2)",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "iso"
+          ]
+        },
+        {
+          "type": "folder"
+        }
+      ],
+      "check": {
+        "ids": [
+          "565707D0"
+        ]
+      }
+    }
+  ],
+  "start": {
+    "program": [
+      "Lollipop Chainsaw Launcher.exe",
+      "lollipop-launcher"
+    ],
+    "args": [
+      "--play",
+      "--data={data}"
+    ]
+  },
+  "prepare": {
+    "program": [
+      "Lollipop Chainsaw Launcher.exe",
+      "lollipop-launcher"
+    ],
+    "args": [
+      "--prepare",
+      "--data={data}",
+      "--game={input:game}"
+    ],
+    "label": "Importing your disc and building the game",
+    "done": [
+      "{data}/out/launcher/recomplauncher-build.txt"
+    ],
+    "keeps_copy": true,
+    "options": [
+      {
+        "id": "msvc",
+        "label": "Microsoft C++ build tools",
+        "note": "Downloads private build packages when compatible tools are missing. No system installation.",
+        "os": [
+          "windows"
+        ],
+        "required": true,
+        "args": [
+          "--accept-msvc-license"
+        ],
+        "license": {
+          "name": "Microsoft Visual Studio license terms",
+          "url": "https://visualstudio.microsoft.com/license-terms/vs2022-ga-diagnosticbuildtools/"
+        }
+      },
+      {
+        "id": "windows_sdk",
+        "label": "Microsoft Windows SDK",
+        "note": "Downloads private Windows SDK headers and libraries when needed.",
+        "os": [
+          "windows"
+        ],
+        "required": true,
+        "args": [
+          "--accept-windows-sdk-license"
+        ],
+        "license": {
+          "name": "Microsoft Windows SDK license terms",
+          "url": "https://aka.ms/WinSDKLicense"
+        }
+      }
+    ]
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "toml",
+      "file": [
+        {
+          "path": "{data}/user/pc-settings.toml"
+        }
+      ],
+      "new": {
+        "lollipop_language": "\"INT\"",
+        "lollipop_voice_language": "\"auto\"",
+        "window_width": "\"2560\"",
+        "window_height": "\"1440\"",
+        "fullscreen": "\"true\"",
+        "vsync": "\"true\"",
+        "present_letterbox": "\"true\"",
+        "resolution_scale": "\"2\"",
+        "swap_post_effect": "\"none\"",
+        "anisotropic_override": "\"5\"",
+        "lollipop_shadow_resolution": "\"0\"",
+        "lollipop_fps": "\"60\"",
+        "present_dither": "\"false\"",
+        "lollipop_film_grain": "\"true\"",
+        "lollipop_depth_of_field": "\"true\"",
+        "lollipop_vignette": "\"true\""
+      }
+    }
+  ],
+  "saves": [
+    "{data}/user"
+  ],
+  "folders": {
+    "game": [
+      {
+        "path": "{data}/game"
+      }
+    ],
+    "saves": [
+      {
+        "path": "{data}/user"
+      }
+    ],
+    "logs": [
+      {
+        "path": "{data}/logs"
+      }
+    ],
+    "cache": [
+      {
+        "path": "{data}/cache"
+      }
+    ],
+    "setup_logs": [
+      {
+        "path": "{data}/out/launcher"
+      }
+    ]
+  },
+  "settings": [
+    {
+      "id": "lollipop_language",
+      "label": "Text language",
+      "help": "Menus and subtitles included on your disc.",
+      "choices": [
+        {
+          "label": "English",
+          "set": {
+            "lollipop_language": "\"INT\""
+          }
+        },
+        {
+          "label": "German",
+          "set": {
+            "lollipop_language": "\"DEU\""
+          }
+        },
+        {
+          "label": "Spanish (Latin America)",
+          "set": {
+            "lollipop_language": "\"ESM\""
+          }
+        },
+        {
+          "label": "Spanish",
+          "set": {
+            "lollipop_language": "\"ESN\""
+          }
+        },
+        {
+          "label": "French",
+          "set": {
+            "lollipop_language": "\"FRA\""
+          }
+        },
+        {
+          "label": "Italian",
+          "set": {
+            "lollipop_language": "\"ITA\""
+          }
+        },
+        {
+          "label": "Portuguese (Brazil)",
+          "set": {
+            "lollipop_language": "\"PTB\""
+          }
+        },
+        {
+          "label": "Russian",
+          "set": {
+            "lollipop_language": "\"RUS\""
+          }
+        },
+        {
+          "label": "Japanese",
+          "set": {
+            "lollipop_language": "\"JPN\""
+          }
+        }
+      ],
+      "defaults": {
+        "lollipop_language": "\"INT\""
+      }
+    },
+    {
+      "id": "lollipop_voice_language",
+      "label": "Audio language",
+      "help": "Spoken dialogue, independent of text.",
+      "choices": [
+        {
+          "label": "Game default",
+          "set": {
+            "lollipop_voice_language": "\"auto\""
+          }
+        },
+        {
+          "label": "English",
+          "set": {
+            "lollipop_voice_language": "\"INT\""
+          }
+        },
+        {
+          "label": "Japanese",
+          "set": {
+            "lollipop_voice_language": "\"JPN\""
+          }
+        }
+      ],
+      "defaults": {
+        "lollipop_voice_language": "\"auto\""
+      }
+    },
+    {
+      "id": "window_size",
+      "label": "Window resolution",
+      "help": "Borderless fullscreen uses your desktop resolution.",
+      "choices": [
+        {
+          "label": "1280 × 720",
+          "set": {
+            "window_width": "\"1280\"",
+            "window_height": "\"720\""
+          }
+        },
+        {
+          "label": "1600 × 900",
+          "set": {
+            "window_width": "\"1600\"",
+            "window_height": "\"900\""
+          }
+        },
+        {
+          "label": "1920 × 1080",
+          "set": {
+            "window_width": "\"1920\"",
+            "window_height": "\"1080\""
+          }
+        },
+        {
+          "label": "2560 × 1440",
+          "set": {
+            "window_width": "\"2560\"",
+            "window_height": "\"1440\""
+          }
+        },
+        {
+          "label": "3840 × 2160",
+          "set": {
+            "window_width": "\"3840\"",
+            "window_height": "\"2160\""
+          }
+        }
+      ],
+      "defaults": {
+        "window_width": "\"2560\"",
+        "window_height": "\"1440\""
+      }
+    },
+    {
+      "id": "fullscreen",
+      "label": "Display mode",
+      "help": "Use a window or fill the desktop.",
+      "choices": [
+        {
+          "label": "Windowed",
+          "set": {
+            "fullscreen": "\"false\""
+          }
+        },
+        {
+          "label": "Borderless fullscreen",
+          "set": {
+            "fullscreen": "\"true\""
+          }
+        }
+      ],
+      "defaults": {
+        "fullscreen": "\"true\""
+      }
+    },
+    {
+      "id": "vsync",
+      "label": "Vertical sync",
+      "help": "Reduces screen tearing.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "vsync": "\"false\""
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "vsync": "\"true\""
+          }
+        }
+      ],
+      "defaults": {
+        "vsync": "\"true\""
+      }
+    },
+    {
+      "id": "present_letterbox",
+      "label": "Aspect ratio",
+      "help": "Keep the original picture proportions.",
+      "choices": [
+        {
+          "label": "Original proportions",
+          "set": {
+            "present_letterbox": "\"true\""
+          }
+        },
+        {
+          "label": "Stretch to window",
+          "set": {
+            "present_letterbox": "\"false\""
+          }
+        }
+      ],
+      "defaults": {
+        "present_letterbox": "\"true\""
+      }
+    },
+    {
+      "id": "resolution_scale",
+      "label": "Render resolution",
+      "help": "Higher internal resolution increases GPU usage.",
+      "choices": [
+        {
+          "label": "1280 × 720 / Native",
+          "set": {
+            "resolution_scale": "\"1\""
+          }
+        },
+        {
+          "label": "2560 × 1440 / 2x",
+          "set": {
+            "resolution_scale": "\"2\""
+          }
+        },
+        {
+          "label": "3840 × 2160 / 3x",
+          "set": {
+            "resolution_scale": "\"3\""
+          }
+        }
+      ],
+      "defaults": {
+        "resolution_scale": "\"2\""
+      }
+    },
+    {
+      "id": "swap_post_effect",
+      "label": "Anti-aliasing",
+      "help": "Smooths jagged edges.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "swap_post_effect": "\"none\""
+          }
+        },
+        {
+          "label": "FXAA",
+          "set": {
+            "swap_post_effect": "\"fxaa\""
+          }
+        },
+        {
+          "label": "FXAA / Strong",
+          "set": {
+            "swap_post_effect": "\"fxaa_extreme\""
+          }
+        }
+      ],
+      "defaults": {
+        "swap_post_effect": "\"none\""
+      }
+    },
+    {
+      "id": "anisotropic_override",
+      "label": "Texture filtering",
+      "help": "Sharper textures at an angle.",
+      "choices": [
+        {
+          "label": "Original",
+          "set": {
+            "anisotropic_override": "\"-1\""
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "anisotropic_override": "\"0\""
+          }
+        },
+        {
+          "label": "2x",
+          "set": {
+            "anisotropic_override": "\"2\""
+          }
+        },
+        {
+          "label": "4x",
+          "set": {
+            "anisotropic_override": "\"3\""
+          }
+        },
+        {
+          "label": "8x",
+          "set": {
+            "anisotropic_override": "\"4\""
+          }
+        },
+        {
+          "label": "16x",
+          "set": {
+            "anisotropic_override": "\"5\""
+          }
+        }
+      ],
+      "defaults": {
+        "anisotropic_override": "\"5\""
+      }
+    },
+    {
+      "id": "lollipop_shadow_resolution",
+      "label": "Shadow resolution",
+      "help": "Sharper character shadows. Applies live; increases GPU usage.",
+      "choices": [
+        {
+          "label": "Original",
+          "set": {
+            "lollipop_shadow_resolution": "\"0\""
+          }
+        },
+        {
+          "label": "256 × 256",
+          "set": {
+            "lollipop_shadow_resolution": "\"256\""
+          }
+        },
+        {
+          "label": "512 × 512",
+          "set": {
+            "lollipop_shadow_resolution": "\"512\""
+          }
+        },
+        {
+          "label": "1024 × 1024",
+          "set": {
+            "lollipop_shadow_resolution": "\"1024\""
+          }
+        }
+      ],
+      "defaults": {
+        "lollipop_shadow_resolution": "\"0\""
+      }
+    },
+    {
+      "id": "lollipop_fps",
+      "label": "Frame rate limit",
+      "help": "Choose the original 30 FPS or smoother 60 FPS gameplay.",
+      "choices": [
+        {
+          "label": "30 FPS / Original",
+          "set": {
+            "lollipop_fps": "\"30\""
+          }
+        },
+        {
+          "label": "60 FPS",
+          "set": {
+            "lollipop_fps": "\"60\""
+          }
+        }
+      ],
+      "defaults": {
+        "lollipop_fps": "\"60\""
+      }
+    },
+    {
+      "id": "present_dither",
+      "label": "Color dithering",
+      "help": "Reduces color banding.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "present_dither": "\"false\""
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "present_dither": "\"true\""
+          }
+        }
+      ],
+      "defaults": {
+        "present_dither": "\"false\""
+      }
+    },
+    {
+      "id": "lollipop_film_grain",
+      "label": "Film grain",
+      "help": "Shows the original grain in rendered scenes.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "lollipop_film_grain": "\"false\""
+          }
+        },
+        {
+          "label": "Original",
+          "set": {
+            "lollipop_film_grain": "\"true\""
+          }
+        }
+      ],
+      "defaults": {
+        "lollipop_film_grain": "\"true\""
+      }
+    },
+    {
+      "id": "lollipop_depth_of_field",
+      "label": "Depth of field",
+      "help": "Blurs near or distant objects to simulate camera focus.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "lollipop_depth_of_field": "\"false\""
+          }
+        },
+        {
+          "label": "Original",
+          "set": {
+            "lollipop_depth_of_field": "\"true\""
+          }
+        }
+      ],
+      "defaults": {
+        "lollipop_depth_of_field": "\"true\""
+      }
+    },
+    {
+      "id": "lollipop_vignette",
+      "label": "Vignette",
+      "help": "Darkens the edges of the gameplay picture.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "lollipop_vignette": "\"false\""
+          }
+        },
+        {
+          "label": "Original",
+          "set": {
+            "lollipop_vignette": "\"true\""
+          }
+        }
+      ],
+      "defaults": {
+        "lollipop_vignette": "\"true\""
+      }
+    }
+  ],
+  "actions": [
+    {
+      "id": "saves",
+      "label": "Open Saves Folder",
+      "open": "saves"
+    },
+    {
+      "id": "logs",
+      "label": "Open Logs Folder",
+      "open": "logs"
+    },
+    {
+      "id": "setup_logs",
+      "label": "Open Setup Logs",
+      "open": "setup_logs"
+    }
+  ]
+}

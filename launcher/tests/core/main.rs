@@ -4,6 +4,7 @@ mod installation;
 mod packaging;
 mod platform;
 mod releases;
+mod recomplauncher;
 mod settings;
 mod tools;
 

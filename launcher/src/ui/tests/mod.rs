@@ -3,7 +3,7 @@ use super::*;
 use std::fs;
 
 mod dialogs;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod installation;
 mod progress;
 mod updates;

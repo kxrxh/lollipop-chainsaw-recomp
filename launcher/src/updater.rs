@@ -10,6 +10,7 @@ use std::{
     process::Command,
 };
 
+#[cfg(not(target_os = "linux"))]
 const SHORTCUT_SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
 $desktop = [Environment]::GetFolderPath('DesktopDirectory')
@@ -80,6 +81,7 @@ pub fn validate_request(arguments: &[String]) -> Result<Request> {
     })
 }
 
+#[cfg(not(target_os = "linux"))]
 fn powershell(script: &str) -> Command {
     let path = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
@@ -109,6 +111,7 @@ pub fn prepare(
     cache: &Path,
     tools: &Tools,
 ) -> Result<Option<(PathBuf, String)>> {
+    ensure!(!platform::managed(), "{}", platform::MANAGED_UPDATES);
     platform::require_game_support()?;
     let (asset, digest) = releases::launcher_asset(release)?;
     if files::hash_file(executable)? == digest {
@@ -137,29 +140,58 @@ pub fn prepare(
     Ok(Some((path, digest.into())))
 }
 pub fn start_replacement(source: &Path, target: &Path, hash: &str) -> Result<()> {
+    ensure!(!platform::managed(), "{}", platform::MANAGED_UPDATES);
     platform::require_game_support()?;
     ensure!(
         files::hash_file(source)? == hash,
         "The downloaded launcher changed before the update."
     );
-    let helper = source
-        .parent()
-        .context("Missing updater directory")?
-        .join("updater.exe");
-    fs::copy(std::env::current_exe()?, &helper)?;
-    Command::new(helper)
-        .args([
-            FINISH,
-            &target.to_string_lossy(),
-            &std::process::id().to_string(),
-            &source.to_string_lossy(),
-            hash,
-        ])
-        .spawn()?;
-    Ok(())
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // A running ELF can be replaced atomically. Set its mode before publication.
+        files::no_links(target)?;
+        let mut next = tempfile::NamedTempFile::new_in(
+            target.parent().context("Missing launcher directory")?,
+        )?;
+        std::io::copy(&mut fs::File::open(source)?, next.as_file_mut())?;
+        ensure!(
+            files::hash_file(next.path())? == hash,
+            "Launcher download changed."
+        );
+        next.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o755))?;
+        next.as_file().sync_all()?;
+        next.persist(target)?;
+        Command::new(target).spawn()?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let helper = source
+            .parent()
+            .context("Missing updater directory")?
+            .join("updater.exe");
+        fs::copy(std::env::current_exe()?, &helper)?;
+        Command::new(helper)
+            .args([
+                FINISH,
+                &target.to_string_lossy(),
+                &std::process::id().to_string(),
+                &source.to_string_lossy(),
+                hash,
+            ])
+            .spawn()?;
+        Ok(())
+    }
 }
 pub fn complete(arguments: &[String]) -> Result<()> {
+    ensure!(!platform::managed(), "{}", platform::MANAGED_UPDATES);
     platform::require_game_support()?;
+    ensure!(
+        cfg!(windows),
+        "The launcher update helper is only used on Windows."
+    );
     let request = validate_request(arguments)?;
     ensure!(
         files::hash_file(&request.source)? == request.hash,
@@ -201,7 +233,32 @@ pub fn complete(arguments: &[String]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn desktop_entry(target: &Path) -> Result<String> {
+    let target = target.to_str().context("Invalid launcher path")?;
+    let mut escaped = String::new();
+    for ch in target.chars() {
+        match ch {
+            '\\' => escaped.push_str(r"\\\\"),
+            '"' | '`' | '$' => {
+                escaped.push_str(r"\\");
+                escaped.push(ch);
+            }
+            '%' => escaped.push_str("%%"),
+            c if c.is_control() => anyhow::bail!("Invalid desktop shortcut path."),
+            c => escaped.push(c),
+        }
+    }
+    Ok(format!(
+        "[Desktop Entry]\nType=Application\nName=Lollipop Chainsaw Recomp\nExec=\"{escaped}\"\nTerminal=false\n"
+    ))
+}
+
 pub fn create_shortcut(destination: &Path, executable: &Path) -> Result<()> {
+    ensure!(
+        !platform::managed(),
+        "Desktop shortcuts are managed by RecompLauncher."
+    );
     platform::require_game_support()?;
     ensure!(
         crate::game::ready(destination),
@@ -212,16 +269,46 @@ pub fn create_shortcut(destination: &Path, executable: &Path) -> Result<()> {
         crate::game::install_launcher(executable, destination)?;
     }
     let target = destination.join(platform::LAUNCHER_NAME);
-    let output = powershell(SHORTCUT_SCRIPT)
-        .env("LOLLIPOP_SHORTCUT_TARGET", target)
-        .env("LOLLIPOP_SHORTCUT_DIRECTORY", destination)
-        .output()?;
-    ensure!(
-        output.status.success(),
-        "Couldn't create the desktop shortcut. {}",
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
-    Ok(())
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let desktop = Command::new("xdg-user-dir")
+            .arg("DESKTOP")
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| PathBuf::from(s.trim()))
+            .filter(|p| p.is_absolute() && p.is_dir())
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .map(|h| PathBuf::from(h).join("Desktop"))
+                    .filter(|p| p.is_dir())
+            })
+            .context("Your desktop folder could not be found.")?;
+        let path = desktop.join("Lollipop Chainsaw Recomp.desktop");
+        let entry = desktop_entry(&target)?;
+        ensure!(
+            !path.exists() || fs::read_to_string(&path)? == entry,
+            "A different desktop shortcut already uses this name."
+        );
+        files::atomic_write(&path, entry.as_bytes())?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let output = powershell(SHORTCUT_SCRIPT)
+            .env("LOLLIPOP_SHORTCUT_TARGET", target)
+            .env("LOLLIPOP_SHORTCUT_DIRECTORY", destination)
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "Couldn't create the desktop shortcut. {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        Ok(())
+    }
 }
 
 pub fn replace_verified(source: &Path, target: &Path, hash: &str) -> Result<()> {
@@ -301,4 +388,16 @@ $shortcut.Save()
             "A different desktop shortcut already uses this name."
         );
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn desktop_shortcut_exec_preserves_literal_path_characters() {
+    let entry = desktop_entry(Path::new(r#"/tmp/save 100%/a"b\c$d" It"#)).unwrap();
+    assert!(
+        entry
+            .lines()
+            .any(|line| line == r#"Exec="/tmp/save 100%%/a\\"b\\\\c\\$d\\" It""#)
+    );
+    assert!(desktop_entry(Path::new("/tmp/a\nb")).is_err());
 }

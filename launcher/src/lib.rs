@@ -1,3 +1,4 @@
+pub mod cli;
 pub mod dlc;
 pub mod files;
 pub mod game;

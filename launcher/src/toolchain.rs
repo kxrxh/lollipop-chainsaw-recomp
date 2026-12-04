@@ -94,6 +94,36 @@ pub fn prepare(
     destination: &Path,
     runtime: &Path,
 ) -> Result<Toolchain> {
+    if cfg!(target_os = "linux") {
+        let find = |names: &[&str]| -> Result<PathBuf> {
+            let path = env::var_os("PATH").unwrap_or_default();
+            names
+                .iter()
+                .find_map(|name| {
+                    env::split_paths(&path)
+                        .map(|p| p.join(name))
+                        .find(|p| p.is_file())
+                })
+                .with_context(|| format!("Install {} and restart the launcher.", names[0]))
+        };
+        let compiler = find(&["clang++-20", "clang++"])?;
+        let version = tools.run(
+            &compiler,
+            destination,
+            &["--version".into()],
+            "Checking Clang",
+        )?;
+        anyhow::ensure!(
+            version.contains("clang version 20.1.8"),
+            "Game setup requires Clang 20.1.8."
+        );
+        return Ok(Toolchain {
+            compiler,
+            cmake: find(&["cmake"])?,
+            ninja: find(&["ninja"])?,
+            arguments: vec![],
+        });
+    }
     let discover_installed = env::var_os("LOLLIPOP_IGNORE_INSTALLED_TOOLS").as_deref()
         != Some(std::ffi::OsStr::new("1"));
     prepare_with_discovery(tools, cache, destination, runtime, discover_installed)

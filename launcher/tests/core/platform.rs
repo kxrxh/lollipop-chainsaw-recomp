@@ -4,9 +4,14 @@ use super::temp_dir;
 use std::fs;
 
 #[test]
-#[cfg(not(windows))]
-fn future_game_platforms_reject_windows_operations_before_mutating_data() {
-    assert!(lollipop_launcher::platform::require_game_support().is_err());
+fn game_support_matches_the_packaged_platforms() {
+    assert_eq!(
+        lollipop_launcher::platform::require_game_support().is_ok(),
+        cfg!(all(
+            target_arch = "x86_64",
+            any(windows, target_os = "linux")
+        ))
+    );
 }
 
 #[test]

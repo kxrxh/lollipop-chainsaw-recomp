@@ -14,7 +14,8 @@ from .test_control import read_text
 
 def launch_arguments(game, user, cache, arguments, precompile=False):
     defaults = {"game_data_root": str(Path(game).resolve()), "user_data_root": str(Path(user).resolve()),
-                "cache_root": str(Path(cache).resolve())}
+                "cache_root": str(Path(cache).resolve()),
+                "log_file": str(ROOT / "logs/lollipop.log")}
     if WINDOWS:
         defaults.update(d3d12_pipeline_creation_threads=4, render_target_path_d3d12="rov")
     if precompile:
@@ -46,6 +47,9 @@ def main(args):
     arguments = launch_arguments(args.game_directory, args.user_directory, args.cache_directory,
                                  arguments, args.precompile_shaders)
     if not args.precompile_shaders:
+        for argument in arguments:
+            if argument.startswith("--log_file="):
+                Path(argument.removeprefix("--log_file=")).parent.mkdir(parents=True, exist_ok=True)
         run([program, *arguments])
         return
     if not (build / "shader-precompile-v1.ready").is_file():

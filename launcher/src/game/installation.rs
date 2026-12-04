@@ -15,6 +15,13 @@ pub fn can_update(destination: &Path) -> bool {
         && destination.join("game/AshGame").is_dir()
         && destination.join("game/Engine").is_dir()
 }
+pub fn build_state(destination: &Path) -> PathBuf {
+    destination.join(if cfg!(target_os = "linux") {
+        "out/launcher/linux"
+    } else {
+        "out/launcher"
+    })
+}
 pub fn ready(destination: &Path) -> bool {
     platform::GAME_AVAILABLE
         && platform::build_directory(destination)
@@ -23,7 +30,7 @@ pub fn ready(destination: &Path) -> bool {
         && destination.join("game/default.xex").is_file()
         && destination.join("game/AshGame").is_dir()
         && destination.join("game/Engine").is_dir()
-        && !destination.join("out/launcher/setup.pending").exists()
+        && !build_state(destination).join("setup.pending").exists()
 }
 pub fn initialize(destination: &Path) -> Result<()> {
     files::no_links(destination)?;
@@ -60,10 +67,14 @@ pub fn validate_game(folder: &Path) -> Result<&'static str> {
     Ok(template)
 }
 pub fn stage(destination: &Path) -> PathBuf {
-    destination.join("out/build/game-staging")
+    destination.join(if cfg!(target_os = "linux") {
+        "out/build/linux-staging"
+    } else {
+        "out/build/game-staging"
+    })
 }
 pub fn recover(destination: &Path) -> Result<()> {
-    let state = destination.join("out/launcher");
+    let state = build_state(destination);
     let journal = state.join("publish.pending");
     if !journal.is_file() {
         return Ok(());
@@ -108,18 +119,28 @@ pub fn recover(destination: &Path) -> Result<()> {
     }
     Ok(())
 }
+pub(crate) fn build_complete(build: &Path) -> bool {
+    ["lollipop", "lollipop_shader_tool", "lollipop_dlc_tool"]
+        .iter()
+        .all(|name| build.join(platform::executable(name)).is_file())
+        && (!cfg!(target_os = "linux") || build.join("pipelines.txt").is_file())
+        && packages::RUNTIME
+            .iter()
+            .all(|name| build.join(name).is_file())
+}
 pub fn publish(destination: &Path, had_playable: bool) -> Result<()> {
     let stage = stage(destination);
     let active = platform::build_directory(destination);
     ensure!(
-        stage.join(platform::executable("lollipop")).is_file()
-            && packages::RUNTIME.iter().all(|n| stage.join(n).is_file()),
+        build_complete(&stage),
         "The updated game is incomplete. The previous build was kept."
     );
-    files::atomic_write(
-        &stage.join("recomp-version.txt"),
-        releases::GAME_VERSION.trim().as_bytes(),
-    )?;
+    if !stage.join("recomp-version.txt").is_file() {
+        files::atomic_write(
+            &stage.join("recomp-version.txt"),
+            releases::GAME_VERSION.trim().as_bytes(),
+        )?;
+    }
     if active.is_dir() {
         for entry in fs::read_dir(&active)? {
             let entry = entry?;
@@ -132,7 +153,7 @@ pub fn publish(destination: &Path, had_playable: bool) -> Result<()> {
             }
         }
     }
-    let state = destination.join("out/launcher");
+    let state = build_state(destination);
     fs::create_dir_all(&state)?;
     if let Some(parent) = active.parent() {
         fs::create_dir_all(parent)?;
@@ -166,5 +187,8 @@ pub fn install_launcher(executable: &Path, destination: &Path) -> Result<()> {
     if platform::same_path(executable, &target) {
         return Ok(());
     }
-    files::atomic_write(&target, &fs::read(executable)?)
+    files::atomic_write(&target, &fs::read(executable)?)?;
+    #[cfg(unix)]
+    fs::set_permissions(&target, fs::metadata(executable)?.permissions())?;
+    Ok(())
 }

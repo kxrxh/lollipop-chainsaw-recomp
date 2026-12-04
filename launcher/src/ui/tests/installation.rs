@@ -46,6 +46,7 @@ fn bridge(controller: &Controller, directory: &Path, command: &str) -> String {
 #[test]
 #[ignore = "requires bundled payloads, a supported ISO, internet and a GPU; builds the complete game"]
 fn full_fresh_iso_installation_downloads_builds_and_plays() {
+    #[cfg(windows)]
     assert_eq!(
         std::env::var("LOLLIPOP_IGNORE_INSTALLED_TOOLS").unwrap(),
         "1"
@@ -110,48 +111,57 @@ fn full_fresh_iso_installation_downloads_builds_and_plays() {
         root.join("install.log"),
     )
     .unwrap();
-    let cache =
-        fs::read_to_string(destination.join("out/build/game-compile/CMakeCache.txt")).unwrap();
-    let normalized = destination
-        .to_string_lossy()
-        .replace('\\', "/")
-        .to_ascii_lowercase();
-    for key in [
-        "CMAKE_CXX_COMPILER:",
-        "CMAKE_AR:",
-        "CMAKE_LINKER:",
-        "CMAKE_MAKE_PROGRAM:",
-        "CMAKE_RC_COMPILER:",
-        "CMAKE_MT:",
-    ] {
-        let line = cache.lines().find(|line| line.starts_with(key)).unwrap();
-        assert!(
-            line.replace('\\', "/")
-                .to_ascii_lowercase()
-                .contains(&normalized),
-            "Used an installed tool: {line}"
-        );
+    #[cfg(windows)]
+    {
+        let cache =
+            fs::read_to_string(destination.join("out/build/game-compile/CMakeCache.txt")).unwrap();
+        let normalized = destination
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        for key in [
+            "CMAKE_CXX_COMPILER:",
+            "CMAKE_AR:",
+            "CMAKE_LINKER:",
+            "CMAKE_MAKE_PROGRAM:",
+            "CMAKE_RC_COMPILER:",
+            "CMAKE_MT:",
+        ] {
+            let line = cache.lines().find(|line| line.starts_with(key)).unwrap();
+            assert!(
+                line.replace('\\', "/")
+                    .to_ascii_lowercase()
+                    .contains(&normalized),
+                "Used an installed tool: {line}"
+            );
+        }
+        let packages = destination.join("out/tools/packages");
+        let names: Vec<_> = fs::read_dir(packages)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        for package in [
+            "Disc-",
+            "LLVM-",
+            "CMake-",
+            "Ninja-",
+            "MSVCHeaders-",
+            "MSVCLibraries-",
+            "WindowsSDKHeaders-",
+            "WindowsSDKLibraries-",
+        ] {
+            assert!(
+                names.iter().any(|name| name.starts_with(package)),
+                "Missing provided package {package}"
+            );
+        }
     }
-    let packages = destination.join("out/tools/packages");
-    let names: Vec<_> = fs::read_dir(packages)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    for package in [
-        "Disc-",
-        "LLVM-",
-        "CMake-",
-        "Ninja-",
-        "MSVCHeaders-",
-        "MSVCLibraries-",
-        "WindowsSDKHeaders-",
-        "WindowsSDKLibraries-",
-    ] {
-        assert!(
-            names.iter().any(|name| name.starts_with(package)),
-            "Missing provided package {package}"
-        );
-    }
+    #[cfg(target_os = "linux")]
+    assert!(
+        destination
+            .join("out/build/linux-compile/CMakeCache.txt")
+            .is_file()
+    );
     let build = platform::build_directory(&destination);
     let control = root.join("game-control");
     let log = root.join("game.log");

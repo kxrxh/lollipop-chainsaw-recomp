@@ -58,7 +58,7 @@ pub(super) fn refresh_home(window: &MainWindow, state: &mut State) {
         (
             "Game port pending",
             "Native game port pending",
-            "Setup and play unlock with the Linux/macOS game ports.",
+            "Setup and play require the native game port.",
             "Coming soon",
         )
     } else if ready {

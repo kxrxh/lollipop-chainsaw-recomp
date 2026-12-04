@@ -7,7 +7,12 @@
 #include <rex/logging/log_category.h>
 #include <rex/memory/endian.h>
 #include <vector>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 namespace lollipop {
 namespace {
@@ -15,6 +20,7 @@ std::atomic<uint32_t> startup_live_check{};
 } // namespace
 
 bool prefetch_recompiled_code() {
+#ifdef _WIN32
   auto* module = reinterpret_cast<std::byte*>(GetModuleHandleW(nullptr));
   std::vector<WIN32_MEMORY_RANGE_ENTRY> ranges;
   size_t bytes = 0;
@@ -39,6 +45,14 @@ bool prefetch_recompiled_code() {
   }
   REXLOG_INFO("Prefetched {} MiB of recompiled code", bytes / (1024 * 1024));
   return true;
+#else
+  const int fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
+  if (fd < 0)
+    return false;
+  const int result = posix_fadvise(fd, 0, 0, POSIX_FADV_WILLNEED);
+  close(fd);
+  return result == 0;
+#endif
 }
 
 void set_startup_live_check(uint32_t function) { startup_live_check.store(function); }

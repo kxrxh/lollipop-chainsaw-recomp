@@ -27,8 +27,12 @@ public:
 };
 } // namespace
 
+#ifdef _WIN32
 int wmain(int argc, wchar_t** argv) try {
-  if (argc != 4 || std::wstring_view(argv[1]) != L"prepare")
+#else
+int main(int argc, char** argv) try {
+#endif
+  if (argc != 4 || std::filesystem::path(argv[1]) != "prepare")
     throw std::runtime_error("Usage: lollipop_dlc_tool prepare <package> <new staging folder>");
   dlc_reader reader(argv[3]);
   lollipop::prepare_dlc_package(argv[2], argv[3]);

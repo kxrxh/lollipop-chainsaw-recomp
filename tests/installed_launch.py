@@ -23,11 +23,10 @@ def probe(executable, root, expected, extra=()):
     log.unlink(missing_ok=True)
     result = subprocess.run(
         [executable, "--lollipop_precompile_only=true", "--ui.driver=none",
-         "--hid.drivers=sdl3", "--apu.driver=sdl3", "--gpu.driver=null",
+         "--hid.drivers=none", "--apu.driver=none", "--gpu.driver=null",
          "--title.entry=missing-probe.xex", f"--user_data_root={root / 'user'}",
          f"--cache_root={root / 'cache'}", f"--log_file={log}", *extra],
-        cwd=root.parent, env=dict(os.environ, SDL_AUDIO_DRIVER="dummy"),
-        capture_output=True, timeout=30)
+        cwd=root.parent, capture_output=True, timeout=30)
     output = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
     if result.returncode == 0 or expected not in output:
         raise RuntimeError(f"Unexpected direct launch at {executable} ({result.returncode}):\n"

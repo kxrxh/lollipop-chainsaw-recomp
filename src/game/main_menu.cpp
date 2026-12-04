@@ -1,4 +1,5 @@
 #include "main_menu.h"
+#include "game/asset_file.h"
 #include "game/package_lzx.h"
 
 #include <algorithm>
@@ -11,9 +12,6 @@
 #include <string>
 #include <string_view>
 #include <utility>
-#include <windows.h>
-
-#include <bcrypt.h>
 
 namespace lollipop {
 namespace {
@@ -643,9 +641,7 @@ std::vector<uint8_t> make_options_menu(std::span<const uint8_t> source) {
                                              0x56, 0x59, 0xab, 0x15, 0x4a, 0xfe, 0x32, 0xfd,
                                              0xd7, 0x60, 0x35, 0xf4, 0x2d, 0x5b, 0x7a, 0xac};
   std::array<uint8_t, 32> digest{};
-  if (source.size() != 229376 ||
-      BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, const_cast<uint8_t*>(source.data()),
-                 ULONG(source.size()), digest.data(), ULONG(digest.size())) < 0 ||
+  if (source.size() != 229376 || !sha256(source, digest) ||
       (digest != international && digest != japanese))
     throw std::runtime_error("Options requires a verified disc package");
   const auto chunks = read(source, 113);
@@ -719,13 +715,13 @@ void cache_options_menu(const std::filesystem::path& game, const std::filesystem
       // An interrupted cache write can be rebuilt from the verified disc.
     }
   }
-  auto temporary = target;
-  temporary += "." + std::to_string(GetCurrentProcessId()) + ".tmp";
+  const auto temporary = temporary_asset_path(target);
   std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
   file.write(reinterpret_cast<const char*>(patched.data()), patched.size());
   file.close();
-  if (!file || !MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING))
+  if (!file)
     throw std::runtime_error("Could not cache native Options");
+  std::filesystem::rename(temporary, target);
 }
 
 std::vector<uint8_t> make_main_menu(std::span<const uint8_t> source, std::string_view language) {
@@ -738,9 +734,7 @@ std::vector<uint8_t> make_main_menu(std::span<const uint8_t> source, std::string
                                           0xa5, 0x0a, 0x55, 0xe9, 0x9e, 0xf5, 0xf5, 0x0a,
                                           0xed, 0xff, 0xdd, 0xd5, 0x0f, 0xa9, 0x79, 0xd5};
   std::array<uint8_t, 32> digest{};
-  if (source.size() != 3276800 ||
-      BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, const_cast<uint8_t*>(source.data()),
-                 ULONG(source.size()), digest.data(), ULONG(digest.size())) < 0 ||
+  if (source.size() != 3276800 || !sha256(source, digest) ||
       (digest != expected && digest != japan))
     throw std::runtime_error("Quit Game requires the verified disc's MENU_PL.xxx");
   const bool japanese = digest == japan;
@@ -817,13 +811,13 @@ void cache_main_menu(const std::filesystem::path& game, const std::filesystem::p
   std::filesystem::create_directories(cache);
   const auto patched = make_main_menu(source, language);
   auto publish = [](const std::filesystem::path& target, const char* data, size_t size) {
-    auto temporary = target;
-    temporary += "." + std::to_string(GetCurrentProcessId()) + ".tmp";
+    const auto temporary = temporary_asset_path(target);
     std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
     file.write(data, size);
     file.close();
-    if (!file || !MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING))
+    if (!file)
       throw std::runtime_error("Could not cache native Quit Game menu");
+    std::filesystem::rename(temporary, target);
   };
   publish(path, reinterpret_cast<const char*>(patched.data()), patched.size());
   const auto hashes = std::to_string(source_hash) + " " + std::string(language) + " " +
