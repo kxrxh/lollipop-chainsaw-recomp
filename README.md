@@ -1,6 +1,7 @@
 # Lollipop Chainsaw Recomp
 
-<a href="https://recomplauncher.com/game/lollipop-chainsaw-recomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+<a href="https://recomplauncher.com/game/lollipop-chainsaw-recomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="24"></picture></a>
+<a href="https://playported.com/ports/1613-lollipop-chainsaw/"><img src="https://playported.com/badge.svg" alt="Listed on PlayPorted" height="24"></a>
 
 <p align="center">
   <img src="assets/banner.png" alt="Lollipop Chainsaw Recomp" width="100%">
