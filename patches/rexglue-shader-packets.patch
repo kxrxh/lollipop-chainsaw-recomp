@@ -1,0 +1,137 @@
+diff --git a/src/gpu/xenos/command_processor.cpp b/src/gpu/xenos/command_processor.cpp
+--- a/src/gpu/xenos/command_processor.cpp
++++ b/src/gpu/xenos/command_processor.cpp
+@@ -39,6 +39,7 @@
+ #include <rex/xenos/packet.h>
+ #include <rex/xenos/state.h>
+ #include <rex/xenos/texture.h>
++#include <rex/xenos/ucode.h>
+ 
+ namespace rex::gpu {
+ 
+@@ -613,7 +614,7 @@
+       REX_ASSERT_ALWAYS();
+       break;
+     }
+-  } while (reader.GetReadCount());
++  } while (worker_running_ && reader.GetReadCount());
+ 
+   OnPrimaryBufferEnd();
+ 
+@@ -636,7 +637,7 @@
+       REX_ASSERT_ALWAYS();
+       break;
+     }
+-  } while (reader.GetReadCount());
++  } while (worker_running_ && reader.GetReadCount());
+ }
+ 
+ void CommandProcessor::ExecutePacket(u32 ptr, u32 count) {
+@@ -653,7 +654,7 @@
+       REX_ASSERT_ALWAYS();
+       break;
+     }
+-  } while (reader.GetReadCount());
++  } while (worker_running_ && reader.GetReadCount());
+ }
+ 
+ bool CommandProcessor::ExecutePacket(memory::RingBuffer* reader) {
+@@ -1032,18 +1033,12 @@
+         }
+         rex::platform::SyncMemory();
+         ReturnFromWait();
+-
+-        if (!worker_running_) {
+-          return false;
+-        }
+       } else {
+         back_off();
+-        if (!worker_running_) {
+-          return false;
+-        }
+       }
+     }
+-  } while (!matched);
++    // Shutdown cancels the wait after its packet has been consumed.
++  } while (!matched && worker_running_);
+ 
+   return true;
+ }
+@@ -1460,16 +1455,22 @@
+ 
+ bool CommandProcessor::ExecutePacketType3_IM_LOAD(memory::RingBuffer* reader,
+                                                   [[maybe_unused]] u32 packet,
+-                                                  [[maybe_unused]] u32 count) {
++                                                  u32 count) {
+   REX_PROFILE_SCOPE("gpu");
+ 
++  if (count != 2) {
++    reader->AdvanceRead(count * sizeof(u32));
++    return true;
++  }
+   u32 addr_type = reader->ReadAndSwap<u32>();
+   auto shader_type = static_cast<xenos::ShaderType>(addr_type & 0x3);
+   u32 addr = addr_type & ~0x3;
+   u32 start_size = reader->ReadAndSwap<u32>();
+   u32 start = start_size >> 16;
+   u32 size_dwords = start_size & 0xFFFF;
+-  REX_ASSERT(start == 0);
++  if (start || (addr_type & 3) > 1 || !ucode::IsValidShaderSize(size_dwords)) {
++    return true;
++  }
+ 
+   const u32* shader_ucode =
+       GetPhysicalForRead<u32>(physical_memory_, addr, size_dwords * sizeof(u32));
+@@ -1496,18 +1497,32 @@
+                                                             u32 count) {
+   REX_PROFILE_SCOPE("gpu");
+ 
+-  u32 dword0 = reader->ReadAndSwap<u32>();
+-  u32 dword1 = reader->ReadAndSwap<u32>();
+-  auto shader_type = static_cast<xenos::ShaderType>(dword0);
+-  u32 start_size = dword1;
+-  u32 start = start_size >> 16;
+-  u32 size_dwords = start_size & 0xFFFF;
+-  REX_ASSERT(start == 0);
+-  REX_ASSERT(reader->GetReadCount() >= size_dwords * 4);
+-  REX_ASSERT(count - 2 >= size_dwords);
+-  auto shader = LoadShader(shader_type, static_cast<u32>(reader->GetReadPtr()),
+-                           reinterpret_cast<u32*>(reader->GetBuffer() + reader->GetReadOffset()),
+-                           size_dwords);
++  if (count < 2) {
++    reader->AdvanceRead(count * sizeof(u32));
++    return true;
++  }
++  const u32 stage = reader->ReadAndSwap<u32>();
++  const u32 start_size = reader->ReadAndSwap<u32>();
++  const u32 size_dwords = start_size & 0xFFFF;
++  if (stage > 1 || (start_size >> 16) || !ucode::IsValidShaderSize(size_dwords) ||
++      size_dwords > count - 2) {
++    reader->AdvanceRead((count - 2) * sizeof(u32));
++    return true;
++  }
++  const auto shader_type = static_cast<xenos::ShaderType>(stage);
++  const auto address = reader->GetReadPtr();
++  const auto size = size_dwords * sizeof(u32);
++  const u32* code = reinterpret_cast<const u32*>(address);
++  std::vector<u32> wrapped;
++  if (size > reader->GetCapacity() - reader->GetReadOffset()) {
++    wrapped.resize(size_dwords);
++    reader->Read(wrapped.data(), size);
++    code = wrapped.data();
++  } else {
++    reader->AdvanceRead(size);
++  }
++  reader->AdvanceRead((count - 2 - size_dwords) * sizeof(u32));
++  auto shader = LoadShader(shader_type, static_cast<u32>(address), code, size_dwords);
+   switch (shader_type) {
+     case xenos::ShaderType::kVertex:
+       active_vertex_shader_ = shader;
+@@ -1519,7 +1534,6 @@
+       REX_UNHANDLED_CASE(shader_type);
+       return false;
+   }
+-  reader->AdvanceRead(size_dwords * sizeof(u32));
+   return true;
+ }
+ 

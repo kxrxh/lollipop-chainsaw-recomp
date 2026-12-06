@@ -1,0 +1,169 @@
+diff --git a/include/rex/xenos/ucode.h b/include/rex/xenos/ucode.h
+--- a/include/rex/xenos/ucode.h
++++ b/include/rex/xenos/ucode.h
+@@ -11,7 +11,10 @@
+ 
+ #pragma once
+ 
++#include <algorithm>
++#include <cstddef>
+ #include <cstdint>
++#include <span>
+ 
+ #include <rex/types.h>
+ #include <rex/assert.h>
+@@ -418,6 +421,31 @@
+   out_ab[0].dword_1 = dword_1 & 0xFFFF;
+   out_ab[1].dword_0 = (dword_1 >> 16) | (dword_2 << 16);
+   out_ab[1].dword_1 = dword_2 >> 16;
++}
++
++// IM_LOAD encodes a 16-bit word count and each control-flow pair needs three words.
++constexpr bool IsValidShaderSize(std::size_t dword_count) {
++  return dword_count >= 3 && dword_count <= UINT16_MAX;
++}
++
++inline bool IsValidShaderCode(std::span<const u32> dwords) {
++  if (!IsValidShaderSize(dwords.size()))
++    return false;
++  const auto instruction_count = static_cast<u32>(dwords.size() / 3);
++  // Match AnalyzeUcode: the earliest EXEC address ends the control-flow region.
++  u32 pair_count = instruction_count;
++  for (u32 i = 0; i < pair_count; ++i) {
++    ControlFlowInstruction pair[2];
++    UnpackControlFlowInstructions(dwords.data() + i * 3, pair);
++    for (const auto& cf : pair) {
++      if (!IsControlFlowOpcodeExec(cf.GetOpcode()))
++        continue;
++      if (cf.exec.GetAddress() + cf.exec.GetCount() > instruction_count)
++        return false;
++      pair_count = std::min(pair_count, cf.exec.GetAddress());
++    }
++  }
++  return true;
+ }
+ 
+ // NOLINTNEXTLINE(performance-enum-size): Xenos bit field, MSVC packs per type
+diff --git a/src/gpu/xenos/d3d12/pipeline_cache.cpp b/src/gpu/xenos/d3d12/pipeline_cache.cpp
+--- a/src/gpu/xenos/d3d12/pipeline_cache.cpp
++++ b/src/gpu/xenos/d3d12/pipeline_cache.cpp
+@@ -522,20 +522,23 @@
+           sizeof(shader_header)) {
+         break;
+       }
++      if (!xenos::ucode::IsValidShaderSize(shader_header.ucode_dword_count))
++        break;
+       size_t ucode_byte_count = shader_header.ucode_dword_count * sizeof(u32);
+       ucode_dwords.resize(shader_header.ucode_dword_count);
+-      if (shader_header.ucode_dword_count &&
+-          platform::ReadStorageFile(storage_.shader_file, ucode_dwords.data(), ucode_byte_count) !=
+-              ucode_byte_count) {
++      if (platform::ReadStorageFile(storage_.shader_file, ucode_dwords.data(), ucode_byte_count) !=
++          ucode_byte_count) {
+         break;
+       }
+       u64 ucode_data_hash = XXH3_64bits(ucode_dwords.data(), ucode_byte_count);
+       if (shader_header.ucode_data_hash != ucode_data_hash) {
+         break;
+       }
+-      shader_storage_valid_bytes += sizeof(shader_header) + ucode_byte_count;
+       D3D12Shader* shader = LoadShader(shader_header.type, ucode_dwords.data(),
+                                        shader_header.ucode_dword_count, ucode_data_hash);
++      if (!shader)
++        break;
++      shader_storage_valid_bytes += sizeof(shader_header) + ucode_byte_count;
+       if (shader->GetUcodeStorageIndex() == storage_.shader_index) {
+         // A duplicate in the file, translating it twice in parallel would race.
+         continue;
+@@ -576,10 +579,8 @@
+       shader_translation_threads.clear();
+       for (D3D12Shader::D3D12Translation* translation : shaders_failed_to_translate) {
+         D3D12Shader* shader = static_cast<D3D12Shader*>(&translation->GetShader());
++        // A live resolution change may have rebound this shader before loading storage.
+         shader->DestroyTranslation(translation->GetModification());
+-        if (shader->GetTranslations().empty()) {
+-          shaders_.erase(shader->GetUcodeDataHash());
+-        }
+       }
+     }
+     if (IsShaderPrecompileCancelled()) {
+@@ -864,6 +865,10 @@
+   }
+   // Failed translations stay tracked so they are not retried.
+   auto shader = std::make_unique<D3D12Shader>(shader_type, data_hash, host_address, dword_count);
++  if (!xenos::ucode::IsValidShaderCode(shader->GetUcodeData())) {
++    REXGPU_WARN("Skipping invalid shader {:016X} ({} dwords)", data_hash, dword_count);
++    return nullptr;
++  }
+   D3D12Shader* raw = shader.get();
+   shaders_.emplace(data_hash, std::move(shader));
+   return raw;
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -326,20 +326,23 @@
+           sizeof(shader_header)) {
+         break;
+       }
++      if (!xenos::ucode::IsValidShaderSize(shader_header.ucode_dword_count))
++        break;
+       size_t ucode_byte_count = shader_header.ucode_dword_count * sizeof(u32);
+       ucode_dwords.resize(shader_header.ucode_dword_count);
+-      if (shader_header.ucode_dword_count &&
+-          platform::ReadStorageFile(storage_.shader_file, ucode_dwords.data(), ucode_byte_count) !=
+-              ucode_byte_count) {
++      if (platform::ReadStorageFile(storage_.shader_file, ucode_dwords.data(), ucode_byte_count) !=
++          ucode_byte_count) {
+         break;
+       }
+       u64 ucode_data_hash = XXH3_64bits(ucode_dwords.data(), ucode_byte_count);
+       if (shader_header.ucode_data_hash != ucode_data_hash) {
+         break;
+       }
+-      shader_storage_valid_bytes += sizeof(shader_header) + ucode_byte_count;
+       VulkanShader* shader = LoadShader(shader_header.type, ucode_dwords.data(),
+                                         shader_header.ucode_dword_count, ucode_data_hash);
++      if (!shader)
++        break;
++      shader_storage_valid_bytes += sizeof(shader_header) + ucode_byte_count;
+       if (shader->GetUcodeStorageIndex() == storage_.shader_index) {
+         continue;
+       }
+@@ -655,6 +658,10 @@
+   }
+   auto shader = std::make_unique<VulkanShader>(command_processor_.GetVulkanDevice(), shader_type,
+                                                data_hash, host_address, dword_count);
++  if (!xenos::ucode::IsValidShaderCode(shader->GetUcodeData())) {
++    REXGPU_WARN("Skipping invalid shader {:016X} ({} dwords)", data_hash, dword_count);
++    return nullptr;
++  }
+   VulkanShader* raw = shader.get();
+   shaders_.emplace(data_hash, std::move(shader));
+   return raw;
+diff --git a/src/gpu/xenos/pipeline/shader/translator.cpp b/src/gpu/xenos/pipeline/shader/translator.cpp
+--- a/src/gpu/xenos/pipeline/shader/translator.cpp
++++ b/src/gpu/xenos/pipeline/shader/translator.cpp
+@@ -200,6 +200,10 @@
+         while (!successor_stack.empty()) {
+           u32 successor_cf_index = successor_stack.back();
+           successor_stack.pop_back();
++          if (successor_cf_index >= cf_memexport_info_.size()) {
++            memexport_em_potentially_written_before_end_ |= em_written_by_cf_instr;
++            continue;
++          }
+ 
+           ControlFlowMemExportState& successor_memexport_info =
+               cf_memexport_info_[successor_cf_index];
+@@ -253,11 +257,7 @@
+               break;
+           }
+           if (next_instr_is_new_successor) {
+-            if (successor_cf_index < (cf_pair_index_bound_ << 1)) {
+-              successor_stack.push_back(successor_cf_index + 1);
+-            } else {
+-              memexport_em_potentially_written_before_end_ |= em_written_by_cf_instr;
+-            }
++            successor_stack.push_back(successor_cf_index + 1);
+           }
+         }
+       }

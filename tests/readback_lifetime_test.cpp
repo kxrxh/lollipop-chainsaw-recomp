@@ -5,6 +5,22 @@
 #include <rex/gpu/readback_lifetime.h>
 
 int main() {
+  struct range {
+    uint32_t size_bytes;
+  };
+  constexpr uint32_t alignment = 16 * 1024 * 1024;
+  constexpr auto single = rex::gpu::GetMemexportReadback(std::array{range{64}}, alignment);
+  constexpr auto split =
+      rex::gpu::GetMemexportReadback(std::array{range{16}, range{48}}, alignment);
+  static_assert(single.size == 64 && single.allow_fast);
+  static_assert(split.size == single.size && !split.allow_fast);
+  static_assert(rex::gpu::GetMemexportReadback(std::array{range{UINT32_MAX}, range{2}}, 1).size ==
+                0);
+  static_assert(rex::gpu::GetMemexportReadback(std::array{range{UINT32_MAX}}, alignment).size == 0);
+  static_assert(
+      rex::gpu::GetMemexportReadback(std::array{range{UINT32_MAX - alignment + 1}}, alignment)
+          .size == UINT32_MAX - alignment + 1);
+
   struct eviction_case {
     uint64_t last_used, completed, age_floor;
     bool over_capacity, expected;

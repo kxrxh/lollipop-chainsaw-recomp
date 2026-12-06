@@ -131,6 +131,9 @@ pub fn sdk_identity(kit: &Path) -> Result<String> {
         "rexglue-dxbc-bounds",
         "rexglue-achievement-toast",
         "rexglue-native-pso-cache",
+        "rexglue-shader-validation",
+        "rexglue-shader-packets",
+        "rexglue-memexport-ranges",
     ] {
         identity.push('\n');
         identity.push_str(&files::hash_file(

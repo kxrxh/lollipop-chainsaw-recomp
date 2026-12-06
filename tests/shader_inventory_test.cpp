@@ -17,6 +17,7 @@
 #endif
 
 #include <rex/hash.h>
+#include <rex/xenos/ucode.h>
 
 namespace {
 void check(bool value, const char* message) {
@@ -90,6 +91,18 @@ std::vector<uint8_t> library(std::span<const uint8_t> code) {
 
 int main(int argc, char** argv) try {
   check(argc == 2, "Expected isolated test directory");
+  {
+    using namespace rex::xenos::ucode;
+    static_assert(IsValidShaderSize(3) && IsValidShaderSize(UINT16_MAX));
+    static_assert(!IsValidShaderSize(2) && !IsValidShaderSize(0x7fffffff));
+    std::array<uint32_t, 6> words{0x1001, 0x2000, 0, 0, 0, 0};
+    check(IsValidShaderCode(words), "Allow EXEC ending at the last complete instruction");
+    check(!IsValidShaderCode(std::span(words).first(5)), "Reject a partial EXEC target");
+    words[0] = 0x2001;
+    check(!IsValidShaderCode(words), "Reject EXEC past the end of the shader");
+    words = {0, 0x20010000, 0x20000000, 0, 0, 0};
+    check(!IsValidShaderCode(words), "Check the second packed control-flow instruction");
+  }
   const auto raw = container();
   const auto programs = lollipop::scan_shader_containers(raw);
   check(programs.size() == 1 && programs[0].vertex && programs[0].code.size() == 12,
@@ -301,6 +314,8 @@ int main(int argc, char** argv) try {
     rejects([&] { lollipop::link_shader_interfaces(vertex, layout, pixel); });
   }
   check(lollipop::read_shader_library(valid_library).size() == 1, "Read validated shader library");
+  rejects([&] { lollipop::read_shader_library(library(std::array<uint8_t, 8>{})); });
+  rejects([&] { lollipop::read_shader_library(library(std::vector<uint8_t>(65536 * 4))); });
   for (size_t size = 9; size < valid_library.size(); ++size)
     rejects([&] { lollipop::read_shader_library(std::span(valid_library).first(size)); });
   auto corrupt = valid_library;
@@ -440,6 +455,19 @@ int main(int argc, char** argv) try {
   rejects([&] { prepare(header + "variant 1 2 0 1 1\n"); });
   const auto cached_library = root / "cache/shaders/shareable/565707D0.xsh";
   const auto cached_pipelines = root / "cache/shaders/shareable/565707D0.rov.d3d12.xpso";
+  {
+    auto wrong_stage = description;
+    for (unsigned i = 0; i < 8; ++i)
+      wrong_stage[i] = wrong_stage[16 + i] = uint8_t(programs[0].hash >> (i * 8));
+    auto cache = pipelines;
+    cache.resize(12);
+    le64(cache, rex::HashXXH3(wrong_stage));
+    cache.insert(cache.end(), wrong_stage.begin(), wrong_stage.end());
+    write(cached_pipelines, cache);
+    prepare(header);
+    check(std::filesystem::file_size(cached_pipelines) == 12,
+          "Discard a recorded pipeline that binds a vertex shader as a pixel shader");
+  }
   for (const auto& path :
        {root / "cache/shaders/disc-library.xsh", cached_library, cached_pipelines}) {
     write(path, std::array<uint8_t, 1>{0});

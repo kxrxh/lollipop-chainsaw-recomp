@@ -9,6 +9,9 @@ const SAFETY_PATCHES: &[&str] = &[
     "rexglue-dxbc-bounds",
     "rexglue-achievement-toast",
     "rexglue-native-pso-cache",
+    "rexglue-shader-validation",
+    "rexglue-shader-packets",
+    "rexglue-memexport-ranges",
 ];
 
 #[test]

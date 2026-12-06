@@ -11,6 +11,9 @@ SDK_PATCHES = (
     "rexglue-descriptor-heaps.patch", "rexglue-dred.patch", "rexglue-dxbc-bounds.patch",
     "rexglue-achievement-toast.patch",
     "rexglue-native-pso-cache.patch",
+    "rexglue-shader-validation.patch",
+    "rexglue-shader-packets.patch",
+    "rexglue-memexport-ranges.patch",
 )
 RUNTIME = (
     "rexapp.dll", "rexapu.dll", "rexapu-sdl3.dll", "rexbase.dll", "rexfilesystem.dll",

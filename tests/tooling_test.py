@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from scripts import build_tools, launcher_build, pack_compiler, pack_sdk, run_game, sdk_package, test_control
+from scripts import build_tools, launcher_build, pack_compiler, pack_sdk, run_game, sdk_build, sdk_package, test_control
 
 
 class ToolingTest(unittest.TestCase):
@@ -127,6 +127,28 @@ class ToolingTest(unittest.TestCase):
         with patch.object(build_tools, "WINDOWS", False), patch.object(build_tools.shutil, "which", side_effect=lambda name, **kw: "/usr/bin/" + name), patch.object(build_tools, "run", return_value=subprocess.CompletedProcess([], 0, "clang version 20.1.8\n")):
             tools = build_tools.get_build_tools()
         self.assertEqual(tools.clangxx.name, "clang++")
+
+    # CTest on Windows can drop empty Git config values while retaining their keys.
+    @patch.dict(os.environ, GIT_CONFIG_COUNT="0")
+    def test_sdk_patch_stack_can_resume_and_repeat_overlapping_edits(self):
+        source = self.root / "sdk source"
+        subprocess.run(["git", "init", "-q", source], check=True)
+        file = source / "test.txt"
+        file.write_bytes(b"first\n")
+        patches = []
+        for before, after in (("first", "second"), ("second", "third")):
+            patch_file = self.root / f"{before}.patch"
+            patch_file.write_text(f"--- a/test.txt\n+++ b/test.txt\n@@ -1 +1 @@\n-{before}\n+{after}\n",
+                                  encoding="utf-8", newline="\n")
+            patches.append(patch_file)
+        sdk_build.apply_patches(source, patches[:1])
+        sdk_build.apply_patches(source, patches)
+        sdk_build.apply_patches(source, patches)
+        self.assertEqual(file.read_text(), "third\n")
+        file.write_text("local edit\n")
+        with self.assertRaises(subprocess.CalledProcessError):
+            sdk_build.apply_patches(source, patches)
+        self.assertEqual(file.read_text(), "local edit\n")
 
     def sdk(self):
         sdk = self.root / "SDK [3]"

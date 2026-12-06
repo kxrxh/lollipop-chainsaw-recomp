@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import shutil
 import sys
+import tempfile
 import uuid
 from .build import default_sdk
 from .build_tools import ROOT, WINDOWS, get_build_tools, host_tag, run, write_if_changed
@@ -25,6 +26,26 @@ def pinned_repository(directory, url, tag, commit):
         stage.rename(directory)
     if run(["git", "-C", directory, "rev-parse", "HEAD"], capture=True).stdout.strip() != commit:
         raise RuntimeError(f"{directory} must be checked out at {tag} ({commit}).")
+
+
+def apply_patches(source, patches):
+    # Later patches edit earlier hunks. Unwind a scratch copy to identify applied patches.
+    with tempfile.TemporaryDirectory(dir=source.parent) as temporary:
+        scratch = Path(temporary)
+        run(["git", "init", "-q", scratch])
+        for patch in patches:
+            for name in re.findall(r"^\+\+\+ b/(.+)$", patch.read_text(encoding="utf-8"), re.M):
+                if Path(name).anchor or ".." in Path(name).parts:
+                    raise ValueError(f"Invalid patch path: {name}")
+                target = scratch / name
+                if (source / name).is_file() and not target.exists():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes((source / name).read_bytes().replace(b"\r\n", b"\n"))
+        missing = [patch for patch in reversed(patches)
+                   if run(["git", "-C", scratch, "apply", "--reverse", patch],
+                          capture=True, check=False).returncode]
+    for patch in reversed(missing):
+        run(["git", "-C", source, "apply", patch])
 
 
 def add_arguments(parser):
@@ -50,11 +71,7 @@ def main(args):
     pinned_repository(vma, "https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git", "v3.3.0", VMA_COMMIT)
     run(["git", "-C", source, "submodule", "update", "--init", "--progress", "--depth", "1", "--jobs", "8",
          *(f"thirdparty/{name}" for name in SUBMODULES)])
-    for name in SDK_PATCHES:
-        patch = ROOT / "patches" / name
-        if run(["git", "-C", source, "apply", "--reverse", "--check", patch], capture=True, check=False).returncode:
-            run(["git", "-C", source, "apply", "--check", patch])
-            run(["git", "-C", source, "apply", patch])
+    apply_patches(source, [ROOT / "patches" / name for name in SDK_PATCHES])
     run([tools.cmake, "-S", source, "-B", build, "-G", "Ninja",
          f"-DCMAKE_MAKE_PROGRAM={tools.ninja}", f"-DCMAKE_C_COMPILER={tools.clang}",
          f"-DCMAKE_CXX_COMPILER={tools.clangxx}", f"-DCMAKE_INSTALL_PREFIX={install}",

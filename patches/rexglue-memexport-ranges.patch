@@ -1,0 +1,81 @@
+diff --git a/include/rex/gpu/readback_lifetime.h b/include/rex/gpu/readback_lifetime.h
+--- a/include/rex/gpu/readback_lifetime.h
++++ b/include/rex/gpu/readback_lifetime.h
+@@ -3,6 +3,21 @@
+ #include <cstdint>
+ 
+ namespace rex::gpu {
++
++struct MemexportReadback {
++  uint32_t size;
++  bool allow_fast;
++};
++
++inline constexpr MemexportReadback GetMemexportReadback(const auto& ranges, uint32_t alignment) {
++  uint64_t total = 0;
++  for (const auto& range : ranges)
++    total += range.size_bytes;
++  if (total + alignment - 1 > UINT32_MAX)
++    return {};
++  // The delayed readback key identifies only the first destination and the total size.
++  return {static_cast<uint32_t>(total), ranges.size() == 1};
++}
+ 
+ inline constexpr bool CanEvictReadbackBuffer(uint64_t last_used_frame, uint64_t completed_frame,
+                                              uint64_t eviction_frame_floor, bool over_capacity) {
+diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/command_processor.cpp
+--- a/src/gpu/xenos/d3d12/command_processor.cpp
++++ b/src/gpu/xenos/d3d12/command_processor.cpp
+@@ -2713,16 +2713,14 @@
+       shared_memory_->RangeWrittenByGPU(0, SharedMemory::kBufferSize);
+     }
+     if (readback_enabled && !mirrored && !memexport_ranges_.empty()) {
+-      uint32_t memexport_total_size = 0;
+-      for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+-        memexport_total_size += memexport_range.size_bytes;
+-      }
+-      if (memexport_total_size != 0) {
+-        if (!copy && GetXenosSettings().readback_memexport_fast.Get()) {
+-          IssueDrawMemexportReadbackFastPath(memexport_total_size);
+-        } else {
+-          IssueDrawMemexportReadbackFullPath(memexport_total_size);
+-        }
++      const auto readback = GetMemexportReadback(memexport_ranges_, kReadbackBufferSizeIncrement);
++      if (!readback.size) {
++        REXGPU_FAIL(false, "Invalid memexport readback size");
++      }
++      if (!copy && readback.allow_fast && GetXenosSettings().readback_memexport_fast.Get()) {
++        IssueDrawMemexportReadbackFastPath(readback.size);
++      } else {
++        IssueDrawMemexportReadbackFullPath(readback.size);
+       }
+     }
+   }
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -3892,16 +3892,14 @@
+   }
+ 
+   if (IsReadbackMemexportEnabled() && !memexport_ranges_.empty()) {
+-    u32 memexport_total_size = 0;
+-    for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+-      memexport_total_size += memexport_range.size_bytes;
+-    }
+-    if (memexport_total_size) {
+-      if (GetXenosSettings().readback_memexport_fast.Get()) {
+-        IssueDrawMemexportReadbackFastPath(memexport_total_size);
+-      } else {
+-        IssueDrawMemexportReadbackFullPath(memexport_total_size);
+-      }
++    const auto readback = GetMemexportReadback(memexport_ranges_, 1);
++    if (!readback.size) {
++      REXGPU_FAIL(false, "Invalid memexport readback size");
++    }
++    if (readback.allow_fast && GetXenosSettings().readback_memexport_fast.Get()) {
++      IssueDrawMemexportReadbackFastPath(readback.size);
++    } else {
++      IssueDrawMemexportReadbackFullPath(readback.size);
+     }
+   }
+ 

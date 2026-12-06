@@ -617,7 +617,8 @@ static std::vector<shader_program> scan_raw_containers(std::span<const uint8_t> 
         header > virtual_size || (vertex ? 40u : 32u) > virtual_size - header)
       continue;
     const size_t start = be32(bytes, header), length = be32(bytes, header + 4);
-    if (!length || length % 4 || start > physical_size || length > physical_size - start)
+    if (length % 4 || !rex::xenos::ucode::IsValidShaderSize(length / 4) || start > physical_size ||
+        length > physical_size - start)
       continue;
     const auto code = bytes.subspan(virtual_size + start, length);
     programs.push_back(
@@ -660,7 +661,7 @@ std::vector<shader_program> read_shader_library(std::span<const uint8_t> data) {
     const uint32_t count_type = le32(data, offset + 8);
     const uint64_t length = uint64_t(count_type & 0x7fffffff) * 4;
     offset += 12;
-    if (!length || length > data.size() - offset)
+    if (!rex::xenos::ucode::IsValidShaderSize(length / 4) || length > data.size() - offset)
       throw std::runtime_error("Invalid shader library size");
     const auto code = data.subspan(offset, size_t(length));
     if (rex::HashXXH3(code) != hash)
@@ -798,6 +799,13 @@ uint32_t prepare_shader_inventory(const std::filesystem::path& game,
       std::to_string(
           rex::HashXXH3({reinterpret_cast<const uint8_t*>(inventory.data()), inventory.size()}));
   prediction predicted;
+  const auto valid_stages = [](const auto& shaders, const auto& description) {
+    const auto vertex = shaders.find(le64(description, 0));
+    const auto pixel_hash = le64(description, 16);
+    const auto pixel = shaders.find(pixel_hash);
+    return vertex != shaders.end() && vertex->second.vertex &&
+           (!pixel_hash || (pixel != shaders.end() && !pixel->second.vertex));
+  };
   bool predictions_ready = false;
   {
     std::ifstream file(predicted_identity);
@@ -808,7 +816,7 @@ uint32_t prepare_shader_inventory(const std::filesystem::path& game,
         add_programs(predicted.programs, read_shader_library(read_file(predicted_library)));
         predicted.pipelines = read_pipelines(read_file(predicted_pipelines));
         for (const auto& [hash, d] : predicted.pipelines)
-          if (!predicted.programs.contains(le64(d, 0)) || !predicted.programs.contains(le64(d, 16)))
+          if (!le64(d, 16) || !valid_stages(predicted.programs, d))
             throw std::runtime_error("Incomplete automatic shader cache");
         predictions_ready = true;
       } catch (const std::runtime_error&) {
@@ -837,23 +845,18 @@ uint32_t prepare_shader_inventory(const std::filesystem::path& game,
     inferred.push_back(std::move(program));
   add_programs(programs, std::move(inferred));
   pipelines.merge(predicted.pipelines);
-  const auto missing_shader = [&](const auto& entry) {
-    for (size_t offset : {size_t(0), size_t(16)}) {
-      const auto shader = le64(entry.second, offset);
-      if (shader && !programs.contains(shader))
-        return true;
-    }
-    return false;
+  const auto invalid_pipeline = [&](const auto& entry) {
+    return !valid_stages(programs, entry.second);
   };
-  if (std::ranges::any_of(pipelines, missing_shader))
-    throw std::runtime_error("Pipeline inventory needs a shader variant not yet collected");
+  if (std::ranges::any_of(pipelines, invalid_pipeline))
+    throw std::runtime_error("Pipeline inventory has a missing or mismatched shader stage");
   const auto pipeline_file = directory / "565707D0.rov.d3d12.xpso";
   if (std::filesystem::is_regular_file(pipeline_file)) {
     try {
       if (!previous_predictions_valid)
         throw std::runtime_error("Automatic pipeline history is damaged");
       auto cached = read_pipelines(read_file(pipeline_file));
-      std::erase_if(cached, missing_shader);
+      std::erase_if(cached, invalid_pipeline);
       std::erase_if(cached,
                     [&](const auto& entry) { return previous_predictions.contains(entry.first); });
       pipelines.merge(cached);
