@@ -198,3 +198,22 @@ registers = ["r3", "r4"]
 address = 0x8247A8E8
 name = "lollipop_select_wave_subtitles"
 registers = ["r24", "r11"]
+
+# The transition can clear the shared object during a guest callback.
+[[entrypoint.midasm_hook]]
+address = 0x829C3E24
+name = "lollipop_transition_object_missing"
+registers = ["r3"]
+jump_address_on_true = 0x829C3EC8
+
+[[entrypoint.midasm_hook]]
+address = 0x829C3E50
+name = "lollipop_transition_object_missing"
+registers = ["r3"]
+jump_address_on_true = 0x829C3EC8
+
+[[entrypoint.midasm_hook]]
+address = 0x829C3E9C
+name = "lollipop_transition_object_missing"
+registers = ["r10"]
+jump_address_on_true = 0x829C3EC8

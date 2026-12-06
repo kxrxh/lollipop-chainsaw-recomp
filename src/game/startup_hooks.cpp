@@ -74,3 +74,5 @@ bool lollipop_skip_startup_live_check(PPCRegister& frame, PPCRegister& result) {
       memory->TranslateVirtual(frame.u32 + 16)); // FFrame::Node.
   return lollipop::skip_startup_live_check(caller, result);
 }
+
+bool lollipop_transition_object_missing(PPCRegister& object) { return object.u32 == 0; }
