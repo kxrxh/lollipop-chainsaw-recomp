@@ -7,6 +7,14 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(rexglue 0.11.0 EXACT REQUIRED CONFIG)
 
+include(FetchContent)
+FetchContent_Declare(recomp_achievements
+    URL https://codeload.github.com/elripalda/RecompAchievements/tar.gz/ba51afdb16f59bd6bb3a7171a39c9b7ef2ae96f6
+    URL_HASH SHA256=bd41354c79eddff9b3aaae96958799b4709735a59e9cde07be0dbeb8cc067cc4
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR sdk)
+FetchContent_MakeAvailable(recomp_achievements)
+
 set(LOLLIPOP_MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/lollipop_manifest.toml"
     CACHE FILEPATH "Code-generation manifest")
 set(LOLLIPOP_GAME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/game"
@@ -56,6 +64,7 @@ target_link_libraries(lollipop_host_sdk PUBLIC rex::sdk rex::ui rex::filesystem 
 add_executable(lollipop WIN32
     src/main.cpp
     src/app/application.cpp
+    src/game/launcher_achievements.cpp
     src/game/game_settings.cpp
     src/game/cheats.cpp
     src/game/combat_timing.cpp
@@ -68,6 +77,7 @@ add_executable(lollipop WIN32
     src/game/package_lzx.cpp
     src/game/post_process.cpp
     src/game/shader_inventory.cpp
+    src/game/shader_metadata.cpp
     src/game/shadow_settings.cpp
     src/game/startup_hooks.cpp
     src/game/timing_hooks.cpp
@@ -98,7 +108,7 @@ else()
             "$<TARGET_FILE_DIR:lollipop>/pipelines.txt" VERBATIM)
 endif()
 target_include_directories(lollipop PRIVATE src "${LOLLIPOP_GENERATED_DIR}")
-target_link_libraries(lollipop PRIVATE lollipop_recomp lollipop_host_sdk ${prompt_renderer})
+target_link_libraries(lollipop PRIVATE lollipop_recomp lollipop_host_sdk ${prompt_renderer} rl_achievements)
 rexglue_configure_target(lollipop)
 # Relink and restage if a runtime-loaded SDK module changes between builds.
 get_property(sdk_targets DIRECTORY PROPERTY IMPORTED_TARGETS)
@@ -115,7 +125,7 @@ add_custom_command(TARGET lollipop POST_BUILD
     VERBATIM)
 
 add_executable(lollipop_shader_tool src/app/shader_tool.cpp src/game/shader_inventory.cpp
-    src/game/package_lzx.cpp)
+    src/game/shader_metadata.cpp src/game/package_lzx.cpp)
 target_include_directories(lollipop_shader_tool PRIVATE src)
 target_link_libraries(lollipop_shader_tool PRIVATE lollipop_host_sdk)
 

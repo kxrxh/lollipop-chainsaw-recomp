@@ -40,6 +40,8 @@ fn main() {
         "patches/rexglue-descriptor-heaps.patch",
         "patches/rexglue-dred.patch",
         "patches/rexglue-dxbc-bounds.patch",
+        "patches/rexglue-achievement-toast.patch",
+        "patches/rexglue-native-pso-cache.patch",
         "patches/LICENSE.rexglue",
         "patches/LICENSE.libmspack",
         "patches/SSX-RexGlue-LICENSE.txt",

@@ -119,7 +119,7 @@ pub fn run(
         files::atomic_write(&pending, if repair { b"Updating" } else { b"Installing" })?;
         tools.report(
             "Preparing game tools",
-            "Step 1 of 4 / Unpacking the bundled SDK and runtime libraries.",
+            "Step 1 of 5 / Unpacking the bundled SDK and runtime libraries.",
             -1,
         );
         let sdk = packages::install_sdk(kit, destination)?;
@@ -132,7 +132,7 @@ pub fn run(
         let game = destination.join("game");
         tools.report(
             "Reading your disc",
-            "Step 2 of 4 / Extracting and verifying your disc files.",
+            "Step 2 of 5 / Extracting and verifying your disc files.",
             -1,
         );
         if !game.exists() {
@@ -189,13 +189,13 @@ pub fn run(
         validate_game(&game)?;
         tools.report(
             "Preparing build tools",
-            "Step 3 of 4 / Reusing compatible tools and downloading private packages.",
+            "Step 3 of 5 / Reusing compatible tools and downloading private packages.",
             -1,
         );
         let toolchain = toolchain::prepare(&mut tools, &cache, destination, &runtime)?;
         tools.report(
             "Building your game",
-            "Step 4 of 4 / Compiling your game.",
+            "Step 4 of 5 / Compiling your game.",
             -1,
         );
         build_game(&tools, kit, destination, &sdk, &toolchain)?;
@@ -204,9 +204,7 @@ pub fn run(
         if !platform::managed() {
             install_launcher(executable, destination)?;
         }
-        publish(destination, had_playable)?;
-        tools.report("Installation complete", "Ready to play", 100);
-        Ok(())
+        finish_installation(&mut tools, destination, had_playable)
     })();
     if let Err(error) = &result {
         tools.report("Needs attention", &format!("{error:#}"), -1);
@@ -221,4 +219,123 @@ pub fn run(
         }
     }
     result
+}
+
+fn finish_installation(tools: &mut Tools, destination: &Path, had_playable: bool) -> Result<()> {
+    publish(destination, had_playable)?;
+    tools.report(
+        "Preparing shaders",
+        "Step 5 of 5 / Preparing shaders for your graphics settings.",
+        -1,
+    );
+    play_game(tools, destination, true).context(
+        "The game build is installed, but shader preparation failed. Use Prepare shaders to retry.",
+    )?;
+    tools.report("Installation complete", "Ready to play", 100);
+    Ok(())
+}
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    #[ignore = "requires an isolated game/build fixture in LOLLIPOP_SHADER_INSTALL_TEST"]
+    fn real_installation_prepares_shaders() {
+        let destination = PathBuf::from(std::env::var_os("LOLLIPOP_SHADER_INSTALL_TEST").unwrap());
+        assert_eq!(
+            fs::read_to_string(destination.join(".shader-install-test")).unwrap(),
+            "Lollipop shader preparation fixture v1"
+        );
+        let update = platform::build_directory(&destination).is_dir();
+        let mut tools = Tools::new(
+            Arc::new(|p| println!("{}: {}", p.activity, p.status)),
+            &destination.join("out/launcher/prepare-test.log"),
+        )
+        .unwrap();
+        finish_installation(&mut tools, &destination, update).unwrap();
+        assert!(ready(&destination));
+        assert!(
+            fs::read_to_string(destination.join("cache/shader-precompile-progress.txt"))
+                .unwrap()
+                .trim_end()
+                .ends_with(" 0 Complete")
+        );
+    }
+
+    #[test]
+    fn install_and_update_prepare_the_published_build_and_keep_saves_on_failure() {
+        for update in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let destination = temp.path().join("Game installation Ж");
+            let active = platform::build_directory(&destination);
+            fs::create_dir_all(destination.join("game/AshGame")).unwrap();
+            fs::create_dir_all(destination.join("game/Engine")).unwrap();
+            fs::write(destination.join("game/default.xex"), "disc fixture").unwrap();
+            fs::create_dir_all(destination.join("user")).unwrap();
+            fs::write(destination.join("user/save"), "player save").unwrap();
+            if update {
+                fs::create_dir_all(&active).unwrap();
+                fs::write(active.join(platform::executable("lollipop")), "old build").unwrap();
+                fs::write(active.join("bindings.toml"), "player bindings").unwrap();
+            }
+            let staging = stage(&destination);
+            fs::create_dir_all(&staging).unwrap();
+            for name in ["lollipop", "lollipop_shader_tool", "lollipop_dlc_tool"] {
+                fs::write(
+                    staging.join(platform::executable(name)),
+                    "new build fixture",
+                )
+                .unwrap();
+            }
+            for name in packages::RUNTIME {
+                fs::write(staging.join(name), "runtime fixture").unwrap();
+            }
+            #[cfg(target_os = "linux")]
+            fs::write(staging.join("pipelines.txt"), "pipeline fixture").unwrap();
+            fs::write(staging.join("shader-precompile-v1.ready"), "").unwrap();
+            fs::write(staging.join("shader-precompile-headless-v1.ready"), "").unwrap();
+            fs::create_dir_all(build_state(&destination)).unwrap();
+            fs::write(
+                build_state(&destination).join("setup.pending"),
+                "Installing",
+            )
+            .unwrap();
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let reported = events.clone();
+            let log = temp.path().join("setup.log");
+            let mut tools = Tools::new(
+                Arc::new(move |p| reported.lock().unwrap().push(p.activity)),
+                &log,
+            )
+            .unwrap();
+            // The invalid executable stops at process creation, after publication.
+            let error = finish_installation(&mut tools, &destination, update).unwrap_err();
+            assert!(error.to_string().contains("game build is installed"));
+            assert!(
+                fs::read_to_string(log)
+                    .unwrap()
+                    .contains("--lollipop_precompile_only=true")
+            );
+            assert!(ready(&destination));
+            assert_eq!(
+                fs::read_to_string(destination.join("user/save")).unwrap(),
+                "player save"
+            );
+            assert_eq!(
+                fs::read_to_string(active.join(platform::executable("lollipop"))).unwrap(),
+                "new build fixture"
+            );
+            if update {
+                assert_eq!(
+                    fs::read_to_string(active.join("bindings.toml")).unwrap(),
+                    "player bindings"
+                );
+            }
+            let events = events.lock().unwrap();
+            assert!(events.iter().any(|e| e == "Preparing shaders"));
+            assert!(!events.iter().any(|e| e == "Installation complete"));
+        }
+    }
 }

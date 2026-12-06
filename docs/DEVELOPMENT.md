@@ -26,6 +26,21 @@ changes; hook symbols and signatures must match `lollipop_manifest.toml`.
 Keep disc files, saves, generated code, caches, captures and logs out of Git.
 Retain upstream notices when editing SDK patches.
 
+The game links the [Recomp Achievements SDK](https://github.com/elripalda/RecompAchievements)
+at commit `ba51afdb16f59bd6bb3a7171a39c9b7ef2ae96f6`. CMake downloads and verifies
+its archive on the first configure. `src/game/launcher_achievements.cpp` exports
+the runtime catalog and queues guest unlock notifications for the host thread.
+It imports saved unlocks as earlier, drains pending unlocks during shutdown, and
+reports cheat use before sending live unlocks. `lollipop_launcher_achievements`
+checks those behaviors, including concurrent notifications and offline startup.
+Enabling the test bridge marks the session Casual (`debug`), including unlocks
+injected with `achievement_unlock <id>` for local integration checks.
+The toast patch adds a transient `ui.external_achievement_toasts` setting. The
+bridge suppresses native popups only while connected and after the launcher sends
+`quiet`; disconnecting restores native popups. Unlock persistence and the F7
+achievement list remain active. ReXGlue does not expose per-save-load events yet,
+so the bridge currently reports the initial load.
+
 ## Build and tests
 
 `python tools.py build` updates generated code, builds changed sources and runs CTest.
@@ -238,6 +253,69 @@ Programs come from the user's disc or executable, except the engine loading copy
 shader reconstructed by a fingerprint-checked generator. They are validated before
 use and cached under `cache/shaders/`. Damaged local caches are rebuilt. See
 [coverage limits](COMPATIBILITY.md#shader-coverage).
+
+D3D12 preparation also reads cooked UE3 material shader maps and vertex-factory
+references from the disc. It links shader semantic tables with vertex layouts
+and fixed-function state represented in the bundled inventory. This produces at
+most 4,096 additional candidates, cached locally as `shaders/automatic.*` with an
+asset and inventory identity. Vulkan does not import these D3D12 descriptions.
+Missing combinations still compile synchronously before their draws execute.
+Semantic bindings remain separate when shader programs share identical bytecode.
+Recorded state templates are accepted only when their original shader linkage
+and translation modifiers can be reconstructed exactly.
+
+D3D12 native PSO blobs are stored separately under `shaders/local/`. The directory
+identity includes the adapter, driver version and renderer module fingerprint;
+each entry also fingerprints the serialized root signature, translated shaders
+and graphics pipeline state. Writes are atomic, and invalid or driver-rejected
+entries fall back to normal synchronous compilation. These machine-specific
+blobs are disposable and must not be included in portable inventories or packages.
+Preparation applies the loaded resolution profile before creating pipelines.
+Install and Repair run preparation after publishing the new build; a failed
+preparation keeps that build and the player's saves available for a retry.
+This applies to standalone setup and RecompLauncher's `--prepare` step. A current
+RecompLauncher build skips rebuilding but still refreshes its shader cache.
+Both launchers use the installation's `cache/` for preparation and Play.
+
+The ignored launcher test `real_launcher_prepares_and_plays` exercises the
+standalone Prepare shaders action, then Play, a rendered capture and clean exit.
+Set `LOLLIPOP_SHADER_INSTALL_TEST` to an isolated installed fixture containing
+`.shader-install-test` with the exact text `Lollipop shader preparation fixture v1`.
+Run the same test separately with `RECOMPLAUNCHER=1` and
+`RECOMPLAUNCHER_DATA` pointing to that fixture to exercise the manifest's Prepare
+and Play arguments with an already built game. It writes test configuration and
+build markers in the fixture; never use a player's installation.
+
+To inspect predictions without playing, use an inventory that excludes the
+recordings you will use for validation:
+
+```powershell
+./out/build/win-amd64-release/lollipop_shader_tool.exe predict `
+    game out/training-inventory.txt out/predicted-inventory.txt
+```
+
+Add `--all` to export the full constrained candidate set for coverage research;
+it bypasses the startup budget and can greatly increase driver compilation cost.
+The output contains fingerprints, patch recipes and state, without shader code.
+Compare exact descriptions against held-out recordings; report bounded and full
+coverage separately. Asset membership alone does not establish that a state or
+permutation is used by a draw. `collect` excludes the local automatic candidate
+file so unused predictions do not become gameplay evidence.
+
+The parser supports Xbox 360 cooked package version 813, licensee version 8,
+including grouped LZX shader code, GUID references, material permutations and
+vertex-factory maps. Shader interfaces provide semantic registers and generated
+pixel-position inputs. Vertex binding copies a recorded layout, remaps matching
+exports and removes unread exports. Blend, rasterizer, depth and stencil state
+come from recorded pass templates; asset metadata cannot fully determine them.
+`PersistentCookerShaderData.bin` contains source dependency hashes rather than
+pipeline descriptions. Unsupported metadata is listed in the local automatic
+report while the recorded inventory remains available.
+
+Format references: [XenosRecomp shader containers](https://github.com/hedge-dev/XenosRecomp/blob/main/XenosRecomp/shader.h),
+[Forza runtime shader binding](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/blob/main/docs/shader_prebuild.md),
+[UE3 material shader maps](https://github.com/ME3Tweaks/LegendaryExplorer/blob/master/LegendaryExplorer/LegendaryExplorerCore/Unreal/BinaryConverters/ShaderCache.cs),
+and [Epic PSO precaching](https://dev.epicgames.com/documentation/en-us/unreal-engine/pso-precaching-for-unreal-engine).
 
 Collect with a copied save and separate cache:
 

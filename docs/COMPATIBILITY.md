@@ -42,12 +42,12 @@ For setup, disc import or compiler errors, see [setup and build problems](BUILDI
 
 ### Shader preparation
 
-The first Direct3D 12 ROV launch can spend several minutes preparing shaders. Later launches reuse the cache. To run preparation separately, select **Manage game → Prepare shaders**. From a source checkout, run `python tools.py run --precompile-shaders`.
+Installation and game updates automatically prepare shaders before reporting **Ready to play**. The first preparation can take several minutes. D3D12 keeps compiled native pipelines locally under `cache/shaders/local/` for subsequent launches. GPU or driver changes, renderer updates, changed graphics settings and damaged cache entries can require new compilation. To run preparation separately, select **Manage game → Prepare shaders**. From a source checkout, run `python tools.py run --precompile-shaders`.
 Choosing **Cancel**, pressing **Escape**, or closing the preparation window stops preparation and exits the game. Existing cached files are kept for the next launch.
 
 ### Shader coverage
 
-The bundled D3D12 pipeline inventory includes effects from all seven stages, including boss transformations, Juliet’s unlockable finishers and barrel explosions, with additional coverage for gym, barn, water and driving scenes. Other moves, outfits and effects can still compile during play.
+The bundled D3D12 pipeline inventory includes effects from all seven stages, including boss transformations, Juliet’s unlockable finishers and barrel explosions, with additional coverage for gym, barn, water and driving scenes. Preparation also predicts a limited number of additional pipelines from the disc's material relationships. Material scanning and compatible native pipelines are cached. Other moves, outfits and effects can still compile during play.
 
 To report a D3D12 hitch, close the game and run this command from the installation folder. Replace the quoted text with the stage and effect you saw.
 

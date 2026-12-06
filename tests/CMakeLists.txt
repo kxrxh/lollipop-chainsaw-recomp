@@ -1,10 +1,15 @@
 add_executable(lollipop_shader_inventory_test tests/shader_inventory_test.cpp
-    src/game/shader_inventory.cpp src/game/package_lzx.cpp)
+    src/game/shader_inventory.cpp src/game/shader_metadata.cpp src/game/package_lzx.cpp)
 target_include_directories(lollipop_shader_inventory_test PRIVATE src)
 target_link_libraries(lollipop_shader_inventory_test PRIVATE lollipop_host_sdk)
 add_test(NAME lollipop_shader_inventory COMMAND lollipop_shader_inventory_test
     "${CMAKE_CURRENT_BINARY_DIR}/shader-inventory-test")
 set_tests_properties(lollipop_shader_inventory PROPERTIES TIMEOUT 30)
+
+add_executable(lollipop_native_pipeline_cache_test tests/native_pipeline_cache_test.cpp)
+target_link_libraries(lollipop_native_pipeline_cache_test PRIVATE lollipop_host_sdk)
+add_test(NAME lollipop_native_pipeline_cache COMMAND lollipop_native_pipeline_cache_test
+    "${CMAKE_CURRENT_BINARY_DIR}/native-pipeline-cache-test")
 
 add_executable(lollipop_copy_export_test tests/copy_export_test.cpp)
 target_link_libraries(lollipop_copy_export_test PRIVATE lollipop_host_sdk)
@@ -18,12 +23,20 @@ add_executable(lollipop_imgui_repaint_test tests/imgui_repaint_test.cpp)
 target_link_libraries(lollipop_imgui_repaint_test PRIVATE lollipop_host_sdk)
 add_test(NAME lollipop_imgui_repaint COMMAND lollipop_imgui_repaint_test)
 
+add_executable(lollipop_achievements_test tests/launcher_achievements_test.cpp
+    src/game/launcher_achievements.cpp)
+target_include_directories(lollipop_achievements_test PRIVATE src
+    "${recomp_achievements_SOURCE_DIR}/sdk/include")
+target_link_libraries(lollipop_achievements_test PRIVATE lollipop_host_sdk)
+add_test(NAME lollipop_launcher_achievements COMMAND lollipop_achievements_test)
+
 set(LOLLIPOP_HEADERS
+    game/launcher_achievements.h
     game/dlc_package.h game/costume_dlc.h
     app/application.h game/game_settings.h game/game_bridge.h game/game_menus.h game/languages.h game/cheats.h
     game/native_quit_dialog.h game/main_menu.h game/package_lzx.h game/asset_file.h
     game/startup_hooks.h game/timing_hooks.h game/shadow_settings.h game/post_process.h
-    game/shader_inventory.h ui/shader_loading.h
+    game/shader_inventory.h game/shader_metadata.h ui/shader_loading.h
     input/keyboard_controls.h input/live_prompts.h input/prompt_artwork.h
     settings/pc_settings.h settings/runtime_settings.h testing/test_bridge.h ui/menu_text.h ui/settings_menu.h ui/exit_flow.h ui/cheats_menu.h)
 set(header_checks)

@@ -39,6 +39,14 @@ its implementation was not copied.
 
 ## Game and artwork
 
+The game uses [Recomp Achievements](https://github.com/elripalda/RecompAchievements),
+Copyright (c) 2026 Ripalda, under the Recomp Achievements License 1.0, free for use
+with games. It includes rcheevos (MIT, Copyright (c) 2018 RetroAchievements.org)
+and cJSON (MIT, Copyright (c) 2009-2017 Dave Gamble and cJSON contributors).
+The full notices are in `launcher/assets/LICENSE.RecompAchievements`,
+`launcher/assets/LICENSE.rcheevos` and `launcher/assets/LICENSE.cJSON`, and accompany
+the release archive. The pinned source is fetched by CMake.
+
 Lollipop Chainsaw and Lollipop Chainsaw RePOP, their characters, logos and
 game data belong to their respective rights holders. This is an unofficial
 project and does not imply endorsement. Game code, game data, promotional artwork,

@@ -7,6 +7,8 @@ const SAFETY_PATCHES: &[&str] = &[
     "rexglue-descriptor-heaps",
     "rexglue-dred",
     "rexglue-dxbc-bounds",
+    "rexglue-achievement-toast",
+    "rexglue-native-pso-cache",
 ];
 
 #[test]
@@ -61,6 +63,13 @@ fn bundled_source_kit_excludes_disc_and_generated_code() {
     assert!(kit.join("CMakeLists.txt").is_file());
     assert!(kit.join("lollipop_japan_manifest.toml").is_file());
     assert!(kit.join("src/game/addresses.h").is_file());
+    assert!(kit.join("src/game/launcher_achievements.cpp").is_file());
+    for name in ["RecompAchievements", "rcheevos", "cJSON"] {
+        assert!(
+            kit.join(format!("launcher/assets/LICENSE.{name}"))
+                .is_file()
+        );
+    }
     assert!(kit.join("patches/rexglue-game.patch").is_file());
     assert!(!kit.join("game").exists());
     assert!(!kit.join("out/generated").exists());

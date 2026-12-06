@@ -28,4 +28,8 @@ void collect_shader_inventory(const std::filesystem::path& cache,
 void discover_shader_pipelines(const std::filesystem::path& inventory,
                                std::span<const std::filesystem::path> recordings,
                                std::ostream& report);
+void predict_shader_inventory(const std::filesystem::path& game,
+                              const std::filesystem::path& inventory,
+                              const std::filesystem::path& output, std::ostream& report,
+                              bool all_candidates = false);
 } // namespace lollipop

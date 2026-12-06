@@ -11,6 +11,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -19,6 +20,7 @@
 #include <rex/xenos/ucode.h>
 
 #include "game/package_lzx.h"
+#include "game/shader_metadata.h"
 
 namespace lollipop {
 namespace {
@@ -345,6 +347,260 @@ void scan_package(std::span<const uint8_t> data, std::map<uint64_t, shader_progr
   }
   add_programs(programs, scan_shader_containers(plain));
 }
+
+std::string shader_family(std::string type) {
+  if (type.starts_with("FUber"))
+    while (!type.empty() && type.back() >= '0' && type.back() <= '9')
+      type.pop_back();
+  return type;
+}
+
+std::string encode_variant(const shader_program& variant,
+                           const std::map<uint64_t, shader_program>& disc) {
+  const shader_program* base = nullptr;
+  size_t differences = variant.code.size() / 8 + 1;
+  for (const auto& [hash, candidate] : disc) {
+    if (candidate.vertex != variant.vertex || candidate.code.size() != variant.code.size())
+      continue;
+    size_t changed = 0;
+    for (size_t offset = 0; offset < variant.code.size(); offset += 4)
+      changed += be32(variant.code, offset) != be32(candidate.code, offset);
+    if (changed < differences) {
+      differences = changed;
+      base = &candidate;
+    }
+  }
+  if (!base || differences > variant.code.size() / 8)
+    throw std::runtime_error("Cannot reconstruct recorded shader " + std::to_string(variant.hash) +
+                             " from this disc");
+  std::ostringstream record;
+  record << "variant " << std::hex << variant.hash << ' ' << base->hash;
+  for (size_t offset = 0; offset < variant.code.size(); offset += 4) {
+    const uint32_t word = be32(variant.code, offset), original = be32(base->code, offset);
+    if (word != original)
+      record << ' ' << offset / 4 << ' ' << (word ^ original) << ' ' << (word & (word ^ original));
+  }
+  return record.str() + '\n';
+}
+
+struct prediction {
+  descriptions pipelines;
+  std::map<uint64_t, shader_program> programs;
+};
+
+prediction predict(std::span<const std::filesystem::path> files, std::string_view inventory,
+                   const std::map<uint64_t, shader_program>& disc, const shader_progress& progress,
+                   std::ostream& report, bool all_candidates = false) {
+  shader_asset_metadata assets;
+  size_t skipped = 0;
+  for (size_t i = 0; i < files.size(); ++i) {
+    progress("Reading material shader relationships", uint32_t(i), uint32_t(files.size()));
+    try {
+      auto package = read_shader_metadata(read_file(files[i]));
+      assets.interfaces.merge(package.interfaces);
+      assets.groups.insert(assets.groups.end(), std::make_move_iterator(package.groups.begin()),
+                           std::make_move_iterator(package.groups.end()));
+    } catch (const std::runtime_error& error) {
+      ++skipped;
+      report << "# Skipped metadata " << files[i].filename().string() << ": " << error.what()
+             << '\n';
+    }
+  }
+  auto programs = disc;
+  std::map<uint64_t, const shader_interface*> originals;
+  for (const auto& [binding, shader] : assets.interfaces) {
+    originals.try_emplace(shader.program.hash, &shader);
+    const auto [it, inserted] = programs.try_emplace(shader.program.hash, shader.program);
+    if (!inserted &&
+        (it->second.vertex != shader.program.vertex || it->second.code != shader.program.code))
+      throw std::runtime_error("Shader fingerprint collision in material metadata");
+  }
+  apply_variants(inventory, programs);
+  const auto known = parse_inventory(inventory);
+  std::map<uint64_t, uint64_t> origins;
+  {
+    std::istringstream records{std::string(inventory)};
+    std::string line;
+    while (read_line(records, line)) {
+      if (!line.starts_with("variant "))
+        continue;
+      std::istringstream record(line);
+      std::string tag;
+      uint64_t target = 0, source = 0;
+      record >> tag >> std::hex >> target >> source;
+      origins.emplace(target, source);
+    }
+  }
+  const auto origin = [&](uint64_t hash) {
+    return origins.contains(hash) ? origins.at(hash) : hash;
+  };
+  using state = std::array<uint8_t, 32>;
+  using pass = std::tuple<std::string, std::string, std::string>;
+  using key = std::tuple<uint64_t, uint64_t, std::string, std::string, std::string>;
+  std::map<std::pair<uint64_t, uint64_t>, std::vector<std::array<uint8_t, 64>>> observed;
+  std::map<uint64_t, std::map<std::vector<uint8_t>, size_t>> layouts;
+  std::map<uint64_t, std::set<uint64_t>> bound_vertices;
+  std::set<uint64_t> known_vertices, known_pixels;
+  const auto layout_key = [&](uint64_t source, uint64_t bound) {
+    std::vector<uint8_t> result;
+    if (originals.contains(source) && programs.contains(bound))
+      for (const auto i : originals.at(source)->fetches) {
+        const auto fetch = std::span(programs.at(bound).code).subspan(i * 12, 12);
+        result.insert(result.end(), fetch.begin(), fetch.end());
+      }
+    return result;
+  };
+  for (const auto& [hash, d] : known) {
+    const auto v = le64(d, 0), p = le64(d, 16), source = origin(v);
+    known_vertices.insert(v);
+    known_pixels.insert(p);
+    if (le64(d, 8) & ~uint64_t(65535))
+      continue;
+    observed[{source, p}].push_back(d);
+    bound_vertices[source].insert(v);
+    ++layouts[source][layout_key(source, v)];
+  }
+  std::map<uint64_t, std::vector<uint8_t>> preferred;
+  for (const auto& [source, choices] : layouts) {
+    const auto best =
+        std::ranges::max_element(choices, {}, [](const auto& item) { return item.second; });
+    preferred.emplace(source, best->first);
+  }
+  std::map<key, std::set<uint64_t>> seeds, declarations;
+  std::map<pass, std::set<state>> states;
+  std::set<std::pair<key, uint64_t>> learned;
+  for (const auto& group : assets.groups)
+    for (const auto& v : group.shaders) {
+      const auto& vertex = assets.interfaces.at(v.binding);
+      if (!vertex.program.vertex)
+        continue;
+      for (const auto& p : group.shaders) {
+        const auto& pixel = assets.interfaces.at(p.binding);
+        if (pixel.program.vertex)
+          continue;
+        const auto found = observed.find({v.hash, p.hash});
+        if (found == observed.end())
+          continue;
+        const auto family = shader_family(p.type);
+        const key k{v.hash, v.binding, v.type, family, group.factory};
+        if (!learned.emplace(k, p.binding).second)
+          continue;
+        for (const auto& d : found->second) {
+          if (le64(d, 24) != pixel.pixel_modification ||
+              le64(d, 8) != (pixel.pixel_modification & 65535) ||
+              link_shader_interfaces(vertex, programs.at(le64(d, 0)), pixel).hash != le64(d, 0))
+            continue;
+          state s;
+          std::ranges::copy(std::span(d).last<32>(), s.begin());
+          states[{v.type, family, group.factory}].insert(s);
+          seeds[k].insert(p.hash);
+          declarations[k].insert(le64(d, 0));
+        }
+      }
+    }
+  std::map<std::array<uint8_t, 64>, double> candidates;
+  prediction result;
+  std::set<std::pair<key, uint64_t>> visited;
+  size_t relationships = 0;
+  for (size_t i = 0; i < assets.groups.size(); ++i) {
+    const auto& group = assets.groups[i];
+    progress("Predicting graphics pipelines", uint32_t(i), uint32_t(assets.groups.size()));
+    for (const auto& v : group.shaders) {
+      const auto& vertex = assets.interfaces.at(v.binding);
+      if (!vertex.program.vertex || !bound_vertices.contains(v.hash))
+        continue;
+      for (const auto& p : group.shaders) {
+        const auto& pixel = assets.interfaces.at(p.binding);
+        if (pixel.program.vertex)
+          continue;
+        const auto family = shader_family(p.type);
+        const key k{v.hash, v.binding, v.type, family, group.factory};
+        const auto state_it = states.find({v.type, family, group.factory});
+        if (state_it == states.end())
+          continue;
+        auto choices = declarations.find(k);
+        const bool depth = v.type.starts_with("TDepthOnlyVertexShader");
+        if (choices == declarations.end() && !depth)
+          continue;
+        if (!visited.emplace(k, p.binding).second)
+          continue;
+        ++relationships;
+        const auto& variants = depth ? bound_vertices.at(v.hash) : choices->second;
+        double distance = 1;
+        if (const auto found = seeds.find(k); found != seeds.end())
+          for (const auto seed : found->second) {
+            const auto& a = pixel.program.code;
+            const auto& b = programs.at(seed).code;
+            size_t different = std::max(a.size(), b.size()) - std::min(a.size(), b.size());
+            for (size_t j = 0; j < std::min(a.size(), b.size()); ++j)
+              different += a[j] != b[j];
+            distance = std::min(distance, double(different) / double(std::max(a.size(), b.size())));
+          }
+        std::set<std::vector<uint8_t>> used_layouts;
+        for (const auto bound : variants) {
+          const auto layout = layout_key(v.hash, bound);
+          if (!programs.contains(bound) ||
+              (!known_pixels.contains(p.hash) && layout != preferred.at(v.hash)) ||
+              !used_layouts.insert(layout).second)
+            continue;
+          auto linked = link_shader_interfaces(vertex, programs.at(bound), pixel);
+          if (known_pixels.contains(p.hash) && !known_vertices.contains(linked.hash))
+            continue;
+          for (const auto& s : state_it->second) {
+            std::vector<uint8_t> encoded;
+            append64(encoded, linked.hash);
+            append64(encoded, pixel.pixel_modification & 65535);
+            append64(encoded, p.hash);
+            append64(encoded, pixel.pixel_modification);
+            encoded.insert(encoded.end(), s.begin(), s.end());
+            std::array<uint8_t, 64> description;
+            std::ranges::copy(encoded, description.begin());
+            if (known.contains(rex::HashXXH3(description)))
+              continue;
+            const auto [it, inserted] = candidates.emplace(description, distance);
+            if (!inserted)
+              it->second = std::min(it->second, distance);
+          }
+          result.programs.try_emplace(linked.hash, std::move(linked));
+          result.programs.try_emplace(p.hash, pixel.program);
+        }
+      }
+    }
+  }
+  std::vector<std::pair<std::array<uint8_t, 64>, double>> ranked(candidates.begin(),
+                                                                 candidates.end());
+  std::ranges::sort(ranked, [&](const auto& a, const auto& b) {
+    return std::tuple(known_pixels.contains(le64(a.first, 16)), a.second, a.first) <
+           std::tuple(known_pixels.contains(le64(b.first, 16)), b.second, b.first);
+  });
+  // shortcut: limit speculative driver work, expand only when held-out coverage and cold costs
+  // justify it.
+  constexpr size_t budget = 4096, known_budget = 256;
+  size_t new_count = 0, known_count = 0;
+  for (const auto& [description, distance] : ranked) {
+    auto& count = known_pixels.contains(le64(description, 16)) ? known_count : new_count;
+    const auto limit =
+        known_pixels.contains(le64(description, 16)) ? known_budget : budget - known_budget;
+    if (!all_candidates && count++ >= limit)
+      continue;
+    result.pipelines.emplace(rex::HashXXH3(description), description);
+  }
+  std::set<uint64_t> needed;
+  for (const auto& [hash, d] : result.pipelines) {
+    needed.insert(le64(d, 0));
+    needed.insert(le64(d, 16));
+  }
+  std::erase_if(result.programs, [&](const auto& item) { return !needed.contains(item.first); });
+  report << "# Material groups: " << assets.groups.size()
+         << ", shader programs: " << originals.size()
+         << ", shader interfaces: " << assets.interfaces.size()
+         << ", compatible relationships: " << relationships << ", skipped packages: " << skipped
+         << '\n'
+         << "# Pipeline candidates: " << candidates.size()
+         << ", selected: " << result.pipelines.size()
+         << ", shader programs: " << result.programs.size() << '\n';
+  return result;
+}
 } // namespace
 
 static std::vector<shader_program> scan_raw_containers(std::span<const uint8_t> data) {
@@ -525,6 +781,62 @@ uint32_t prepare_shader_inventory(const std::filesystem::path& game,
     progress("Loaded game shaders", uint32_t(programs.size()), uint32_t(programs.size()));
     return uint32_t(programs.size());
   }
+  const auto predicted_identity = cache / "shaders/automatic.id";
+  const auto predicted_library = cache / "shaders/automatic.xsh";
+  const auto predicted_pipelines = cache / "shaders/automatic.xpso";
+  descriptions previous_predictions;
+  bool previous_predictions_valid = true;
+  if (std::filesystem::is_regular_file(predicted_pipelines)) {
+    try {
+      previous_predictions = read_pipelines(read_file(predicted_pipelines));
+    } catch (const std::runtime_error&) {
+      previous_predictions_valid = false;
+    }
+  }
+  const auto predicted_stamp =
+      stamp + ":3:" +
+      std::to_string(
+          rex::HashXXH3({reinterpret_cast<const uint8_t*>(inventory.data()), inventory.size()}));
+  prediction predicted;
+  bool predictions_ready = false;
+  {
+    std::ifstream file(predicted_identity);
+    std::string id;
+    file >> id;
+    if (id == predicted_stamp) {
+      try {
+        add_programs(predicted.programs, read_shader_library(read_file(predicted_library)));
+        predicted.pipelines = read_pipelines(read_file(predicted_pipelines));
+        for (const auto& [hash, d] : predicted.pipelines)
+          if (!predicted.programs.contains(le64(d, 0)) || !predicted.programs.contains(le64(d, 16)))
+            throw std::runtime_error("Incomplete automatic shader cache");
+        predictions_ready = true;
+      } catch (const std::runtime_error&) {
+        predicted = {};
+      }
+    }
+  }
+  if (!predictions_ready) {
+    std::ostringstream report;
+    predicted = predict(files, inventory, disc, progress, report);
+    publish(predicted_library, serialize_programs(predicted.programs));
+    std::vector<uint8_t> data(pipeline_header.begin(), pipeline_header.end());
+    for (const auto& [hash, description] : predicted.pipelines) {
+      append64(data, hash);
+      data.insert(data.end(), description.begin(), description.end());
+    }
+    publish(predicted_pipelines, data);
+    const auto text = report.str();
+    publish(cache / "shaders/automatic-report.txt",
+            {reinterpret_cast<const uint8_t*>(text.data()), text.size()});
+    publish(predicted_identity,
+            {reinterpret_cast<const uint8_t*>(predicted_stamp.data()), predicted_stamp.size()});
+  }
+  std::vector<shader_program> inferred;
+  for (auto& [hash, program] : predicted.programs)
+    inferred.push_back(std::move(program));
+  add_programs(programs, std::move(inferred));
+  pipelines.merge(predicted.pipelines);
   const auto missing_shader = [&](const auto& entry) {
     for (size_t offset : {size_t(0), size_t(16)}) {
       const auto shader = le64(entry.second, offset);
@@ -538,8 +850,12 @@ uint32_t prepare_shader_inventory(const std::filesystem::path& game,
   const auto pipeline_file = directory / "565707D0.rov.d3d12.xpso";
   if (std::filesystem::is_regular_file(pipeline_file)) {
     try {
+      if (!previous_predictions_valid)
+        throw std::runtime_error("Automatic pipeline history is damaged");
       auto cached = read_pipelines(read_file(pipeline_file));
       std::erase_if(cached, missing_shader);
+      std::erase_if(cached,
+                    [&](const auto& entry) { return previous_predictions.contains(entry.first); });
       pipelines.merge(cached);
     } catch (const std::runtime_error&) {
       progress("Rebuilding recorded pipeline cache", 0, 0);
@@ -562,6 +878,10 @@ void collect_shader_inventory(const std::filesystem::path& cache,
     throw std::runtime_error("Describe the scenes covered by this collection");
   const auto source = cache / "shaders/shareable/565707D0.rov.d3d12.xpso";
   auto pipelines = read_pipelines(read_file(source));
+  const auto automatic = cache / "shaders/automatic.xpso";
+  if (std::filesystem::is_regular_file(automatic))
+    for (const auto& [hash, description] : read_pipelines(read_file(automatic)))
+      pipelines.erase(hash);
   std::string previous_text;
   if (std::filesystem::is_regular_file(output)) {
     const auto previous = read_file(output);
@@ -598,32 +918,7 @@ void collect_shader_inventory(const std::filesystem::path& cache,
       continue;
     if (!observed.contains(hash))
       throw std::runtime_error("Recorded pipeline has no shader program");
-    const auto& variant = observed.at(hash);
-    const shader_program* base = nullptr;
-    size_t differences = variant.code.size() / 8 + 1;
-    for (const auto& [candidate_hash, candidate] : disc) {
-      if (candidate.vertex != variant.vertex || candidate.code.size() != variant.code.size())
-        continue;
-      size_t changed = 0;
-      for (size_t offset = 0; offset < variant.code.size(); offset += 4)
-        changed += be32(variant.code, offset) != be32(candidate.code, offset);
-      if (changed < differences) {
-        differences = changed;
-        base = &candidate;
-      }
-    }
-    if (!base || differences > variant.code.size() / 8)
-      throw std::runtime_error("Cannot reconstruct recorded shader " + std::to_string(hash) +
-                               " from this disc");
-    std::ostringstream record;
-    record << "variant " << std::hex << hash << ' ' << base->hash;
-    for (size_t offset = 0; offset < variant.code.size(); offset += 4) {
-      const uint32_t word = be32(variant.code, offset), original = be32(base->code, offset);
-      if (word != original)
-        record << ' ' << offset / 4 << ' ' << (word ^ original) << ' '
-               << (word & (word ^ original));
-    }
-    text += record.str() + '\n';
+    text += encode_variant(observed.at(hash), disc);
   }
   for (const auto& [hash, description] : pipelines)
     text += encode_description(description);
@@ -675,5 +970,33 @@ void discover_shader_pipelines(const std::filesystem::path& inventory,
   }
   report << "# Already covered: " << existing << ", reusable: " << reusable
          << ", need full collection: " << capture << '\n';
+}
+
+void predict_shader_inventory(const std::filesystem::path& game,
+                              const std::filesystem::path& inventory,
+                              const std::filesystem::path& output, std::ostream& report,
+                              bool all_candidates) {
+  const auto bytes = read_file(inventory);
+  std::string text(bytes.begin(), bytes.end());
+  parse_inventory(text);
+  std::vector<std::filesystem::path> files;
+  for (const auto& entry : std::filesystem::recursive_directory_iterator(game / "AshGame"))
+    if (entry.is_regular_file() && (entry.path().extension() == ".xxx" ||
+                                    entry.path().filename() == "GlobalShaderCache-Xbox360.bin"))
+      files.push_back(entry.path());
+  std::ranges::sort(files);
+  std::map<uint64_t, shader_program> disc;
+  for (const auto& path : files)
+    scan_package(read_file(path), disc);
+  auto available = disc;
+  apply_variants(text, available);
+  auto predicted = predict(files, text, disc, [](auto, auto, auto) {}, report, all_candidates);
+  text += "# Automatically inferred candidates; not observed draw records.\n";
+  for (const auto& [hash, program] : predicted.programs)
+    if (!available.contains(hash))
+      text += encode_variant(program, disc);
+  for (const auto& [hash, description] : predicted.pipelines)
+    text += encode_description(description);
+  publish(output, {reinterpret_cast<const uint8_t*>(text.data()), text.size()});
 }
 } // namespace lollipop

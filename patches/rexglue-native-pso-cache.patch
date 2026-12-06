@@ -1,0 +1,363 @@
+diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/command_processor.cpp
+--- a/src/gpu/xenos/d3d12/command_processor.cpp
++++ b/src/gpu/xenos/d3d12/command_processor.cpp
+@@ -141,6 +141,9 @@
+ void D3D12CommandProcessor::InitializeShaderStorage(const std::filesystem::path& cache_root,
+                                                     u32 title_id, bool blocking) {
+   CommandProcessor::InitializeShaderStorage(cache_root, title_id, blocking);
++  // Match the loaded profile before warming PSOs, without reopening storage twice.
++  shader_storage_root_.clear();
++  UpdateDrawResolutionScale();
+   shader_storage_root_ = cache_root;
+   shader_storage_title_ = title_id;
+   pipeline_cache_->InitializeShaderStorage(cache_root, title_id, blocking);
+diff --git a/src/gpu/xenos/d3d12/pipeline_cache.cpp b/src/gpu/xenos/d3d12/pipeline_cache.cpp
+--- a/src/gpu/xenos/d3d12/pipeline_cache.cpp
++++ b/src/gpu/xenos/d3d12/pipeline_cache.cpp
+@@ -18,6 +18,7 @@
+ 
+ #include <algorithm>
+ #include <atomic>
++#include <bit>
+ #include <cinttypes>
+ #include <cmath>
+ #include <cstring>
+@@ -57,6 +58,87 @@
+ 
+ namespace rex::gpu::d3d12 {
+ 
++namespace {
++u64 NativeModuleIdentity() {
++  static const auto identity = []() -> u64 {
++    HMODULE module = nullptr;
++    if (!GetModuleHandleExW(
++            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++            reinterpret_cast<LPCWSTR>(&NativeModuleIdentity), &module))
++      return 0;
++    std::wstring path(32768, L'\0');
++    const auto size = GetModuleFileNameW(module, path.data(), DWORD(path.size()));
++    if (!size || size >= path.size())
++      return 0;
++    path.resize(size);
++    auto bytes = platform::ReadHostFile(std::filesystem::path(path));
++    return bytes ? HashXXH3(*bytes) : 0;
++  }();
++  return identity;
++}
++
++u64 NativePipelineKey(const D3D12_GRAPHICS_PIPELINE_STATE_DESC& d, u64 root_hash) {
++  // Serialize values explicitly: pointers and C++ structure padding are not cache identities.
++  std::vector<u64> values{root_hash};
++  const auto add = [&](auto value) { values.push_back(u64(value)); };
++  for (const auto& shader : {d.VS, d.PS, d.DS, d.HS, d.GS}) {
++    add(shader.BytecodeLength);
++    add(HashXXH3({static_cast<const u8*>(shader.pShaderBytecode), shader.BytecodeLength}));
++  }
++  add(d.BlendState.AlphaToCoverageEnable);
++  add(d.BlendState.IndependentBlendEnable);
++  for (const auto& rt : d.BlendState.RenderTarget) {
++    add(rt.BlendEnable);
++    add(rt.LogicOpEnable);
++    add(rt.SrcBlend);
++    add(rt.DestBlend);
++    add(rt.BlendOp);
++    add(rt.SrcBlendAlpha);
++    add(rt.DestBlendAlpha);
++    add(rt.BlendOpAlpha);
++    add(rt.LogicOp);
++    add(rt.RenderTargetWriteMask);
++  }
++  add(d.SampleMask);
++  const auto& r = d.RasterizerState;
++  add(r.FillMode);
++  add(r.CullMode);
++  add(r.FrontCounterClockwise);
++  add(r.DepthBias);
++  add(std::bit_cast<u32>(r.DepthBiasClamp));
++  add(std::bit_cast<u32>(r.SlopeScaledDepthBias));
++  add(r.DepthClipEnable);
++  add(r.MultisampleEnable);
++  add(r.AntialiasedLineEnable);
++  add(r.ForcedSampleCount);
++  add(r.ConservativeRaster);
++  const auto& z = d.DepthStencilState;
++  add(z.DepthEnable);
++  add(z.DepthWriteMask);
++  add(z.DepthFunc);
++  add(z.StencilEnable);
++  add(z.StencilReadMask);
++  add(z.StencilWriteMask);
++  for (const auto& face : {z.FrontFace, z.BackFace}) {
++    add(face.StencilFailOp);
++    add(face.StencilDepthFailOp);
++    add(face.StencilPassOp);
++    add(face.StencilFunc);
++  }
++  add(d.IBStripCutValue);
++  add(d.PrimitiveTopologyType);
++  add(d.NumRenderTargets);
++  for (auto format : d.RTVFormats)
++    add(format);
++  add(d.DSVFormat);
++  add(d.SampleDesc.Count);
++  add(d.SampleDesc.Quality);
++  add(d.NodeMask);
++  add(d.Flags);
++  return HashXXH3({reinterpret_cast<const u8*>(values.data()), values.size() * sizeof(u64)});
++}
++}  // namespace
++
+ namespace shaders {
+ #include "../shaders/bytecode/d3d12_5_1/adaptive_quad_hs.h"
+ #include "../shaders/bytecode/d3d12_5_1/adaptive_triangle_hs.h"
+@@ -230,6 +312,20 @@
+       return;
+     }
+   }
++
++  const auto adapter = command_processor_.GetD3D12Provider().GetAdapterCacheIdentity();
++  const auto module = NativeModuleIdentity();
++  native_cache_enabled_ = adapter && module;
++  native_cache_.SetDirectory(
++      native_cache_enabled_ ? shader_storage_root / "local" /
++                                  std::format("{:08X}-{:016X}-{:016X}", title_id, adapter, module)
++                            : std::filesystem::path{});
++  native_hits_ = 0;
++  native_misses_ = 0;
++  native_rejected_ = 0;
++  native_writes_ = 0;
++  if (!native_cache_enabled_)
++    REXGPU_WARN("Native PSO cache disabled: device or SDK identity unavailable");
+ 
+   bool edram_rov_used =
+       render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
+@@ -698,6 +794,8 @@
+                              precompile_failed_.load() + (blocking ? missing_pipelines : 0));
+ 
+   storage_.write_flush_shaders = false;
++  REXGPU_INFO("Native PSO cache: {} hits, {} misses, {} rejected, {} stored", native_hits_.load(),
++              native_misses_.load(), native_rejected_.load(), native_writes_.load());
+   storage_.write_flush_pipelines = false;
+   storage_.write_thread_shutdown = false;
+   storage_.write_thread = rex::platform::Thread::Create({}, [this]() { StorageWriteThread(); });
+@@ -2721,8 +2819,44 @@
+   }
+ 
+   ID3D12Device* device = command_processor_.GetD3D12Provider().GetDevice();
+-  ID3D12PipelineState* state;
+-  if (FAILED(device->CreateGraphicsPipelineState(&state_desc, IID_PPV_ARGS(&state)))) {
++  ID3D12PipelineState* state = nullptr;
++  u64 root_hash = 0;
++  UINT root_hash_size = sizeof(root_hash);
++  const bool cacheable = native_cache_enabled_ && state_desc.pRootSignature &&
++                         !state_desc.InputLayout.NumElements &&
++                         !state_desc.StreamOutput.NumEntries &&
++                         !state_desc.StreamOutput.NumStrides &&
++                         SUCCEEDED(state_desc.pRootSignature->GetPrivateData(
++                             objects::kRootSignatureHashGuid, &root_hash_size, &root_hash)) &&
++                         root_hash_size == sizeof(root_hash);
++  const auto key = cacheable ? NativePipelineKey(state_desc, root_hash) : 0;
++  auto cached = cacheable ? native_cache_.Load(key) : std::vector<u8>{};
++  HRESULT result = E_FAIL;
++  if (!cached.empty()) {
++    state_desc.CachedPSO = {cached.data(), cached.size()};
++    result = device->CreateGraphicsPipelineState(&state_desc, IID_PPV_ARGS(&state));
++    if (SUCCEEDED(result))
++      ++native_hits_;
++    else
++      ++native_rejected_;
++  }
++  if (FAILED(result)) {
++    if (cacheable)
++      ++native_misses_;
++    state_desc.CachedPSO = {};
++    result = device->CreateGraphicsPipelineState(&state_desc, IID_PPV_ARGS(&state));
++    if (SUCCEEDED(result) && cacheable) {
++      Microsoft::WRL::ComPtr<ID3DBlob> blob;
++      if (SUCCEEDED(state->GetCachedBlob(&blob)) && blob->GetBufferSize()) {
++        if (native_cache_.Store(
++                key, {static_cast<const u8*>(blob->GetBufferPointer()), blob->GetBufferSize()}))
++          ++native_writes_;
++        else if (!native_write_warning_.exchange(true))
++          REXGPU_WARN("Could not persist native PSOs; rendering continues with compiled pipelines");
++      }
++    }
++  }
++  if (FAILED(result)) {
+     if (runtime_description.pixel_shader != nullptr) {
+       REXGPU_ERROR("Failed to create graphics pipeline with VS {:016X}, PS {:016X}",
+                    runtime_description.vertex_shader->GetShader().GetUcodeDataHash(),
+diff --git a/src/gpu/xenos/d3d12/pipeline_cache.h b/src/gpu/xenos/d3d12/pipeline_cache.h
+--- a/src/gpu/xenos/d3d12/pipeline_cache.h
++++ b/src/gpu/xenos/d3d12/pipeline_cache.h
+@@ -27,6 +27,7 @@
+ #include <vector>
+ 
+ #include <rex/assert.h>
++#include <rex/gpu/native_pipeline_cache.h>
+ #include "gpu/xenos/d3d12/render_target_cache.h"
+ #include "gpu/xenos/d3d12/shader.h"
+ #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
+@@ -398,6 +399,10 @@
+ 
+   void StorageWriteThread();
+   gpu::ShaderStorage<Shader, PipelineStoredDescription> storage_;
++  gpu::NativePipelineCache native_cache_;
++  std::atomic<bool> native_cache_enabled_{false};
++  std::atomic<u32> native_hits_{0}, native_misses_{0}, native_rejected_{0}, native_writes_{0};
++  std::atomic<bool> native_write_warning_{false};
+ 
+   void CreationThread(size_t thread_index);
+   void CompletePrecompile(Pipeline* pipeline);
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_objects.cpp b/src/gpu/xenos/host/d3d12/d3d12_objects.cpp
+--- a/src/gpu/xenos/host/d3d12/d3d12_objects.cpp
++++ b/src/gpu/xenos/host/d3d12/d3d12_objects.cpp
+@@ -10,6 +10,7 @@
+  */
+ 
+ #include <rex/assert.h>
++#include <rex/hash.h>
+ #include <rex/logging/log_category.h>
+ #include "gpu/xenos/host/d3d12/d3d12_objects.h"
+ 
+@@ -35,6 +36,11 @@
+   ID3D12RootSignature* root_signature = nullptr;
+   provider.GetDevice()->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(),
+                                             IID_PPV_ARGS(&root_signature));
++  if (root_signature) {
++    const auto hash =
++        HashXXH3({static_cast<const u8*>(blob->GetBufferPointer()), blob->GetBufferSize()});
++    root_signature->SetPrivateData(kRootSignatureHashGuid, sizeof(hash), &hash);
++  }
+   blob->Release();
+   return root_signature;
+ }
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_objects.h b/src/gpu/xenos/host/d3d12/d3d12_objects.h
+--- a/src/gpu/xenos/host/d3d12/d3d12_objects.h
++++ b/src/gpu/xenos/host/d3d12/d3d12_objects.h
+@@ -17,6 +17,8 @@
+ 
+ namespace rex::gpu::d3d12 {
+ namespace objects {
++inline constexpr GUID kRootSignatureHashGuid = {
++    0x596517c3, 0x321f, 0x4781, {0x91, 0x52, 0xca, 0x32, 0x7d, 0x69, 0xa2, 0x05}};
+ 
+ using DescriptorCPUGPUHandlePair =
+     std::pair<D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_GPU_DESCRIPTOR_HANDLE>;
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_provider.cpp b/src/gpu/xenos/host/d3d12/d3d12_provider.cpp
+--- a/src/gpu/xenos/host/d3d12/d3d12_provider.cpp
++++ b/src/gpu/xenos/host/d3d12/d3d12_provider.cpp
+@@ -12,6 +12,7 @@
+ #include <cstdlib>
+ 
+ #include <rex/assert.h>
++#include <rex/hash.h>
+ #include <rex/logging/log_category.h>
+ #include <rex/math.h>
+ #include "gpu/xenos/host/d3d12/d3d12_immediate_drawer.h"
+@@ -248,6 +249,12 @@
+     return false;
+   }
+   adapter_vendor_id_ = static_cast<GPUVendorID>(adapter_desc.VendorId);
++  LARGE_INTEGER driver_version{};
++  if (SUCCEEDED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &driver_version))) {
++    const u64 identity[]{adapter_desc.VendorId, adapter_desc.DeviceId, adapter_desc.SubSysId,
++                         adapter_desc.Revision, u64(driver_version.QuadPart)};
++    adapter_cache_identity_ = HashXXH3({reinterpret_cast<const u8*>(identity), sizeof(identity)});
++  }
+   int adapter_name_mb_size =
+       WideCharToMultiByte(CP_UTF8, 0, adapter_desc.Description, -1, nullptr, 0, nullptr, nullptr);
+   if (adapter_name_mb_size != 0) {
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_provider.h b/src/gpu/xenos/host/d3d12/d3d12_provider.h
+--- a/src/gpu/xenos/host/d3d12/d3d12_provider.h
++++ b/src/gpu/xenos/host/d3d12/d3d12_provider.h
+@@ -83,6 +83,7 @@
+   }
+ 
+   GPUVendorID GetAdapterVendorID() const { return adapter_vendor_id_; }
++  u64 GetAdapterCacheIdentity() const { return adapter_cache_identity_; }
+ 
+   bool IsDredEnabled() const {
+     return settings_->dred.GetLayer() == SettingLayer::kDefault
+@@ -165,6 +166,7 @@
+   u32 descriptor_sizes_[D3D12_DESCRIPTOR_HEAP_TYPE_NUM_TYPES];
+ 
+   GPUVendorID adapter_vendor_id_;
++  u64 adapter_cache_identity_ = 0;
+ 
+   D3D12_HEAP_FLAGS heap_flag_create_not_zeroed_;
+   D3D12_PROGRAMMABLE_SAMPLE_POSITIONS_TIER programmable_sample_positions_tier_;
+diff --git a/include/rex/gpu/native_pipeline_cache.h b/include/rex/gpu/native_pipeline_cache.h
+new file mode 100644
+--- /dev/null
++++ b/include/rex/gpu/native_pipeline_cache.h
+@@ -0,0 +1,69 @@
++#pragma once
++
++#include <array>
++#include <cstring>
++#include <filesystem>
++#include <format>
++#include <fstream>
++#include <mutex>
++#include <span>
++#include <utility>
++#include <vector>
++
++#include <rex/hash.h>
++#include <rex/platform/file.h>
++
++namespace rex::gpu {
++// Device-specific, disposable data. Portable shader and pipeline files stay separate.
++class NativePipelineCache {
++ public:
++  static constexpr size_t kMaxBlobSize = 64 * 1024 * 1024;
++
++  void SetDirectory(std::filesystem::path directory) {
++    std::lock_guard lock(mutex_);
++    directory_ = std::move(directory);
++  }
++
++  std::vector<u8> Load(u64 key) const {
++    const auto path = Path(key);
++    if (path.empty())
++      return {};
++    std::ifstream file(path, std::ios::binary | std::ios::ate);
++    const auto size = file.tellg();
++    if (!file || size < 32 || size > std::streamoff(kMaxBlobSize + 32))
++      return {};
++    file.seekg(0);
++    std::array<u64, 4> header{};
++    file.read(reinterpret_cast<char*>(header.data()), sizeof(header));
++    if (!file || header[0] != kMagic || header[1] != key || !header[2] ||
++        header[2] != u64(size) - sizeof(header))
++      return {};
++    std::vector<u8> blob(static_cast<size_t>(header[2]));
++    file.read(reinterpret_cast<char*>(blob.data()), blob.size());
++    if (!file || HashXXH3(blob) != header[3])
++      return {};
++    return blob;
++  }
++
++  bool Store(u64 key, std::span<const u8> blob) const {
++    const auto path = Path(key);
++    if (path.empty() || blob.empty() || blob.size() > kMaxBlobSize)
++      return false;
++    const std::array<u64, 4> header{kMagic, key, blob.size(), HashXXH3(blob)};
++    std::vector<u8> data(sizeof(header) + blob.size());
++    std::memcpy(data.data(), header.data(), sizeof(header));
++    std::memcpy(data.data() + sizeof(header), blob.data(), blob.size());
++    return bool(platform::WriteHostFile(path, std::span<const u8>(data)));
++  }
++
++ private:
++  std::filesystem::path Path(u64 key) const {
++    std::lock_guard lock(mutex_);
++    return directory_.empty() ? std::filesystem::path{}
++                              : directory_ / std::format("{:016X}.pso", key);
++  }
++  static constexpr u64 kMagic = 0x31304F5350584552;  // REXPSO01
++  mutable std::mutex mutex_;
++  std::filesystem::path directory_;
++};
++}  // namespace rex::gpu

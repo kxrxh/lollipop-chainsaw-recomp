@@ -28,6 +28,15 @@ builds the game, and starts it directly. It keeps saves, settings, logs and buil
 files in `recompdata/` inside its installation. RecompLauncher manages updates;
 existing standalone installations keep their current data paths.
 
+Installation and game updates prepare shaders before reporting that the game is
+ready. This can take several minutes; later launches reuse the local cache.
+
+RecompLauncher receives the original Xbox 360 achievement names, descriptions and
+gamerscore from your disc, plus new unlocks while you play. Existing local unlocks
+are imported as earlier (Casual); opening the cheat menu or enabling a cheat makes
+the session Casual until restart, with no Ranked leaderboard credit. Your local
+achievement save is kept.
+
 ## Updates
 
 When a new stable release is available, the launcher shows a notice at startup.

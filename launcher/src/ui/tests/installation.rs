@@ -1,4 +1,5 @@
 use super::*;
+use crate::packages;
 
 fn pump(controller: &Controller) {
     i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
@@ -41,6 +42,123 @@ fn bridge(controller: &Controller, directory: &Path, command: &str) -> String {
         }
     }
     panic!("Game did not answer {command}");
+}
+
+#[test]
+#[ignore = "requires an isolated installed game/GPU fixture in LOLLIPOP_SHADER_INSTALL_TEST"]
+fn real_launcher_prepares_and_plays() {
+    let destination = PathBuf::from(std::env::var_os("LOLLIPOP_SHADER_INSTALL_TEST").unwrap());
+    assert_eq!(
+        fs::read_to_string(destination.join(".shader-install-test")).unwrap(),
+        "Lollipop shader preparation fixture v1"
+    );
+    assert!(game::ready(&destination));
+    let marker = destination.join("out/launcher/install.id");
+    files::atomic_write(&marker, game::IDENTITY.as_bytes()).unwrap();
+    let executable = std::env::current_exe().unwrap();
+    let location = destination.join("out/launcher/route-test-location.txt");
+    files::save_location(&location, &destination).unwrap();
+    init_ui();
+    let controller = create(executable.clone(), Some(location), false).unwrap();
+    assert!(controller.window.get_ready());
+    let profile: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../recomplauncher.json")).unwrap();
+    let request = |mode: &str| {
+        let arguments = profile[mode]["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                s.as_str()
+                    .unwrap()
+                    .replace("{data}", &destination.to_string_lossy())
+                    .replace("{input:game}", &destination.join("game").to_string_lossy())
+            })
+            .collect::<Vec<_>>();
+        crate::cli::Request::parse(&arguments, None)
+            .unwrap()
+            .unwrap()
+    };
+    if platform::managed() {
+        assert_eq!(platform::data_directory().unwrap(), destination);
+        let identity = files::hash(
+            format!(
+                "{}:{}:{}",
+                files::hash(packages::KIT),
+                packages::SDK_COMMIT,
+                std::env::consts::OS
+            )
+            .as_bytes(),
+        );
+        files::atomic_write(
+            &destination.join("out/launcher/recomplauncher-build.txt"),
+            identity.as_bytes(),
+        )
+        .unwrap();
+        crate::cli::run(&request("prepare"), &executable).unwrap();
+        assert!(!destination.join("cache/source").exists());
+    } else {
+        controller.window.invoke_action("shaders".into());
+        assert!(controller.window.get_busy());
+        let deadline = Instant::now() + Duration::from_secs(600);
+        while controller.window.get_busy() {
+            pump(&controller);
+            assert!(Instant::now() < deadline, "Shader preparation timed out");
+        }
+        assert!(
+            controller
+                .window
+                .get_description()
+                .contains("Shader preparation complete")
+        );
+    }
+    assert!(
+        fs::read_to_string(destination.join("cache/shader-precompile-progress.txt"))
+            .unwrap()
+            .trim_end()
+            .ends_with(" 0 Complete")
+    );
+    let build = platform::build_directory(&destination);
+    let control = destination.join(format!("out/route-control-{}", uuid::Uuid::new_v4()));
+    fs::write(
+        build.join("lollipop.toml"),
+        format!(
+            "[lollipop]\ntest_directory = \"{}\"\nwindow_hidden = true\n[apu]\nmute = true\n",
+            control.to_string_lossy().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+    let player = if platform::managed() {
+        let request = request("start");
+        Some(std::thread::spawn(move || {
+            crate::cli::run(&request, &executable)
+        }))
+    } else {
+        controller.window.invoke_action("primary".into());
+        assert!(controller.window.get_busy());
+        None
+    };
+    let deadline = Instant::now() + Duration::from_secs(600);
+    while !fs::read_to_string(destination.join("logs/lollipop.log"))
+        .is_ok_and(|s| s.contains("Frame output"))
+        || !control.is_dir()
+    {
+        pump(&controller);
+        assert!(Instant::now() < deadline, "Game did not render a frame");
+    }
+    assert!(bridge(&controller, &control, "capture").starts_with("ok "));
+    assert!(fs::metadata(control.join("capture.bmp")).unwrap().len() > 100_000);
+    assert_eq!(bridge(&controller, &control, "quit"), "ok quit");
+    if let Some(player) = player {
+        player.join().unwrap().unwrap();
+    } else {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while controller.window.get_busy() {
+            pump(&controller);
+            assert!(Instant::now() < deadline, "Game did not exit");
+        }
+        assert!(controller.window.get_ready());
+    }
 }
 
 #[test]

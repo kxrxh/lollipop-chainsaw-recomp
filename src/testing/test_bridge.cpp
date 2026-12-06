@@ -19,7 +19,9 @@
 #include <renderdoc_app.h>
 #include <rex/gpu/graphics_system.h>
 #include <rex/hid/input_system.h>
+#include <rex/kernel/title_runtime.h>
 #include <rex/ui/ui_system.h>
+#include <rex/xam/achievement_manager.h>
 
 namespace lollipop {
 namespace {
@@ -91,14 +93,28 @@ rex::hid::PadState test_controls::read_pad(bool keyboard) {
   return value;
 }
 
-std::string execute_test_command(test_controls& controls,
-                                 const std::string& command) {
-  if (command.size() > 512) return "error command too long";
+std::string execute_test_command(test_controls& controls, const std::string& command) {
+  if (command.size() > 512)
+    return "error command too long";
   if (command.find_first_of("\r\n\0", 0, 3) != std::string::npos)
     return "error command must be a single line";
   std::istringstream words(command);
   std::string operation;
   words >> operation;
+  if (operation == "achievement_unlock") {
+    uint32_t id = 0;
+    if (!(words >> id) || !id || !(words >> std::ws).eof())
+      return "error achievement_unlock needs a positive achievement ID";
+    auto* runtime = REX_RUNTIME();
+    if (!runtime)
+      return "error no running title";
+    const auto result = runtime->GetAchievementManager().UnlockAchievement(
+        id, rex::xam::AchievementNotification::kShow);
+    if (result == rex::xam::AchievementUnlockResult::kUnknownAchievement)
+      return "error unknown achievement";
+    return result == rex::xam::AchievementUnlockResult::kUnlocked ? "ok unlocked"
+                                                                  : "ok already unlocked";
+  }
   if (operation == "game_cheats_state") {
     if (!(words >> std::ws).eof())
       return "error game_cheats_state takes no arguments";
@@ -311,4 +327,4 @@ std::jthread start_test_bridge(rex::hid::IInputSystem& input, rex::ui::IUISystem
   });
 }
 
-}  // namespace lollipop
+} // namespace lollipop

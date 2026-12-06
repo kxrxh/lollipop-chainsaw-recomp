@@ -19,6 +19,8 @@ def release_archive(program, directory, *, windows):
     entries = [(program, "Lollipop Chainsaw Launcher.exe" if windows else "lollipop-launcher"),
                (ROOT / "recomplauncher.json", "recomplauncher.json"),
                (ROOT / "LICENSE", "LICENSE"), (ROOT / "THIRD_PARTY.md", "THIRD_PARTY.md")]
+    entries.extend((ROOT / "launcher/assets" / name, name)
+                   for name in ("LICENSE.RecompAchievements", "LICENSE.rcheevos", "LICENSE.cJSON"))
     with tempfile.TemporaryDirectory(dir=directory) as stage:
         temporary = Path(stage) / name
         if windows:

@@ -119,7 +119,7 @@ pub fn run(request: &Request, executable: &Path) -> Result<()> {
         .transpose()?;
     let marker = destination.join("out/launcher/recomplauncher-build.txt");
     game::initialize(&destination)?;
-    {
+    let already_built = {
         let _lock = files::lock_installation(&destination)?;
         game::recover(&destination)?;
         let previous = fs::read_to_string(&marker).unwrap_or_default();
@@ -129,13 +129,20 @@ pub fn run(request: &Request, executable: &Path) -> Result<()> {
                 "This data folder contains a different copy. Use the original copy or a new data folder."
             );
         }
-        if game::ready(&destination)
+        game::ready(&destination)
             && game::build_complete(&platform::build_directory(&destination))
             && previous.lines().next() == Some(identity.as_str())
-        {
-            println!("progress 1 Already built");
-            return Ok(());
-        }
+    };
+    if already_built {
+        println!("progress 0 Preparing shaders for the existing build");
+        return game::run(
+            Path::new(""),
+            &destination,
+            executable,
+            None,
+            game::Action::Shaders,
+            report,
+        );
     }
     ensure!(
         !cfg!(windows) || request.accept_msvc && request.accept_windows_sdk,
@@ -268,7 +275,7 @@ mod tests {
 
     #[test]
     #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
-    fn preparation_skips_only_complete_current_builds() {
+    fn preparation_reuses_current_builds_but_still_refreshes_shaders() {
         let temp = tempfile::tempdir().unwrap();
         let destination = temp.path();
         game::initialize(destination).unwrap();
@@ -289,6 +296,8 @@ mod tests {
         for name in &required {
             fs::write(build.join(name), "build fixture").unwrap();
         }
+        fs::write(build.join("shader-precompile-v1.ready"), "").unwrap();
+        fs::write(build.join("shader-precompile-headless-v1.ready"), "").unwrap();
         fs::create_dir_all(game::build_state(destination)).unwrap();
         fs::write(
             destination.join("out/launcher/recomplauncher-build.txt"),
@@ -311,7 +320,11 @@ mod tests {
             accept_msvc: false,
             accept_windows_sdk: false,
         };
-        run(&request, Path::new("unused")).unwrap();
+        // A current build must reach shader preparation without rebuilding or asking for licenses.
+        let error = run(&request, Path::new("unused")).unwrap_err();
+        assert!(format!("{error:#}").contains("Could not start"));
+        let log = fs::read_to_string(destination.join("out/launcher/latest.log")).unwrap();
+        assert!(log.contains("--lollipop_precompile_only=true"));
         assert!(!destination.join("cache/source").exists());
         request.accept_msvc = true;
         request.accept_windows_sdk = true;

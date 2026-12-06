@@ -1,5 +1,6 @@
 #include "game/package_lzx.h"
 #include "game/shader_inventory.h"
+#include "game/shader_metadata.h"
 
 #include <algorithm>
 #include <array>
@@ -107,6 +108,198 @@ int main(int argc, char** argv) try {
   check(lollipop::scan_shader_containers(serialized).size() == 1,
         "Extract individually compressed Unreal shaders");
   const auto valid_library = library(programs[0].code);
+  {
+    auto pixel = raw;
+    be32(pixel, 0, 0x102a1100);
+    be32(pixel, 48, 0x0700);
+    be32(pixel, 52, 0x20000);
+    be32(pixel, 56, 2 << 5);
+    be32(pixel, 68, 0x0050);
+    be32(pixel, 72, 0x0151);
+    const auto code = compress(pixel);
+    std::vector<uint8_t> global(17);
+    be32(global, 0, 0x47534d42);
+    be32(global, 4, 813);
+    be32(global, 8, 8);
+    global[12] = 2;
+    be32(global, 13, 1);
+    const std::string type = "FTestPixelShader";
+    auto append_be = [&](uint32_t value) {
+      const auto at = global.size();
+      global.resize(at + 4);
+      be32(global, at, value);
+    };
+    append_be(uint32_t(type.size() + 1));
+    global.insert(global.end(), type.begin(), type.end());
+    global.push_back(0);
+    append_be(1);
+    global.resize(global.size() + 16);
+    append_be(0);
+    append_be(uint32_t(pixel.size()));
+    append_be(1);
+    append_be(uint32_t(pixel.size()));
+    append_be(uint32_t(code.size()));
+    global.insert(global.end(), code.begin(), code.end());
+    const auto metadata = lollipop::read_shader_metadata(global);
+    check(metadata.interfaces.size() == 1 && metadata.groups.size() == 1 &&
+              metadata.groups[0].factory == "global" &&
+              metadata.groups[0].shaders[0].type == type &&
+              metadata.interfaces.begin()->second.pixel_modification == (uint64_t(15) << 32 | 3),
+          "Read compressed shader GUIDs, semantic inputs and pixel-position generation");
+    auto alias_pixel = pixel;
+    be32(alias_pixel, 68, 0x0051);
+    const auto alias_code = compress(alias_pixel);
+    auto aliases = global;
+    be32(aliases, 13, 2);
+    auto alias_word = [&](uint32_t value) {
+      const auto at = aliases.size();
+      aliases.resize(at + 4);
+      be32(aliases, at, value);
+    };
+    const std::string alias_type = "FOtherPixelShader";
+    alias_word(uint32_t(alias_type.size() + 1));
+    aliases.insert(aliases.end(), alias_type.begin(), alias_type.end());
+    aliases.push_back(0);
+    alias_word(1);
+    aliases.resize(aliases.size() + 16, 1);
+    alias_word(0);
+    alias_word(uint32_t(alias_pixel.size()));
+    alias_word(1);
+    alias_word(uint32_t(alias_pixel.size()));
+    alias_word(uint32_t(alias_code.size()));
+    aliases.insert(aliases.end(), alias_code.begin(), alias_code.end());
+    const auto bindings = lollipop::read_shader_metadata(aliases);
+    check(bindings.interfaces.size() == 2 &&
+              bindings.groups[0].shaders[0].hash == bindings.groups[0].shaders[1].hash &&
+              bindings.groups[0].shaders[0].binding != bindings.groups[0].shaders[1].binding,
+          "Keep distinct semantic bindings when shader bytecode fingerprints are identical");
+    for (size_t size = 24; size < global.size(); ++size)
+      rejects([&] { lollipop::read_shader_metadata(std::span(global).first(size)); });
+    auto broken = global;
+    be32(broken, 13, 0xffffffff);
+    rejects([&] { lollipop::read_shader_metadata(broken); });
+    broken = global;
+    be32(broken, 4, 814);
+    rejects([&] { lollipop::read_shader_metadata(broken); });
+    broken = global;
+    broken.back() ^= 1;
+    // The compressed tail has unused checksum bytes; corrupt the frame header instead.
+    broken[global.size() - code.size()] ^= 1;
+    rejects([&] { lollipop::read_shader_metadata(broken); });
+    std::vector<uint8_t> cache(21);
+    cache[16] = 2;
+    be32(cache, 17, 1);
+    auto add = [](std::vector<uint8_t>& data, uint32_t value) {
+      const auto at = data.size();
+      data.resize(at + 4);
+      be32(data, at, value);
+    };
+    add(cache, 3);
+    add(cache, 0);
+    cache.insert(cache.end(), global.begin() + 21 + type.size() + 1, global.end());
+    constexpr size_t cache_offset = 1024;
+    add(cache, 1);
+    const auto metadata_record = cache.size();
+    cache.resize(cache.size() + 48);
+    be32(cache, metadata_record + 44, uint32_t(cache_offset + cache.size()));
+    add(cache, 1);
+    cache.resize(cache.size() + 16);
+    add(cache, 0);
+    add(cache, 0);
+    add(cache, 1);
+    cache.resize(cache.size() + 29); // Normal compression setting occupies one byte.
+    add(cache, 0);
+    add(cache, 813);
+    add(cache, 8);
+    const auto map_end = cache.size();
+    add(cache, 0);
+    add(cache, 0);
+    add(cache, 1);
+    add(cache, 1);
+    add(cache, 3);
+    add(cache, 0);
+    cache.resize(cache.size() + 16);
+    add(cache, 3);
+    add(cache, 0);
+    add(cache, 2);
+    add(cache, 0);
+    be32(cache, map_end, uint32_t(cache_offset + cache.size()));
+    std::vector<uint8_t> package(cache_offset);
+    be32(package, 0, 0x9e2a83c1);
+    be32(package, 4, 0x0008032d);
+    be32(package, 12, 5);
+    be32(package, 25, 4);
+    be32(package, 29, 128);
+    be32(package, 33, 1);
+    be32(package, 37, 628);
+    be32(package, 41, 1);
+    be32(package, 45, 600);
+    size_t cursor = 128;
+    for (const auto& name : {std::string("None"), std::string("ShaderCache"),
+                             std::string("FLocalVertexFactory"), type}) {
+      be32(package, cursor, uint32_t(name.size() + 1));
+      std::ranges::copy(name, package.begin() + cursor + 4);
+      cursor += 4 + name.size() + 1 + 8;
+    }
+    be32(package, 620, 1);
+    be32(package, 628, 0xffffffff);
+    be32(package, 660, uint32_t(cache.size()));
+    be32(package, 664, cache_offset);
+    package.insert(package.end(), cache.begin(), cache.end());
+    const auto material = lollipop::read_shader_metadata(package);
+    check(
+        material.interfaces.size() == 1 && material.groups.size() == 1 &&
+            material.groups[0].factory == "FLocalVertexFactory" &&
+            material.groups[0].shaders[0].hash == metadata.groups[0].shaders[0].hash,
+        "Resolve material permutation GUIDs and vertex factories with byte-sized normal settings");
+    auto wrap = [&] {
+      const auto payload = compress(package);
+      std::vector<uint8_t> outer(24);
+      be32(outer, 0, 0x9e2a83c1);
+      be32(outer, 4, 0x20000);
+      be32(outer, 8, uint32_t(payload.size()));
+      be32(outer, 12, uint32_t(package.size()));
+      be32(outer, 16, uint32_t(payload.size()));
+      be32(outer, 20, uint32_t(package.size()));
+      outer.insert(outer.end(), payload.begin(), payload.end());
+      return outer;
+    };
+    check(lollipop::read_shader_metadata(wrap()).groups.size() == 1,
+          "Read fully compressed material shader metadata");
+    be32(package, 4, 0x0008032e);
+    rejects([&] { lollipop::read_shader_metadata(wrap()); });
+    be32(package, 4, 0x0008032d);
+    be32(package, cache_offset + map_end, uint32_t(package.size() + 1));
+    rejects([&] { lollipop::read_shader_metadata(package); });
+  }
+  {
+    lollipop::shader_interface vertex, pixel;
+    vertex.program.vertex = true;
+    vertex.program.code.resize(48);
+    vertex.semantics = {0x0050, 0x0151};
+    vertex.fetches = {1};
+    vertex.exports = {2, 3};
+    be32(vertex.program.code, 24, 0xc80f8000);
+    be32(vertex.program.code, 28, 0x12345678);
+    be32(vertex.program.code, 32, 0xe2000000);
+    be32(vertex.program.code, 36, 0xc80f8001);
+    auto layout = vertex.program;
+    be32(layout.code, 12, 0x12345678);
+    pixel.semantics = {0x0351};
+    const auto linked = lollipop::link_shader_interfaces(vertex, layout, pixel);
+    auto expected = layout.code;
+    be32(expected, 24, 0xc8000000);
+    be32(expected, 28, 0);
+    be32(expected, 32, 0x02000000);
+    be32(expected, 36, 0xc80f8003);
+    check(linked.code == expected && linked.hash == rex::HashXXH3(expected),
+          "Reuse the vertex layout, remove unread exports and relink semantic registers");
+    pixel.program.vertex = true;
+    rejects([&] { lollipop::link_shader_interfaces(vertex, layout, pixel); });
+    pixel.program.vertex = false;
+    layout.code.pop_back();
+    rejects([&] { lollipop::link_shader_interfaces(vertex, layout, pixel); });
+  }
   check(lollipop::read_shader_library(valid_library).size() == 1, "Read validated shader library");
   for (size_t size = 9; size < valid_library.size(); ++size)
     rejects([&] { lollipop::read_shader_library(std::span(valid_library).first(size)); });
@@ -158,6 +351,21 @@ int main(int argc, char** argv) try {
           "Vulkan shader storage preserves the SDK version and microcode");
   }
   prepare(header);
+  {
+    const auto automatic = root / "cache/shaders/automatic.xpso";
+    const auto identity = root / "cache/shaders/automatic.id";
+    write(automatic, std::array<uint8_t, 1>{0});
+    prepare(header);
+    check(std::filesystem::file_size(automatic) == 12,
+          "Rebuild a corrupt automatic pipeline cache before rendering");
+    std::ifstream before_file(identity);
+    const std::string before((std::istreambuf_iterator<char>(before_file)), {});
+    before_file.close();
+    prepare(header + "# Updated inventory\n");
+    std::ifstream after_file(identity);
+    const std::string after((std::istreambuf_iterator<char>(after_file)), {});
+    check(before != after, "Invalidate predictions when the bundled inventory changes");
+  }
 #ifdef _WIN32
   {
     const auto path = root / "cache/shaders/shareable/565707D0.xsh";
@@ -198,6 +406,22 @@ int main(int argc, char** argv) try {
   pipelines.insert(pipelines.end(), description.begin(), description.end());
   write(root / "cache/shaders/shareable/565707D0.rov.d3d12.xpso", pipelines);
   const auto output = root / "collected.txt";
+  {
+    const auto automatic = root / "cache/shaders/automatic.xpso";
+    write(automatic, pipelines);
+    const auto candidates = root / "candidates-not-observed.txt";
+    lollipop::collect_shader_inventory(root / "cache", candidates, "No observed additions");
+    std::ifstream candidate_file(candidates);
+    const std::string candidate_text((std::istreambuf_iterator<char>(candidate_file)), {});
+    check(candidate_text.find("variant ") == std::string::npos &&
+              std::ranges::count(candidate_text, '\n') == 2,
+          "Do not turn unused automatic candidates into gameplay collection evidence");
+    prepare(header + "# Changed prediction policy\n");
+    check(std::filesystem::file_size(root / "cache/shaders/shareable/565707D0.rov.d3d12.xpso") ==
+              12,
+          "Retire old speculative pipelines when predictions are rebuilt");
+    write(root / "cache/shaders/shareable/565707D0.rov.d3d12.xpso", pipelines);
+  }
   lollipop::collect_shader_inventory(root / "cache", output, "Synthetic variant");
   lollipop::collect_shader_inventory(root / "cache", output, "Merged synthetic variant");
   std::ifstream file(output);

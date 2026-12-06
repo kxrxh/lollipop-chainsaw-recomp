@@ -1,5 +1,6 @@
 #include "app/application.h"
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -15,14 +16,18 @@
 #include <rex/gpu/graphics_system.h>
 #include <rex/hid/input_system.h>
 #include <rex/kernel/title_paths.h>
+#include <rex/logging/log_category.h>
 #include <rex/path_settings.h>
 #include <rex/platform/file.h>
 #include <rex/platform/perf.h>
 #include <rex/string/text.h>
 #include <rex/ui/ui_system.h>
+#include <rex/xam/achievement_manager.h>
 
+#include "game/cheats.h"
 #include "game/game_menus.h"
 #include "game/languages.h"
+#include "game/launcher_achievements.h"
 #include "game/shader_inventory.h"
 #include "game/startup_hooks.h"
 #include "game/timing_hooks.h"
@@ -42,6 +47,12 @@ namespace {
 class lollipop_app final : public rex::app::TitleApp {
 public:
   lollipop_app() : TitleApp("lollipop", kPPCImageConfig) {}
+
+  int shutdown() {
+    // TitleApp unloads the achievement manager before OnShutdown.
+    achievement_listener_.Reset();
+    return Shutdown();
+  }
 
 protected:
   rex::AppSysRequirements GetRequirements() const override {
@@ -124,6 +135,15 @@ protected:
       const auto subtitles = configure_languages(game);
       const bool prepare_only = settings::Query<bool>("lollipop_precompile_only");
       if (!prepare_only) {
+        auto& achievements = title.GetAchievementManager();
+        auto catalog = achievements.ListAchievements();
+        for (auto& achievement : catalog)
+          achievement.unlocked = achievements.IsUnlocked(achievement.id);
+        achievements_.start(catalog, !settings::GetFlagByName("lollipop_test_directory").empty());
+        achievement_listener_ = achievements.RegisterNotificationCallback(
+            [this](const rex::xam::AchievementEvent& event) {
+              achievements_.unlock(event.achievement.id);
+            });
         install_game_ui_assets(title, game, cache, subtitles);
         install_live_prompt_updates(title);
         set_game_ui_memory(title.GetMembase().GetBase());
@@ -148,6 +168,7 @@ protected:
       if (!directory.empty() && !rex::app::IsShutdownRequested())
         test_worker_ = start_test_bridge(GetInput(), GetUI(), rex::string::to_path(directory),
                                          [this] { RequestShutdown(); });
+      update_achievements();
       return rex::Ok();
     } catch (const std::exception& ex) {
       return rex::Err(rex::ErrorCategory::kRuntime, ex.what());
@@ -167,7 +188,14 @@ protected:
 
   void OnTitleExit(rex::kernel::TitleExitReason) override { RequestShutdown(); }
 
+  void OnRun() override {
+    while (!rex::app::IsShutdownRequested() && RunFrame())
+      update_achievements();
+  }
+
   void OnShutdown() override {
+    update_achievements();
+    achievements_.stop();
     test_worker_ = {};
     stop_live_prompt_updates();
     set_game_ui_memory(nullptr);
@@ -176,6 +204,19 @@ protected:
   }
 
 private:
+  void update_achievements() {
+    achievements_.update(settings::Query<bool>("lollipop_cheats_menu") ||
+                         std::ranges::any_of(cheat_options(), [](const auto& option) {
+                           return settings::Query<bool>(option.flag);
+                         }));
+    auto& external = GetUI().GetSettings().external_achievement_toasts;
+    const bool quiet = achievements_.quiet_toasts();
+    if (external.Get() != quiet) {
+      if (auto changed = external.Set(quiet); !changed)
+        REXLOG_WARN("Could not change achievement notifications: {}", changed.error().message);
+    }
+  }
+
   rex::Result<void> prepare_shaders(rex::kernel::TitleRuntime& title,
                                     const std::filesystem::path& game,
                                     const std::filesystem::path& cache) {
@@ -267,6 +308,8 @@ private:
     return rex::Ok();
   }
   std::jthread test_worker_;
+  launcher_achievements achievements_;
+  rex::ScopeGuard achievement_listener_;
 };
 } // namespace
 
@@ -274,6 +317,6 @@ int run_application(const rex::CLIArgList& arguments) {
   lollipop_app app;
   if (app.Init(arguments) && app.LaunchTitle())
     app.Run();
-  return app.Shutdown();
+  return app.shutdown();
 }
 } // namespace lollipop

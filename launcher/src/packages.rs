@@ -129,6 +129,8 @@ pub fn sdk_identity(kit: &Path) -> Result<String> {
         "rexglue-descriptor-heaps",
         "rexglue-dred",
         "rexglue-dxbc-bounds",
+        "rexglue-achievement-toast",
+        "rexglue-native-pso-cache",
     ] {
         identity.push('\n');
         identity.push_str(&files::hash_file(

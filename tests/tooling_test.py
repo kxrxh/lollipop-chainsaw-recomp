@@ -30,11 +30,17 @@ class ToolingTest(unittest.TestCase):
                 if windows:
                     with zipfile.ZipFile(output) as archive:
                         self.assertEqual(archive.read(name), b"launcher fixture")
+                        for license in ("RecompAchievements", "rcheevos", "cJSON"):
+                            self.assertEqual(archive.read(f"LICENSE.{license}"),
+                                             (build_tools.ROOT / f"launcher/assets/LICENSE.{license}").read_bytes())
                         profile = archive.read("recomplauncher.json")
                 else:
                     with tarfile.open(output) as archive:
                         self.assertEqual(archive.getmember(name).mode, 0o755)
                         self.assertEqual(archive.extractfile(name).read(), b"launcher fixture")
+                        for license in ("RecompAchievements", "rcheevos", "cJSON"):
+                            self.assertEqual(archive.extractfile(f"LICENSE.{license}").read(),
+                                             (build_tools.ROOT / f"launcher/assets/LICENSE.{license}").read_bytes())
                         profile = archive.extractfile("recomplauncher.json").read()
                 self.assertIn(name, json.loads(profile)["start"]["program"])
                 self.assertEqual(profile, (build_tools.ROOT / "recomplauncher.json").read_bytes())

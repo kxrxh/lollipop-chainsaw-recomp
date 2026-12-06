@@ -96,6 +96,12 @@ int main() {
     return 100;
   auto controls = std::make_shared<test_controls>();
   const auto run = [&](const std::string& s) { return execute_test_command(*controls, s); };
+  for (const auto* command :
+       {"achievement_unlock", "achievement_unlock 0", "achievement_unlock text",
+        "achievement_unlock 1 extra", "achievement_unlock 4294967296", "achievement_unlock 1"}) {
+    if (!run(command).starts_with("error"))
+      return 40;
+  }
   if (!run("game_settings_state").starts_with("ok loading ") ||
       !run("game_settings_state extra").starts_with("error"))
     return 24;
