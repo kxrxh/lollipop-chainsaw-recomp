@@ -92,6 +92,8 @@ add_executable(lollipop WIN32
     src/ui/exit_flow.cpp
     src/ui/shader_loading.cpp)
 if(WIN32)
+    # CMake writes long runtime-staging commands to UTF-8 batch files.
+    add_custom_command(TARGET lollipop PRE_LINK COMMAND chcp.com 65001 VERBATIM)
     enable_language(RC)
     target_sources(lollipop PRIVATE assets/lollipop.rc assets/windows.manifest)
     set_property(SOURCE assets/lollipop.rc APPEND PROPERTY OBJECT_DEPENDS

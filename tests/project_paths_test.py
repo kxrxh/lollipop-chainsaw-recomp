@@ -8,7 +8,7 @@ import zipfile
 
 from scripts.build import default_sdk
 from scripts.build_tools import ROOT, WINDOWS, executable, get_build_tools, host_tag, run
-from scripts.sdk_package import SDK_PATCHES
+from scripts.sdk_package import RUNTIME, SDK_PATCHES
 
 
 def add_arguments(parser):
@@ -75,3 +75,11 @@ def main(args):
         commands = run([tools.ninja, "-C", build, "-t", "commands", "lollipop", "lollipop_shader_tool", "lollipop_dlc_tool"], env=tools.env, capture=True).stdout
         if re.search(r"tests[/\\][a-z_]+_test\.cpp|header-check", commands):
             raise RuntimeError("Player compilation plan includes developer tests.")
+        if WINDOWS:
+            if "chcp.com 65001" not in commands:
+                raise RuntimeError("Player runtime staging does not select UTF-8.")
+            run([tools.env.get("COMSPEC", "cmd.exe"), "/d", "/c",
+                 r"chcp.com 65001 >nul && CMakeFiles\lollipop.dir\post-build.bat"],
+                cwd=build, env=tools.env)
+            if any(not (build / name).is_file() for name in RUNTIME):
+                raise RuntimeError("Runtime staging failed at a long Unicode player path.")
