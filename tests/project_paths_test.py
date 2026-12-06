@@ -44,7 +44,8 @@ def main(args):
         if not candidates:
             raise RuntimeError("The launcher source kit was not generated.")
         kit = max(candidates, key=lambda path: path.stat().st_mtime)
-        player_source, player_sdk, build = root / "player source kit", root / "player SDK [1] Ж", root / "player build"
+        player_source, player_sdk = root / "player source kit", root / "player SDK [1] Ж"
+        build = root / "RecompLauncher installation with spaces Ж/recompdata/out/build/game-compile"
         with zipfile.ZipFile(kit) as archive:
             names = archive.namelist()
             for name in ("CMakeLists.txt", "assets/windows.manifest", "lollipop_japan_manifest.toml", "src/game/addresses.h", "launcher/assets/lollipop.ico", "src/main.cpp", "VERSION", "THIRD_PARTY.md",

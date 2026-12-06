@@ -8,12 +8,12 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(rexglue 0.11.0 EXACT REQUIRED CONFIG)
 
 include(FetchContent)
-FetchContent_Declare(recomp_achievements
+FetchContent_Declare(ach
     URL https://codeload.github.com/elripalda/RecompAchievements/tar.gz/ba51afdb16f59bd6bb3a7171a39c9b7ef2ae96f6
     URL_HASH SHA256=bd41354c79eddff9b3aaae96958799b4709735a59e9cde07be0dbeb8cc067cc4
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     SOURCE_SUBDIR sdk)
-FetchContent_MakeAvailable(recomp_achievements)
+FetchContent_MakeAvailable(ach)
 
 set(LOLLIPOP_MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/lollipop_manifest.toml"
     CACHE FILEPATH "Code-generation manifest")

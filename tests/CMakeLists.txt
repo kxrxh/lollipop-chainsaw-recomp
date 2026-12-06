@@ -26,7 +26,7 @@ add_test(NAME lollipop_imgui_repaint COMMAND lollipop_imgui_repaint_test)
 add_executable(lollipop_achievements_test tests/launcher_achievements_test.cpp
     src/game/launcher_achievements.cpp)
 target_include_directories(lollipop_achievements_test PRIVATE src
-    "${recomp_achievements_SOURCE_DIR}/sdk/include")
+    "${ach_SOURCE_DIR}/sdk/include")
 target_link_libraries(lollipop_achievements_test PRIVATE lollipop_host_sdk)
 add_test(NAME lollipop_launcher_achievements COMMAND lollipop_achievements_test)
 
