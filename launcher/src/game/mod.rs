@@ -5,6 +5,7 @@ mod launch;
 use build::build_game;
 pub use build::{configure_options, manifest};
 pub(crate) use installation::build_complete;
+pub(crate) use installation::validate_source_location;
 pub use installation::{
     IDENTITY, build_state, can_update, initialize, install_launcher, publish, ready, recover,
     stage, validate_game,
@@ -53,8 +54,31 @@ pub fn run(
     report: Reporter,
 ) -> Result<()> {
     platform::require_game_support()?;
+    if matches!(action, Action::Install) {
+        initialize(destination)?;
+    }
+    let lock = files::lock_installation(destination)?;
+    run_locked(kit, destination, executable, source, action, report, &lock)
+}
+
+pub(crate) fn run_locked(
+    kit: &Path,
+    destination: &Path,
+    executable: &Path,
+    source: Option<&Path>,
+    action: Action,
+    report: Reporter,
+    _lock: &fs::File,
+) -> Result<()> {
+    platform::require_game_support()?;
     let play = matches!(action, Action::Play | Action::Shaders);
     let repair = matches!(action, Action::Repair);
+    if !play
+        && !destination.join("game").exists()
+        && let Some(source) = source
+    {
+        validate_source_location(source, destination)?;
+    }
     if repair {
         ensure!(
             can_update(destination),
@@ -66,14 +90,12 @@ pub fn run(
                 || p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("iso"))),
             "Choose an Xbox 360 ISO or extracted game folder to install."
         );
-        initialize(destination)?;
     } else {
         ensure!(
             ready(destination),
             "This installation is incomplete. Run setup first."
         );
     }
-    let _lock = files::lock_installation(destination)?;
     let mut tools = Tools::new(report, &destination.join("out/launcher/latest.log"))?;
     let mut had_playable = ready(destination);
     let result = (|| -> Result<()> {
@@ -139,12 +161,6 @@ pub fn run(
             let source = source.context("Choose an Xbox 360 ISO file to import.")?;
             if source.is_dir() {
                 validate_game(source)?;
-                let source = platform::canonical_path(source)?;
-                let data = platform::canonical_path(destination)?;
-                ensure!(
-                    !data.starts_with(&source) && !source.starts_with(&data),
-                    "Choose separate folders for the game copy and its data."
-                );
             }
             let import = destination.join("cache/disc-import");
             files::no_links(&import)?;

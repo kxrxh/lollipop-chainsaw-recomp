@@ -66,6 +66,30 @@ pub fn validate_game(folder: &Path) -> Result<&'static str> {
     }
     Ok(template)
 }
+pub(crate) fn validate_source_location(source: &Path, destination: &Path) -> Result<()> {
+    let source_path = platform::canonical_path(source)?;
+    let data = platform::canonical_path(destination)?;
+    let mut overlaps =
+        source.is_dir() && (data.starts_with(&source_path) || source_path.starts_with(&data));
+    let import = data.join("cache/disc-import");
+    if import.exists() {
+        let import = platform::canonical_path(&import)?;
+        overlaps |= source_path.starts_with(&import);
+        for parent in source.ancestors().skip(1) {
+            let parent = if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            };
+            overlaps |= platform::same_path(&platform::canonical_path(parent)?, &import);
+        }
+    }
+    ensure!(
+        !overlaps,
+        "Choose separate folders for the game copy and its data."
+    );
+    Ok(())
+}
 pub fn stage(destination: &Path) -> PathBuf {
     destination.join(if cfg!(target_os = "linux") {
         "out/build/linux-staging"

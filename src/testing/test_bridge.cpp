@@ -4,6 +4,7 @@
 #include "game/native_quit_dialog.h"
 
 #include <array>
+#include <cmath>
 #include <fstream>
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -169,6 +170,15 @@ std::string execute_test_command(test_controls& controls, const std::string& com
     controls.keyboard_input.store(device == "keyboard");
     return "ok " + device;
   }
+  if (operation == "mouse_motion") {
+    float dx, dy;
+    if (!(words >> dx >> dy) || !(words >> std::ws).eof() || !std::isfinite(dx) ||
+        !std::isfinite(dy) || std::abs(dx) > 1000000 || std::abs(dy) > 1000000)
+      return "error mouse_motion expects finite dx dy within +/-1000000";
+    std::lock_guard lock(controls.mutex);
+    controls.mouse_motion = std::array{dx, dy};
+    return "ok motion";
+  }
   if (operation == "ui_mouse") {
     int x, y, down;
     if (!(words >> x >> y >> down) || !(words >> std::ws).eof() || x < 0 ||
@@ -265,6 +275,8 @@ std::jthread start_test_bridge(rex::hid::IInputSystem& input, rex::ui::IUISystem
                      " ui_buttons=" + std::to_string(draw.buttons) +
                      " ui_lt=" + std::to_string(draw.left_trigger) +
                      " ui_rt=" + std::to_string(draw.right_trigger) +
+                     " pointer_locked=" +
+                     (input.GetPointerModeToApply() == rex::PointerMode::kLocked ? "true" : "false") +
                      " hints=" + (input.IsKeyboardActive() ? "keyboard" : "gamepad");
           } else if (command == "presentation_state") {
             const auto* graphics = REX_INTERFACE(rex::gpu::IGraphicsSystem);
@@ -290,7 +302,18 @@ std::jthread start_test_bridge(rex::hid::IInputSystem& input, rex::ui::IUISystem
             result = "ok quit";
           } else {
             result = execute_test_command(*controls, command);
-            if (result == "ok mouse") {
+            if (result == "ok motion") {
+              const auto motion = [&] {
+                std::lock_guard lock(controls->mutex);
+                const auto value = *controls->mouse_motion;
+                controls->mouse_motion.reset();
+                return value;
+              }();
+              (void)input.GetState(0);
+              rex::InputEvent event{.type = rex::InputEvent::Type::kMotion,
+                                    .dx = motion[0], .dy = motion[1]};
+              input.OnInputEvent(event);
+            } else if (result == "ok mouse") {
               std::lock_guard lock(controls->mutex);
               const auto event = *controls->mouse_event;
               auto& io = ui.GetImGuiIO();

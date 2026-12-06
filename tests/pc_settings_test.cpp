@@ -6,6 +6,7 @@
 #include <iterator>
 #include <memory>
 #include <stdexcept>
+#include <tuple>
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -141,27 +142,72 @@ int main(int argc, char** argv) try {
           "A later successful save clears the previous error");
     return 0;
   }
-  if (argc == 3 && std::string_view(argv[2]) == "--launcher-profile") {
+  if (argc == 3 && (std::string_view(argv[2]) == "--launcher-profile" ||
+                    std::string_view(argv[2]) == "--launcher-profile-minimum" ||
+                    std::string_view(argv[2]) == "--launcher-profile-maximum")) {
+    const bool minimum = std::string_view(argv[2]) == "--launcher-profile-minimum";
+    const bool maximum = std::string_view(argv[2]) == "--launcher-profile-maximum";
     configure_pc_settings(path);
-    const pc_values expected{
-        {"window_width", "1920"},         {"window_height", "1080"},
-        {"fullscreen", "false"},          {"vsync", "false"},
-        {"present_letterbox", "false"},   {"resolution_scale", "3"},
-        {"swap_post_effect", "fxaa"},     {"anisotropic_override", "4"},
-        {"lollipop_fps", "60"},           {"present_dither", "true"},
-        {"lollipop_music_volume", "6"},   {"lollipop_shadow_resolution", "512"},
-        {"lollipop_film_grain", "false"}, {"lollipop_depth_of_field", "true"},
-        {"lollipop_vignette", "false"},   {"lollipop_language", "JPN"}};
+    pc_values expected{{"window_width", "1920"},
+                       {"window_height", "1080"},
+                       {"fullscreen", "false"},
+                       {"vsync", "false"},
+                       {"present_letterbox", "false"},
+                       {"resolution_scale", "3"},
+                       {"swap_post_effect", "fxaa"},
+                       {"anisotropic_override", "4"},
+                       {"lollipop_fps", "60"},
+                       {"present_dither", "true"},
+                       {"lollipop_music_volume", "6"},
+                       {"lollipop_shadow_resolution", "512"},
+                       {"lollipop_film_grain", "false"},
+                       {"lollipop_depth_of_field", "true"},
+                       {"lollipop_vignette", "false"},
+                       {"lollipop_language", "JPN"},
+                       {"lollipop_voice_language", "INT"},
+                       {"lollipop_sfx_volume", "7"},
+                       {"audio_mute", "true"},
+                       {"mnk_mouse", "false"},
+                       {"vibration", "false"},
+                       {"lollipop_camera_invert_y", "true"},
+                       {"lollipop_camera_invert_x", "true"},
+                       {"lollipop_manual_aim", "true"}};
+    if (minimum || maximum) {
+      for (const auto& [name, low, high] :
+           {std::tuple{"window_width", "640", "8192"}, std::tuple{"window_height", "480", "8192"},
+            std::tuple{"resolution_scale", "1", "8"}, std::tuple{"anisotropic_override", "-1", "5"},
+            std::tuple{"lollipop_fps", "30", "60"},
+            std::tuple{"lollipop_shadow_resolution", "0", "1024"},
+            std::tuple{"lollipop_music_volume", "0", "10"},
+            std::tuple{"lollipop_sfx_volume", "0", "10"},
+            std::tuple{"swap_post_effect", "none", "fxaa_extreme"},
+            std::tuple{"lollipop_language", "INT", "JPN"},
+            std::tuple{"lollipop_voice_language", "auto", "JPN"}})
+        expected[name] = minimum ? low : high;
+      for (const auto* name :
+           {"fullscreen", "vsync", "present_letterbox", "present_dither", "lollipop_film_grain",
+            "lollipop_depth_of_field", "lollipop_vignette", "audio_mute", "mnk_mouse", "vibration",
+            "lollipop_subtitles", "lollipop_camera_invert_y", "lollipop_camera_invert_x",
+            "lollipop_manual_aim"})
+        expected[name] = maximum ? "true" : "false";
+    }
     for (const auto& [name, value] : expected)
       check(lollipop::settings::GetFlagByName(name) == value,
             ("Launcher setting not applied: " + name + " = " +
              lollipop::settings::GetFlagByName(name))
                 .c_str());
-    check(std::stof(lollipop::settings::GetFlagByName("mnk_sensitivity")) == 22.5f,
-          "Launcher preserves mouse sensitivity");
+    for (const auto& [name, normal, low, high] :
+         {std::tuple{"mnk_sensitivity", 22.5f, 0.01f, 50.0f},
+          std::tuple{"left_stick_deadzone_percentage", 0.25f, 0.0f, 1.0f},
+          std::tuple{"right_stick_deadzone_percentage", 0.5f, 0.0f, 1.0f}})
+      check(std::stof(lollipop::settings::GetFlagByName(name)) == (minimum   ? low
+                                                                   : maximum ? high
+                                                                             : normal),
+            "Launcher preserves floating-point controls and their boundaries");
     check(lollipop::settings::GetFlagSource("lollipop_subtitles") ==
-              lollipop::settings::Source::kDefault,
-          "Launcher leaves missing native settings eligible for import");
+              (minimum || maximum ? lollipop::settings::Source::kFile
+                                  : lollipop::settings::Source::kDefault),
+          "Explicit native settings apply while missing values remain eligible for import");
     return 0;
   }
   if (argc == 3 && (std::string_view(argv[2]) == "--shader-default" ||
@@ -245,6 +291,17 @@ int main(int argc, char** argv) try {
   const std::pair<const char*, const char*> invalid_values[] = {
       {"mnk_sensitivity", "nan"},
       {"mnk_sensitivity", "51"},
+      {"mnk_sensitivity", "0"},
+      {"left_stick_deadzone_percentage", "-0.01"},
+      {"right_stick_deadzone_percentage", "1.01"},
+      {"window_width", "639"},
+      {"window_width", "8193"},
+      {"window_height", "479"},
+      {"window_height", "8193"},
+      {"resolution_scale", "0"},
+      {"resolution_scale", "9"},
+      {"anisotropic_override", "-2"},
+      {"anisotropic_override", "6"},
       {"lollipop_music_volume", "11"},
       {"lollipop_sfx_volume", "-1"},
       {"lollipop_music_volume", "5.5"},

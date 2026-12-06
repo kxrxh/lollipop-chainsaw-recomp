@@ -89,7 +89,11 @@ pub(super) fn handle(window: &MainWindow, state: &mut State, name: &str, tx: &mp
             let tx = tx.clone();
             std::thread::spawn(move || {
                 let result = (|| {
-                    let kit = packages::extract_kit(&data.join("source"))?;
+                    let kit = if matches!(action, game::Action::Install | game::Action::Repair) {
+                        packages::extract_kit(&data.join("source"))?
+                    } else {
+                        Default::default()
+                    };
                     game::run(
                         &kit,
                         &destination,

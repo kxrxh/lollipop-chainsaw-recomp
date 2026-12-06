@@ -95,6 +95,18 @@ fn malformed_and_duplicate_settings_are_rejected() {
         "fullscreen = perhaps",
         "garbage",
         "mnk_sensitivity = NaN",
+        "mnk_sensitivity = 0",
+        "mnk_sensitivity = 51",
+        "left_stick_deadzone_percentage = -0.01",
+        "right_stick_deadzone_percentage = 1.01",
+        "window_width = 639",
+        "window_width = 8193",
+        "window_height = 479",
+        "window_height = 8193",
+        "resolution_scale = 0",
+        "resolution_scale = 9",
+        "anisotropic_override = -2",
+        "anisotropic_override = 6",
     ] {
         assert!(Settings::parse(text).is_err(), "accepted {text}");
     }
@@ -130,32 +142,76 @@ fn native_loader_accepts_the_launcher_profile_when_available() {
     let loader = std::env::var_os("LOLLIPOP_SETTINGS_TEST")
         .expect("Set LOLLIPOP_SETTINGS_TEST to the native settings loader");
     let temp = temp_dir();
-    let mut profile=Settings::parse("# Keep my settings\r\nlollipop_music_volume = \"6\"\r\nmnk_sensitivity = \"22.5\"\r\nlollipop_60fps = \"false\"\r\nlollipop_gpu_backend = \"vulkan\"\r\n").unwrap();
-    for (key, value) in [
-        ("window_size", "1920x1080"),
-        ("fullscreen", "false"),
-        ("vsync", "false"),
-        ("present_letterbox", "false"),
-        ("resolution_scale", "3"),
-        ("swap_post_effect", "fxaa"),
-        ("anisotropic_override", "4"),
-        ("lollipop_fps", "60"),
-        ("present_dither", "true"),
-        ("lollipop_shadow_resolution", "512"),
-        ("lollipop_film_grain", "false"),
-        ("lollipop_vignette", "false"),
-        ("lollipop_language", "JPN"),
+    for mode in [
+        "--launcher-profile",
+        "--launcher-profile-minimum",
+        "--launcher-profile-maximum",
     ] {
-        profile.values.insert(key.into(), value.into());
+        let minimum = mode == "--launcher-profile-minimum";
+        let maximum = mode == "--launcher-profile-maximum";
+        let mut text = "# Keep my settings\r\nlollipop_60fps = \"false\"\r\nlollipop_gpu_backend = \"vulkan\"\r\n".to_owned();
+        for (name, normal, low, high) in [
+            ("lollipop_music_volume", "6", "0", "10"),
+            ("lollipop_sfx_volume", "7", "0", "10"),
+            ("mnk_sensitivity", "22.5", "0.01", "50"),
+            ("left_stick_deadzone_percentage", "0.25", "0", "1"),
+            ("right_stick_deadzone_percentage", "0.5", "0", "1"),
+            ("audio_mute", "true", "false", "true"),
+            ("mnk_mouse", "false", "false", "true"),
+            ("vibration", "false", "false", "true"),
+            ("lollipop_camera_invert_y", "true", "false", "true"),
+            ("lollipop_camera_invert_x", "true", "false", "true"),
+            ("lollipop_manual_aim", "true", "false", "true"),
+        ] {
+            let value = if minimum {
+                low
+            } else if maximum {
+                high
+            } else {
+                normal
+            };
+            text.push_str(&format!("{name} = \"{value}\"\r\n"));
+        }
+        if minimum || maximum {
+            text.push_str(&format!("lollipop_subtitles = \"{maximum}\"\r\n"));
+        }
+        let mut profile = Settings::parse(&text).unwrap();
+        for (key, normal, low, high) in [
+            ("window_size", "1920x1080", "640x480", "8192x8192"),
+            ("fullscreen", "false", "false", "true"),
+            ("vsync", "false", "false", "true"),
+            ("present_letterbox", "false", "false", "true"),
+            ("resolution_scale", "3", "1", "8"),
+            ("swap_post_effect", "fxaa", "none", "fxaa_extreme"),
+            ("anisotropic_override", "4", "-1", "5"),
+            ("lollipop_fps", "60", "30", "60"),
+            ("present_dither", "true", "false", "true"),
+            ("lollipop_shadow_resolution", "512", "0", "1024"),
+            ("lollipop_film_grain", "false", "false", "true"),
+            ("lollipop_depth_of_field", "true", "false", "true"),
+            ("lollipop_vignette", "false", "false", "true"),
+            ("lollipop_language", "JPN", "INT", "JPN"),
+            ("lollipop_voice_language", "INT", "auto", "JPN"),
+        ] {
+            let value = if minimum {
+                low
+            } else if maximum {
+                high
+            } else {
+                normal
+            };
+            profile.values.insert(key.into(), value.into());
+        }
+        let path = temp.path().join("pc-settings.toml");
+        fs::write(&path, profile.render().unwrap()).unwrap();
+        assert!(
+            std::process::Command::new(&loader)
+                .arg(&path)
+                .arg(mode)
+                .status()
+                .unwrap()
+                .success(),
+            "native loader rejected {mode}"
+        );
     }
-    let path = temp.path().join("pc-settings.toml");
-    fs::write(&path, profile.render().unwrap()).unwrap();
-    assert!(
-        std::process::Command::new(loader)
-            .arg(path)
-            .arg("--launcher-profile")
-            .status()
-            .unwrap()
-            .success()
-    );
 }

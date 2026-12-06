@@ -73,13 +73,12 @@ pub fn run(request: &Request, executable: &Path) -> Result<()> {
     files::no_links(destination)?;
     fs::create_dir_all(destination)?;
     let destination = platform::canonical_path(destination)?;
-    if let Some(game) = request.game.as_ref().filter(|p| p.is_dir()) {
-        let source = platform::canonical_path(game)?;
-        ensure!(
-            !destination.starts_with(&source) && !source.starts_with(&destination),
-            "Choose separate folders for the game copy and its data."
-        );
-        game::validate_game(game).inspect_err(|error| println!("wrong-input game {error}"))?;
+    if let Some(source) = &request.game {
+        game::validate_source_location(source, &destination)?;
+        if source.is_dir() {
+            game::validate_game(source)
+                .inspect_err(|error| println!("wrong-input game {error}"))?;
+        }
     }
     let report: Reporter = Arc::new(|progress| {
         let text = format!("{} {}", progress.activity, progress.status).replace(['\r', '\n'], " ");
@@ -118,61 +117,70 @@ pub fn run(request: &Request, executable: &Path) -> Result<()> {
         })
         .transpose()?;
     let marker = destination.join("out/launcher/recomplauncher-build.txt");
+    let copy_marker = destination.join("out/launcher/recomplauncher-copy.txt");
     game::initialize(&destination)?;
-    let already_built = {
-        let _lock = files::lock_installation(&destination)?;
-        game::recover(&destination)?;
-        let previous = fs::read_to_string(&marker).unwrap_or_default();
-        if let Some(copy) = &copy {
-            ensure!(
-                previous.lines().nth(1).is_none_or(|old| old == copy),
-                "This data folder contains a different copy. Use the original copy or a new data folder."
-            );
-        }
-        game::ready(&destination)
-            && game::build_complete(&platform::build_directory(&destination))
-            && previous.lines().next() == Some(identity.as_str())
+    let lock = files::lock_installation(&destination)?;
+    game::recover(&destination)?;
+    let previous = fs::read_to_string(&marker).unwrap_or_default();
+    let original_copy = match fs::read_to_string(&copy_marker) {
+        Ok(copy) => Some(copy),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => previous
+            .lines()
+            .nth(1)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+        Err(e) => return Err(e.into()),
     };
+    // Failed disc imports may be retried with another input until a verified copy is installed.
+    if destination.join("game").exists()
+        && let Some(copy) = &copy
+    {
+        ensure!(
+            original_copy.as_ref().is_none_or(|old| old == copy),
+            "This data folder contains a different copy. Use the original copy or a new data folder."
+        );
+    }
+    let copy = copy.or(original_copy).unwrap_or_default();
+    if !copy.is_empty() {
+        files::atomic_write(&copy_marker, copy.as_bytes())?;
+    }
+    let already_built = game::ready(&destination)
+        && game::build_complete(&platform::build_directory(&destination))
+        && previous.lines().next() == Some(identity.as_str());
     if already_built {
         println!("progress 0 Preparing shaders for the existing build");
-        return game::run(
+        return game::run_locked(
             Path::new(""),
             &destination,
             executable,
             None,
             game::Action::Shaders,
             report,
+            &lock,
         );
     }
     ensure!(
         !cfg!(windows) || request.accept_msvc && request.accept_windows_sdk,
         "Accept the Microsoft C++ tools and Windows SDK terms before building: pass --accept-msvc-license and --accept-windows-sdk-license."
     );
-    let kit = packages::extract_kit(&destination.join("cache/source"))?;
     let action = if game::can_update(&destination) {
         game::Action::Repair
     } else {
         game::Action::Install
     };
-    let copy = copy
-        .or_else(|| {
-            fs::read_to_string(&marker)
-                .ok()
-                .and_then(|s| s.lines().nth(1).map(str::to_owned))
-        })
-        .unwrap_or_default();
     if marker.is_file() {
         fs::remove_file(&marker)?;
     }
-    game::run(
+    let kit = packages::extract_kit(&destination.join("cache/source"))?;
+    game::run_locked(
         &kit,
         &destination,
         executable,
         request.game.as_deref(),
         action,
         report,
+        &lock,
     )?;
-    let _lock = files::lock_installation(&destination)?;
     files::atomic_write(&marker, format!("{identity}\n{copy}").as_bytes())
 }
 
@@ -269,6 +277,205 @@ mod tests {
             assert_eq!(
                 fs::read_to_string(inner.join("keep")).unwrap(),
                 "player data"
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+    fn iso_inside_import_staging_is_preserved() {
+        let temp = tempfile::tempdir().unwrap();
+        game::initialize(temp.path()).unwrap();
+        let source = temp.path().join("cache/disc-import/original.iso");
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(&source, "original disc").unwrap();
+        let request = Request {
+            prepare: true,
+            data: temp.path().into(),
+            game: Some(source.clone()),
+            accept_msvc: true,
+            accept_windows_sdk: true,
+        };
+        assert!(
+            run(&request, Path::new("unused"))
+                .unwrap_err()
+                .to_string()
+                .contains("separate folders")
+        );
+        assert_eq!(fs::read_to_string(&source).unwrap(), "original disc");
+        assert!(
+            game::run(
+                Path::new("unused"),
+                temp.path(),
+                Path::new("unused"),
+                Some(&source),
+                game::Action::Install,
+                Arc::new(|_| {}),
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("separate folders")
+        );
+        assert_eq!(fs::read_to_string(source).unwrap(), "original disc");
+        let safe = temp.path().join("original.iso");
+        fs::write(&safe, "original disc").unwrap();
+        assert!(game::validate_source_location(&safe, temp.path()).is_ok());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn iso_staging_guard_handles_windows_case_aliases() {
+        let temp = tempfile::tempdir().unwrap();
+        game::initialize(temp.path()).unwrap();
+        let source = temp.path().join("CACHE/DISC-IMPORT/original.iso");
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(&source, "original disc").unwrap();
+        for path in [&source, &temp.path().join("cache/disc-import/original.iso")] {
+            assert!(game::validate_source_location(path, temp.path()).is_err());
+        }
+        assert_eq!(fs::read_to_string(source).unwrap(), "original disc");
+    }
+
+    #[test]
+    #[cfg(any(windows, target_os = "linux"))]
+    fn staging_guard_keeps_selected_links_to_external_inputs() {
+        for directory in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let destination = temp.path().join("installation");
+            game::initialize(&destination).unwrap();
+            let outside = temp.path().join("original");
+            let contents = if directory {
+                fs::create_dir_all(&outside).unwrap();
+                outside.join("keep")
+            } else {
+                outside.clone()
+            };
+            fs::write(&contents, "original disc").unwrap();
+            let source = destination.join("cache/disc-import/selected");
+            fs::create_dir_all(source.parent().unwrap()).unwrap();
+            #[cfg(windows)]
+            let link = if directory {
+                std::os::windows::fs::symlink_dir(&outside, &source)
+            } else {
+                std::os::windows::fs::symlink_file(&outside, &source)
+            };
+            #[cfg(unix)]
+            let link = std::os::unix::fs::symlink(&outside, &source);
+            if cfg!(windows) && link.as_ref().is_err_and(|e| e.raw_os_error() == Some(1314)) {
+                eprintln!("Symlinks require Windows developer mode or administrator privileges.");
+                return;
+            }
+            link.unwrap();
+            assert!(game::validate_source_location(&source, &destination).is_err());
+            assert!(
+                fs::symlink_metadata(source)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+            assert_eq!(fs::read_to_string(contents).unwrap(), "original disc");
+        }
+    }
+
+    #[test]
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+    fn failed_rebuild_keeps_disc_identity_without_a_completion_marker() {
+        let temp = tempfile::tempdir().unwrap();
+        let destination = temp.path().join("installation");
+        game::initialize(&destination).unwrap();
+        fs::create_dir_all(destination.join("game")).unwrap();
+        fs::create_dir_all(destination.join("user")).unwrap();
+        fs::write(destination.join("user/save"), "player save").unwrap();
+        let marker = destination.join("out/launcher/recomplauncher-build.txt");
+        fs::write(&marker, "previous release\noriginal copy").unwrap();
+        fs::create_dir_all(destination.join("cache")).unwrap();
+        fs::write(destination.join("cache/source"), "blocked source cache").unwrap();
+        let mut request = Request {
+            prepare: true,
+            data: destination.clone(),
+            game: None,
+            accept_msvc: true,
+            accept_windows_sdk: true,
+        };
+        assert!(run(&request, Path::new("unused")).is_err());
+        assert!(!marker.exists());
+        let copy = destination.join("out/launcher/recomplauncher-copy.txt");
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "original copy");
+        let other = temp.path().join("different.iso");
+        fs::write(&other, "different disc").unwrap();
+        request.game = Some(other);
+        assert!(
+            run(&request, Path::new("unused"))
+                .unwrap_err()
+                .to_string()
+                .contains("different copy")
+        );
+        assert_eq!(fs::read_to_string(copy).unwrap(), "original copy");
+        assert_eq!(
+            fs::read_to_string(destination.join("user/save")).unwrap(),
+            "player save"
+        );
+    }
+
+    #[test]
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+    fn preparation_leaves_another_owners_markers_untouched() {
+        let temp = tempfile::tempdir().unwrap();
+        game::initialize(temp.path()).unwrap();
+        let marker = temp.path().join("out/launcher/recomplauncher-build.txt");
+        fs::write(&marker, "previous release\noriginal copy").unwrap();
+        let lock = files::lock_installation(temp.path()).unwrap();
+        let request = Request {
+            prepare: true,
+            data: temp.path().into(),
+            game: None,
+            accept_msvc: true,
+            accept_windows_sdk: true,
+        };
+        assert!(
+            run(&request, Path::new("unused"))
+                .unwrap_err()
+                .to_string()
+                .contains("already in use")
+        );
+        assert_eq!(
+            fs::read_to_string(marker).unwrap(),
+            "previous release\noriginal copy"
+        );
+        assert!(
+            !temp
+                .path()
+                .join("out/launcher/recomplauncher-copy.txt")
+                .exists()
+        );
+        drop(lock);
+        assert!(files::lock_installation(temp.path()).is_ok());
+    }
+
+    #[test]
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+    fn failed_import_can_retry_with_a_different_disc() {
+        let temp = tempfile::tempdir().unwrap();
+        let destination = temp.path().join("installation");
+        game::initialize(&destination).unwrap();
+        fs::create_dir_all(destination.join("cache")).unwrap();
+        fs::write(destination.join("cache/source"), "blocked source cache").unwrap();
+        for disc in ["first", "second"] {
+            let source = temp.path().join(format!("{disc}.iso"));
+            fs::write(&source, disc).unwrap();
+            let request = Request {
+                prepare: true,
+                data: destination.clone(),
+                game: Some(source.clone()),
+                accept_msvc: true,
+                accept_windows_sdk: true,
+            };
+            let error = run(&request, Path::new("unused")).unwrap_err();
+            assert!(!error.to_string().contains("different copy"));
+            assert_eq!(
+                fs::read_to_string(destination.join("out/launcher/recomplauncher-copy.txt"))
+                    .unwrap(),
+                files::hash_file(&source).unwrap()
             );
         }
     }

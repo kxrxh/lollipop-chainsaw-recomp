@@ -15,6 +15,7 @@ struct binding {
 constexpr binding bindings[] = {
     {"mnk_mode", "true"},
     {"mnk_mouse", "true"},
+    {"mnk_mouse_direct", "true"},
     {"mnk_mouse_deadzone", "0.2"},
     {"mnk_sensitivity", "18.0"},
     {"mnk_gameplay_modifiers", "true"},

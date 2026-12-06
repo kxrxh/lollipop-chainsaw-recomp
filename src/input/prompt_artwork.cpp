@@ -680,59 +680,6 @@ std::vector<uint8_t> make_keyboard_prompts(std::span<const uint8_t> startup,
   return package;
 }
 
-std::array<std::vector<uint8_t>, 5> make_settings_prompt_artwork(std::span<const uint8_t> startup,
-                                                                 bool keyboard) {
-  auto package = make_keyboard_prompts(startup, true);
-#ifdef _WIN32
-  gdiplus_session renderer;
-#endif
-  constexpr size_t offsets[] = {0x198b24, 0x19cc85, 0x1ad209, 0x1b962c, 0x1a4f47};
-  constexpr const char* labels[] = {"ENT", "ESC", "TAB", "TAB", "WASD"};
-  std::array<std::vector<uint8_t>, 5> result;
-  for (size_t n = 0; n < result.size(); ++n) {
-    const prompt p{startup_offset(package, offsets[n]), 16737, nullptr, labels[n]};
-    if (keyboard)
-      paint_prompt(package, p);
-    auto& rgba = result[n];
-    rgba.resize(128 * 128 * 4);
-    for (unsigned y = 0; y < 128; y += 4) {
-      for (unsigned x = 0; x < 128; x += 4) {
-        std::array<uint8_t, 16> block;
-        std::copy_n(package.begin() + p.offset + 325 + tiled_offset(x / 4, y / 4, 32), 16,
-                    block.begin());
-        for (unsigned i = 0; i < 16; i += 2) std::swap(block[i], block[i + 1]);
-        std::array<unsigned, 8> alpha{block[0], block[1]};
-        for (unsigned i = 2; i < (alpha[0] > alpha[1] ? 8u : 6u); ++i)
-          alpha[i] = alpha[0] > alpha[1]
-              ? ((8 - i) * alpha[0] + (i - 1) * alpha[1]) / 7
-              : ((6 - i) * alpha[0] + (i - 1) * alpha[1]) / 5;
-        if (alpha[0] <= alpha[1]) { alpha[6] = 0; alpha[7] = 255; }
-        uint64_t alpha_bits = 0;
-        for (unsigned i = 0; i < 6; ++i) alpha_bits |= uint64_t(block[i + 2]) << (i * 8);
-        std::array<std::array<unsigned, 3>, 4> colors{};
-        for (unsigned i = 0; i < 2; ++i) {
-          const unsigned c = block[8 + i * 2] | (unsigned(block[9 + i * 2]) << 8);
-          const unsigned r = c >> 11, g = (c >> 5) & 63, b = c & 31;
-          colors[i] = {(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)};
-        }
-        for (unsigned c = 0; c < 3; ++c) {
-          colors[2][c] = (2 * colors[0][c] + colors[1][c]) / 3;
-          colors[3][c] = (colors[0][c] + 2 * colors[1][c]) / 3;
-        }
-        uint32_t color_bits = 0;
-        for (unsigned i = 0; i < 4; ++i) color_bits |= uint32_t(block[12 + i]) << (i * 8);
-        for (unsigned i = 0; i < 16; ++i) {
-          const auto destination = ((y + i / 4) * 128 + x + i % 4) * 4;
-          for (unsigned c = 0; c < 3; ++c)
-            rgba[destination + c] = uint8_t(colors[(color_bits >> (i * 2)) & 3][c]);
-          rgba[destination + 3] = uint8_t(alpha[(alpha_bits >> (i * 3)) & 7]);
-        }
-      }
-    }
-  }
-  return result;
-}
-
 std::vector<prompt_variants> make_prompt_variants(
     std::span<const uint8_t> keyboard, std::span<const uint8_t> gamepad) {
   if ((keyboard.size() != 1893850 && keyboard.size() != 1910923) ||

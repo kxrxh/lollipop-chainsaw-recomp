@@ -95,7 +95,9 @@ fn real_launcher_prepares_and_plays() {
             identity.as_bytes(),
         )
         .unwrap();
-        crate::cli::run(&request("prepare"), &executable).unwrap();
+        let mut prepare = request("prepare");
+        prepare.game = None;
+        crate::cli::run(&prepare, &executable).unwrap();
         assert!(!destination.join("cache/source").exists());
     } else {
         controller.window.invoke_action("shaders".into());

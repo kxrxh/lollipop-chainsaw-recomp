@@ -169,7 +169,18 @@ pub fn sync_kit(source: &Path, destination: &Path) -> Result<()> {
         if target.is_file() && hash_file(entry.path())? == hash_file(&target)? {
             continue;
         }
-        atomic_write(&target, &fs::read(entry.path())?)?;
+        let parent = target.parent().context("Missing output directory")?;
+        fs::create_dir_all(parent)?;
+        let mut input = fs::File::open(entry.path())
+            .with_context(|| format!("Read {}", entry.path().display()))?;
+        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+        io::copy(&mut input, &mut temporary)
+            .with_context(|| format!("Copy {}", entry.path().display()))?;
+        temporary.as_file().sync_all().context("Sync copied file")?;
+        temporary
+            .persist(&target)
+            .map_err(|e| e.error)
+            .with_context(|| format!("Publish {}", target.display()))?;
     }
     for entry in WalkDir::new(destination) {
         let entry = entry?;

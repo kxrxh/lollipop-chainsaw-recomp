@@ -1,6 +1,62 @@
 use super::*;
 
 #[test]
+#[cfg(any(windows, target_os = "linux"))]
+fn play_and_shader_actions_do_not_require_the_source_cache() {
+    init_ui();
+    let temp = tempfile::tempdir().unwrap();
+    let controller = create(
+        temp.path().join("launcher.exe"),
+        Some(temp.path().join("launcher-data/game-location.txt")),
+        false,
+    )
+    .unwrap();
+    let destination = temp.path().join("game installation");
+    let build = platform::build_directory(&destination);
+    for folder in [
+        destination.join("game/AshGame"),
+        destination.join("game/Engine"),
+        build.clone(),
+    ] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    fs::write(destination.join("game/default.xex"), b"disc fixture").unwrap();
+    fs::write(
+        build.join(platform::executable("lollipop")),
+        b"build fixture",
+    )
+    .unwrap();
+    let blocked_cache = controller.state.borrow().data.join("source");
+    fs::create_dir_all(blocked_cache.parent().unwrap()).unwrap();
+    fs::write(&blocked_cache, b"unavailable source cache").unwrap();
+    controller.state.borrow_mut().destination = Some(destination.clone());
+    let _lock = files::lock_installation(&destination).unwrap();
+
+    for action in ["primary", "shaders"] {
+        refresh_home(&controller.window, &mut controller.state.borrow_mut());
+        controller.window.invoke_action(action.into());
+        assert!(controller.window.get_busy());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while controller.window.get_busy() {
+            std::thread::sleep(Duration::from_millis(10));
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(110));
+            slint::platform::update_timers_and_animations();
+            assert!(Instant::now() < deadline, "Game action timed out");
+        }
+        assert!(
+            controller
+                .window
+                .get_description()
+                .contains("already in use")
+        );
+        assert_eq!(
+            fs::read(&blocked_cache).unwrap(),
+            b"unavailable source cache"
+        );
+    }
+}
+
+#[test]
 fn modal_picker_defers_timer_events_until_the_state_is_released() {
     init_ui();
     let temp = tempfile::tempdir().unwrap();

@@ -2,9 +2,10 @@ diff --git a/include/rex/hid/input_system.h b/include/rex/hid/input_system.h
 index 9aef69e2..eb432e2e 100644
 --- a/include/rex/hid/input_system.h
 +++ b/include/rex/hid/input_system.h
-@@ -42,6 +42,9 @@ class REX_HID_API InputSettings final : public SettingOwner {
+@@ -42,6 +42,10 @@ class REX_HID_API InputSettings final : public SettingOwner {
    REX_SETTING(bool, mnk_mode, false, "Keyboard and mouse act as a pad");
    REX_SETTING(bool, mnk_mouse, false, "The mouse moves the right stick");
++  REX_SETTING(bool, mnk_mouse_direct, false, "Reserve mouse motion for the title camera");
    REX_SETTING(f64, mnk_sensitivity, 1.0, "Mouse to stick sensitivity", Range{0.01, 100.0});
 +  REX_SETTING(f64, mnk_mouse_deadzone, 0.0, "Mouse-only stick deadzone compensation",
 +              Range{0.0, 0.95});
@@ -12,16 +13,16 @@ index 9aef69e2..eb432e2e 100644
    REX_SETTING(bool, mnk_passthrough, false, "Keys reach the title as keystrokes");
  };
  
-@@ -51,7 +54,7 @@ class REX_HID_API InputSettings final : public SettingOwner {
+@@ -51,7 +55,7 @@ class REX_HID_API InputSettings final : public SettingOwner {
   * one when nothing else is present. Without input capture only the keyboard and mouse source reads
   * neutral, and AcquireUIBlock makes every user neutral. Any thread.
   */
 -REX_DECLARE_INTERFACE(IInputSystem, 2)
-+REX_DECLARE_INTERFACE(IInputSystem, 3)
++REX_DECLARE_INTERFACE(IInputSystem, 4)
    static constexpr u32 kMaxUsers = 4;
  
    /** The user value for GetKeystroke that takes a keystroke from any user. */
-@@ -72,6 +75,18 @@ REX_DECLARE_INTERFACE(IInputSystem, 2)
+@@ -72,6 +76,18 @@ REX_DECLARE_INTERFACE(IInputSystem, 2)
     */
    [[nodiscard]] virtual Result<PadReading> GetState(u32 user) = 0;
  
@@ -40,7 +41,7 @@ index 9aef69e2..eb432e2e 100644
    /**
     * Returns the capabilities of a user's pad, with the guide bit cleared when guide_button is off,
     * or kNotFound.
-@@ -238,10 +253,9 @@ REX_DECLARE_INTERFACE(IInputSystem, 2)
+@@ -238,10 +254,9 @@ REX_DECLARE_INTERFACE(IInputSystem, 2)
  
    /**
     * Parses one input such as "Shift+W", "LMB", "WheelUp", "PadA" or "LStick". Key text follows
@@ -333,7 +334,12 @@ index 5ec15f95..7a68d6e1 100644
  Result<rex::hid::PadCapabilities> InputSystem::GetCapabilities(u32 user) {
    State& state = *state_;
    std::vector<ConnectionEvent> events;
-@@ -554,6 +641,8 @@ void InputSystem::ReleaseUIBlock() {
+@@ -543,3 +630,4 @@
+ void InputSystem::AcquireUIBlock() {
+   state_->ui_blocks.fetch_add(1);
++  TakeMotion();
+ }
+@@ -554,6 +642,8 @@ void InputSystem::ReleaseUIBlock() {
        for (u32 user = 0; user < detail::kMaxUsers; ++user) {
          if (auto raw = state.ReadRawLocked(user)) {
            state.consumed[user] |= raw->buttons;
@@ -342,7 +348,7 @@ index 5ec15f95..7a68d6e1 100644
          }
        }
      }
-@@ -573,7 +662,10 @@ void InputSystem::OnInputEvent(InputEvent& event) {
+@@ -573,7 +663,10 @@ void InputSystem::OnInputEvent(InputEvent& event) {
        if (index < 256) {
          const u64 bit = u64{1} << (index & 63);
          if (event.type == Type::kKeyDown) {
@@ -354,7 +360,7 @@ index 5ec15f95..7a68d6e1 100644
          } else {
            state.keys[index >> 6].fetch_and(~bit, std::memory_order_relaxed);
          }
-@@ -582,6 +674,7 @@ void InputSystem::OnInputEvent(InputEvent& event) {
+@@ -582,6 +675,7 @@ void InputSystem::OnInputEvent(InputEvent& event) {
      }
      case Type::kButtonDown:
        state.buttons.fetch_or(ButtonBit(event.button), std::memory_order_relaxed);
@@ -362,7 +368,11 @@ index 5ec15f95..7a68d6e1 100644
        break;
      case Type::kButtonUp:
        state.buttons.fetch_and(~ButtonBit(event.button), std::memory_order_relaxed);
-@@ -605,6 +698,9 @@ void InputSystem::OnInputEvent(InputEvent& event) {
+@@ -592,2 +686,3 @@
+           state.captured.load(std::memory_order_relaxed) &&
++          state.ui_blocks.load(std::memory_order_relaxed) == 0 &&
+           (state.keyboard_mouse->IsPointerLockWanted() ||
+@@ -605,6 +700,9 @@ void InputSystem::OnInputEvent(InputEvent& event) {
            state.moved.store(true, std::memory_order_relaxed);
          }
        }
@@ -372,7 +382,7 @@ index 5ec15f95..7a68d6e1 100644
        break;
      }
      case Type::kWheel: {
-@@ -648,7 +744,10 @@ void InputSystem::OnInputEvent(InputEvent& event) {
+@@ -648,7 +746,11 @@ void InputSystem::OnInputEvent(InputEvent& event) {
  }
  
  void InputSystem::SetInputCaptured(bool captured) {
@@ -380,11 +390,12 @@ index 5ec15f95..7a68d6e1 100644
 +  const bool before = state_->captured.exchange(captured, std::memory_order_relaxed);
 +  if (before && !captured) {
 +    state_->keyboard_mouse->ClearMouseMotion();
++    TakeMotion();
 +  }
  }
  
  bool InputSystem::IsKeyDown(VirtualKey key) const {
-@@ -729,7 +828,7 @@ void InputSystem::SetPointerMode(PointerMode mode) {
+@@ -729,7 +831,7 @@ void InputSystem::SetPointerMode(PointerMode mode) {
  
  PointerMode InputSystem::GetPointerModeToApply() const {
    const State& state = *state_;
@@ -472,7 +483,8 @@ index 643abf29..377bea50 100644
 @@ -304,12 +321,33 @@ Result<rex::hid::PadState> KeyboardMousePad::GetDeviceState(rex::hid::PadDeviceI
    }
  
-   if (settings_.mnk_mouse.Get()) {
+-  if (settings_.mnk_mouse.Get()) {
++  if (settings_.mnk_mouse.Get() && !settings_.mnk_mouse_direct.Get()) {
 -    const f64 sensitivity = settings_.mnk_sensitivity.Get();
 -    rx += static_cast<i32>(static_cast<f64>(mouse_dx_) * sensitivity * kMouseBaseScale);
 -    ry += static_cast<i32>(static_cast<f64>(-mouse_dy_) * sensitivity * kMouseBaseScale);
@@ -508,7 +520,13 @@ index 643abf29..377bea50 100644
  
    auto clamp16 = [](i32 value) {
      return static_cast<i16>(
-@@ -474,6 +512,15 @@ void KeyboardMousePad::OnFocusLost() {
+@@ -462,3 +500,4 @@
+ void KeyboardMousePad::OnMotion(const InputEvent& event) {
+-  if (!IsEnabled() || !focused_.load(std::memory_order_relaxed)) {
++  if (!IsEnabled() || !focused_.load(std::memory_order_relaxed) ||
++      settings_.mnk_mouse_direct.Get()) {
+     return;
+@@ -474,6 +513,15 @@ void KeyboardMousePad::OnFocusLost() {
    std::memset(key_down_, 0, sizeof(key_down_));
    mouse_dx_ = 0.0f;
    mouse_dy_ = 0.0f;

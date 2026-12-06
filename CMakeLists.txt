@@ -61,26 +61,29 @@ endif()
 target_include_directories(lollipop_host_sdk PUBLIC src)
 target_link_libraries(lollipop_host_sdk PUBLIC rex::sdk rex::ui rex::filesystem rex::gpu rex::hid)
 
+add_library(lollipop_guest_hooks STATIC src/game/combat_timing.cpp src/game/timing_hooks.cpp
+    src/input/mouse_camera.cpp)
+target_link_libraries(lollipop_guest_hooks PUBLIC lollipop_host_sdk)
+
+add_library(lollipop_shader_support STATIC src/game/shader_inventory.cpp src/game/shader_metadata.cpp
+    src/game/package_lzx.cpp)
+target_link_libraries(lollipop_shader_support PUBLIC lollipop_host_sdk)
+
 add_executable(lollipop WIN32
     src/main.cpp
     src/app/application.cpp
     src/game/launcher_achievements.cpp
     src/game/game_settings.cpp
     src/game/cheats.cpp
-    src/game/combat_timing.cpp
     src/game/costume_dlc.cpp
     src/game/game_bridge.cpp
     src/game/game_menus.cpp
     src/game/languages.cpp
     src/game/native_quit_dialog.cpp
     src/game/main_menu.cpp
-    src/game/package_lzx.cpp
     src/game/post_process.cpp
-    src/game/shader_inventory.cpp
-    src/game/shader_metadata.cpp
     src/game/shadow_settings.cpp
     src/game/startup_hooks.cpp
-    src/game/timing_hooks.cpp
     src/input/keyboard_controls.cpp
     src/input/prompt_artwork.cpp
     src/input/live_prompts.cpp
@@ -109,8 +112,9 @@ else()
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${pipeline_inventory}"
             "$<TARGET_FILE_DIR:lollipop>/pipelines.txt" VERBATIM)
 endif()
-target_include_directories(lollipop PRIVATE src "${LOLLIPOP_GENERATED_DIR}")
-target_link_libraries(lollipop PRIVATE lollipop_recomp lollipop_host_sdk ${prompt_renderer} rl_achievements)
+target_include_directories(lollipop PRIVATE "${LOLLIPOP_GENERATED_DIR}")
+target_link_libraries(lollipop PRIVATE lollipop_recomp lollipop_guest_hooks lollipop_shader_support
+    ${prompt_renderer} rl_achievements)
 rexglue_configure_target(lollipop)
 # Relink and restage if a runtime-loaded SDK module changes between builds.
 get_property(sdk_targets DIRECTORY PROPERTY IMPORTED_TARGETS)
@@ -126,13 +130,10 @@ add_custom_command(TARGET lollipop POST_BUILD
         "$<TARGET_FILE_DIR:lollipop>/shader-precompile-headless-v1.ready"
     VERBATIM)
 
-add_executable(lollipop_shader_tool src/app/shader_tool.cpp src/game/shader_inventory.cpp
-    src/game/shader_metadata.cpp src/game/package_lzx.cpp)
-target_include_directories(lollipop_shader_tool PRIVATE src)
-target_link_libraries(lollipop_shader_tool PRIVATE lollipop_host_sdk)
+add_executable(lollipop_shader_tool src/app/shader_tool.cpp)
+target_link_libraries(lollipop_shader_tool PRIVATE lollipop_shader_support)
 
 add_executable(lollipop_dlc_tool src/app/dlc_tool.cpp src/game/dlc_package.cpp)
-target_include_directories(lollipop_dlc_tool PRIVATE src)
 target_link_libraries(lollipop_dlc_tool PRIVATE lollipop_host_sdk)
 
 # Helpers also cross SDK module boundaries in player builds without tests.

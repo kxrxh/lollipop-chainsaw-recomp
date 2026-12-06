@@ -29,6 +29,7 @@ struct test_controls {
   rex::hid::PadState state{};
   rex::hid::PadState gamepad_state{};
   std::optional<std::array<int, 3>> mouse_event;
+  std::optional<std::array<float, 2>> mouse_motion;
   std::optional<std::array<int, 2>> key_event;
   std::chrono::steady_clock::time_point release_at{};
   std::chrono::steady_clock::time_point gamepad_release_at{};

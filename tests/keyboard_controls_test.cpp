@@ -25,14 +25,64 @@ using lollipop::configure_keyboard_controls;
 using lollipop::make_keyboard_prompts;
 using lollipop::make_keyboard_title;
 using lollipop::make_prompt_variants;
-using lollipop::make_settings_prompt_artwork;
 using lollipop::select_prompt_artwork;
 
 namespace {
 void check(bool condition, const char *message) {
   if (!condition) throw std::runtime_error(message);
 }
-}  // namespace
+std::vector<uint8_t> decode_prompt(std::span<const uint8_t> package, size_t offset) {
+  // Decode the Xbox tiled DXT5 texture produced by the real prompt pipeline.
+  const auto tiled_offset = [](unsigned x, unsigned y) {
+    const unsigned macro = ((x >> 5) + (y >> 5)) << 11;
+    const unsigned micro = ((x & 7) + ((y & 14) << 2)) << 4;
+    const unsigned offset = macro + ((micro & ~15u) << 1) + (micro & 15) + ((y & 1) << 4);
+    return ((offset & ~511u) << 3) + ((y & 16) << 7) + ((offset & 448) << 2) +
+           (((((y & 8) >> 2) + (x >> 3)) & 3) << 6) + (offset & 63);
+  };
+  std::vector<uint8_t> rgba(128 * 128 * 4);
+  const auto texture = package.subspan(offset + 325, 128 * 128);
+  for (unsigned y = 0; y < 128; y += 4) {
+    for (unsigned x = 0; x < 128; x += 4) {
+      std::array<uint8_t, 16> block;
+      std::copy_n(texture.begin() + tiled_offset(x / 4, y / 4), 16, block.begin());
+      for (unsigned i = 0; i < 16; i += 2)
+        std::swap(block[i], block[i + 1]);
+      std::array<unsigned, 8> alpha{block[0], block[1]};
+      for (unsigned i = 2; i < (alpha[0] > alpha[1] ? 8u : 6u); ++i)
+        alpha[i] = alpha[0] > alpha[1] ? ((8 - i) * alpha[0] + (i - 1) * alpha[1]) / 7
+                                       : ((6 - i) * alpha[0] + (i - 1) * alpha[1]) / 5;
+      if (alpha[0] <= alpha[1]) {
+        alpha[6] = 0;
+        alpha[7] = 255;
+      }
+      uint64_t alpha_bits = 0;
+      for (unsigned i = 0; i < 6; ++i)
+        alpha_bits |= uint64_t(block[i + 2]) << (i * 8);
+      std::array<std::array<unsigned, 3>, 4> colors{};
+      for (unsigned i = 0; i < 2; ++i) {
+        const unsigned c = block[8 + i * 2] | (unsigned(block[9 + i * 2]) << 8);
+        const unsigned r = c >> 11, g = (c >> 5) & 63, b = c & 31;
+        colors[i] = {(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)};
+      }
+      for (unsigned c = 0; c < 3; ++c) {
+        colors[2][c] = (2 * colors[0][c] + colors[1][c]) / 3;
+        colors[3][c] = (colors[0][c] + 2 * colors[1][c]) / 3;
+      }
+      uint32_t color_bits = 0;
+      for (unsigned i = 0; i < 4; ++i)
+        color_bits |= uint32_t(block[12 + i]) << (i * 8);
+      for (unsigned i = 0; i < 16; ++i) {
+        const auto destination = ((y + i / 4) * 128 + x + i % 4) * 4;
+        for (unsigned c = 0; c < 3; ++c)
+          rgba[destination + c] = uint8_t(colors[(color_bits >> (i * 2)) & 3][c]);
+        rgba[destination + 3] = uint8_t(alpha[(alpha_bits >> (i * 3)) & 7]);
+      }
+    }
+  }
+  return rgba;
+}
+} // namespace
 
 int main(int argc, char** argv) try {
   check(argc == 3, "Expected source and output paths");
@@ -159,6 +209,8 @@ int main(int argc, char** argv) try {
     std::this_thread::sleep_for(std::chrono::milliseconds(18));
     return state();
   };
+  check(settings::Query<bool>("mnk_mouse_direct"), "Direct mouse camera is enabled by default");
+  settings::SetFlagByName("mnk_mouse_direct", "false");
   input.SetInputCaptured(false);
   input.SetInputCaptured(true);
   move(5, 0);
@@ -252,8 +304,14 @@ int main(int argc, char** argv) try {
   source.read(reinterpret_cast<char *>(bytes.data()), bytes.size());
   auto artwork = make_keyboard_prompts(bytes);
   const auto controller_artwork = make_keyboard_prompts(bytes, true);
-  const auto menu_pad = make_settings_prompt_artwork(bytes, false);
-  const auto menu_keys = make_settings_prompt_artwork(bytes, true);
+  std::array<std::vector<uint8_t>, 5> menu_pad, menu_keys;
+  constexpr size_t settings_offsets[] = {0x198b24, 0x19cc85, 0x1ad209, 0x1b962c, 0x1a4f47};
+  for (size_t i = 0; i < menu_pad.size(); ++i) {
+    const auto offset =
+        settings_offsets[i] + (japanese ? (settings_offsets[i] < 0x1ad209 ? 336 : 17073) : 0);
+    menu_pad[i] = decode_prompt(controller_artwork, offset);
+    menu_keys[i] = decode_prompt(artwork, offset);
+  }
   for (size_t i = 0; i < menu_pad.size(); ++i) {
     check(menu_pad[i].size() == 128 * 128 * 4 && menu_keys[i].size() == 128 * 128 * 4,
           "Settings prompts are complete RGBA textures");

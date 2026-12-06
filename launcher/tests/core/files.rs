@@ -127,6 +127,28 @@ fn source_sync_keeps_unchanged_timestamps_and_removes_stale_sources() {
 }
 
 #[test]
+fn source_sync_replaces_nested_binary_files_without_leaving_temporary_files() {
+    let source = temp_dir();
+    let target = temp_dir();
+    let relative = Path::new("nested package [1]/data.bin");
+    fs::create_dir_all(source.path().join(relative).parent().unwrap()).unwrap();
+    fs::create_dir_all(target.path().join(relative).parent().unwrap()).unwrap();
+    let payload: Vec<u8> = (0..4 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
+    fs::write(source.path().join(relative), &payload).unwrap();
+    files::atomic_write(&target.path().join(relative), b"old content").unwrap();
+
+    files::sync_kit(source.path(), target.path()).unwrap();
+
+    assert_eq!(fs::read(target.path().join(relative)).unwrap(), payload);
+    assert_eq!(
+        fs::read_dir(target.path().join(relative).parent().unwrap())
+            .unwrap()
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn archive_paths_reject_windows_aliases_on_every_host() {
     for name in [
         ".. /escape",

@@ -1,5 +1,6 @@
 #include "game/addresses.h"
 #include "game/combat_timing.h"
+#include "game/guest_memory.h"
 #include "game/timing_hooks.h"
 
 #include <algorithm>
@@ -69,6 +70,21 @@ int main() try {
       }
     }
   };
+  check(!lollipop::guest_memory::valid(0xFFFF, 4) &&
+            lollipop::guest_memory::valid(0xBFFFFFFC, 4) &&
+            !lollipop::guest_memory::valid(0xBFFFFFFD, 4) &&
+            !lollipop::guest_memory::valid(0x10000, 0xC0000001),
+        "Guest ranges reject low addresses, overflow and excessive sizes");
+  function("PlayerTick", "ChainsawHitBrakeCtrl", 1281, 0x342);
+  for (const uint32_t count : {0u, 1000001u}) {
+    put(lollipop::guest_address(0x8336720C, 0x833672CC), count);
+    check(!lollipop::guest_memory::named(memory.base, node, "PlayerTick"),
+          "Invalid guest name counts are rejected before indexing");
+  }
+  put(lollipop::guest_address(0x8336720C, 0x833672CC), 2u);
+  put(names, 0xBFFFFFFCu);
+  check(!lollipop::guest_memory::named(memory.base, node, "PlayerTick"),
+        "Truncated guest names are rejected before reading");
   PPCRegister left{}, right{};
   for (int fps : {30, 60}) {
     const double delta = 1.0 / fps;
@@ -107,7 +123,7 @@ int main() try {
     lollipop::correct_finisher_multiply(memory.base, frame, delta, left, right);
     check(left.f64 == 0.5 && right.f64 == 0.03, "Invalid tick timing changes no operands");
   }
-  for (const auto parent : {"UnrelatedState", "ChainsawHitBrakeCtrl"}) {
+  for (const std::string_view parent : {"UnrelatedState", "ChainsawHitBrakeCtrl"}) {
     function("PlayerTick", parent, 1281, parent == "UnrelatedState" ? 0x342 : 0x343);
     left.f64 = 0.5;
     right.f64 = 0.03;

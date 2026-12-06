@@ -61,6 +61,7 @@ constexpr std::pair<std::string_view, std::string_view> aliases[] = {
     {"mnk_gameplay_modifiers", "hid.mnk_gameplay_modifiers"},
     {"mnk_mode", "hid.mnk_mode"},
     {"mnk_mouse", "hid.mnk_mouse"},
+    {"mnk_mouse_direct", "hid.mnk_mouse_direct"},
     {"mnk_mouse_deadzone", "hid.mnk_mouse_deadzone"},
     {"mnk_sensitivity", "hid.mnk_sensitivity"},
     {"perf_log_csv", "lollipop.perf_log_csv"},

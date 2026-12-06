@@ -96,6 +96,15 @@ int main() {
     return 100;
   auto controls = std::make_shared<test_controls>();
   const auto run = [&](const std::string& s) { return execute_test_command(*controls, s); };
+  for (const auto* command : {"mouse_motion", "mouse_motion 1", "mouse_motion nan 0",
+                             "mouse_motion inf 0", "mouse_motion 1000001 0",
+                             "mouse_motion 0 -1000001", "mouse_motion 1 2 extra"})
+    if (!run(command).starts_with("error") || controls->mouse_motion)
+      return 41;
+  if (run("mouse_motion 0.5 -100") != "ok motion" || !controls->mouse_motion ||
+      *controls->mouse_motion != std::array{0.5f, -100.0f})
+    return 42;
+  controls->mouse_motion.reset();
   for (const auto* command :
        {"achievement_unlock", "achievement_unlock 0", "achievement_unlock text",
         "achievement_unlock 1 extra", "achievement_unlock 4294967296", "achievement_unlock 1"}) {

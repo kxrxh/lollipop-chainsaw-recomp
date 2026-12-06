@@ -7,6 +7,7 @@
 #include "game/languages.h"
 #include "game/native_quit_dialog.h"
 #include "game/timing_hooks.h"
+#include "input/mouse_camera.h"
 #include "settings/runtime_settings.h"
 #include "ui/exit_flow.h"
 #include <atomic>
@@ -28,6 +29,7 @@ void update_game_ui(rex::kernel::TitleRuntime& runtime, PPCContext& context) {
   if (game.read(lollipop::guest_address(0x83351964, 0x833519A4)) ||
       game.read(lollipop::guest_address(0x83340FB0, 0x83340FF0)))
     return;
+  install_mouse_camera(runtime);
   load_installed_costumes(runtime, game);
   install_voice_language(game, runtime);
   update_game_settings(game);

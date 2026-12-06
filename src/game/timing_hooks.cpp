@@ -9,6 +9,7 @@
 #include <iomanip>
 #include <mutex>
 
+#include "input/mouse_camera.h"
 #include "settings/runtime_settings.h"
 #include <rex/kernel/heap.h>
 #include <rex/kernel/thread_state.h>
@@ -114,6 +115,7 @@ void lollipop_trail_inertia(PPCRegister& control, PPCRegister& step, PPCRegister
 void lollipop_tick_trace(PPCRegister &engine, PPCRegister &delta) {
   engine_tick_thread = true;
   tick_delta = delta.f64;
+  lollipop::sample_mouse_camera();
   static const auto* trace_path = static_cast<rex::Setting<std::string>*>(
       lollipop::settings::GetFlagInfo("lollipop_tick_trace_csv"));
   const auto path = trace_path->Get();

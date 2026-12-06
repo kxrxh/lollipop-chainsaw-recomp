@@ -2,10 +2,8 @@
 
 #include "game/languages.h"
 
-#include <array>
 #include <cstdint>
 #include <filesystem>
-#include <memory>
 #include <span>
 #include <vector>
 
@@ -20,9 +18,6 @@ class IFileSystem;
 
 namespace lollipop {
 
-// Confirm, back, previous/next page, navigation; 128px RGBA.
-std::array<std::vector<uint8_t>, 5> make_settings_prompt_artwork(std::span<const uint8_t> startup,
-                                                                 bool keyboard);
 std::vector<uint8_t> make_keyboard_prompts(std::span<const uint8_t> startup,
                                            bool controller = false);
 struct prompt_variants {

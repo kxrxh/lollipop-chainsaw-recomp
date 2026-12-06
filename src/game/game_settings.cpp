@@ -64,7 +64,6 @@ std::string game_settings_state() {
 
 std::string queue_game_console(const std::string& command) {
   if (command.empty() || command.size() > 240 ||
-      command.find_first_of("\r\n\0", 0, 3) != std::string::npos ||
       std::ranges::any_of(command, [](unsigned char c) { return c < 32 || c > 126; }))
     return "error console expects 1..240 printable ASCII characters";
   std::lock_guard lock(console_mutex);
