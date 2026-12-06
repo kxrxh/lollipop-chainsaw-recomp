@@ -268,8 +268,8 @@ On Windows use `"Lollipop Chainsaw Launcher.exe"`. `--game` also accepts an
 extracted folder with `default.xex`, `AshGame/` and `Engine/`. Preparation checks the
 same executable hashes as ordinary setup and emits UTF-8 `progress` lines. It
 reuses the imported game on updates; omit `--game` when the original is gone.
-A current build exits with `progress 1 Already built`. Changing to a different
-copy requires a new data folder. `RECOMPLAUNCHER_DATA` supplies the default data
+A current build refreshes its shader cache without recompiling the game. Changing
+to a different copy requires a new data folder. `RECOMPLAUNCHER_DATA` supplies the default data
 folder for these commands and for the normal launcher UI.
 
 Windows builds additionally require `--accept-msvc-license` and
