@@ -1,5 +1,6 @@
 #include "shader_inventory.h"
 #include "game/addresses.h"
+#include "game/asset_file.h"
 
 #include <algorithm>
 #include <array>
@@ -12,9 +13,6 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 #include <rex/hash.h>
 #include <rex/xenos/ucode.h>
@@ -144,33 +142,6 @@ std::vector<uint8_t> read_file(const std::filesystem::path& path) {
   if (!file.read(reinterpret_cast<char*>(data.data()), data.size()))
     throw std::runtime_error("Incomplete shader input: " + path.string());
   return data;
-}
-void publish(const std::filesystem::path& path, std::span<const uint8_t> data) {
-  if (!path.parent_path().empty())
-    std::filesystem::create_directories(path.parent_path());
-  auto temporary = path;
-  temporary += ".tmp";
-  std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
-  file.write(reinterpret_cast<const char*>(data.data()), data.size());
-  file.close();
-  if (!file)
-    throw std::runtime_error("Could not write shader inventory: " + temporary.string());
-#ifdef _WIN32
-  for (unsigned attempt = 0;; ++attempt) {
-    if (MoveFileExW(temporary.c_str(), path.c_str(),
-                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-      return;
-    const auto error = GetLastError();
-    // A held destination can report Access denied during replacement.
-    if (attempt == 9 || (error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION &&
-                         error != ERROR_ACCESS_DENIED))
-      throw std::runtime_error("Could not publish shader inventory (Windows error " +
-                               std::to_string(error) + "): " + path.string());
-    Sleep(25);
-  }
-#else
-  std::filesystem::rename(temporary, path);
-#endif
 }
 void add_programs(std::map<uint64_t, shader_program>& programs,
                   std::vector<shader_program> additions) {
@@ -311,11 +282,13 @@ void scan_package(std::span<const uint8_t> data, std::map<uint64_t, shader_progr
   std::vector<uint8_t> plain;
   constexpr std::array<uint8_t, 8> tag{0x9e, 0x2a, 0x83, 0xc1, 0, 2, 0, 0};
   size_t search = 0;
-  while (search + 16 <= data.size()) {
+  while (search + tag.size() <= data.size()) {
     const auto match = std::ranges::search(data.subspan(search), tag);
     if (match.empty())
       break;
     const size_t offset = size_t(match.begin() - data.begin());
+    if (data.size() - offset < 16)
+      throw std::runtime_error("Incomplete compressed shader package header");
     search = offset + 8;
     const size_t packed = be32(data, offset + 8), decoded = be32(data, offset + 12);
     if (!packed || !decoded || decoded > max_file_size - plain.size())
@@ -722,8 +695,8 @@ uint32_t prepare_shader_inventory(const std::filesystem::path& game,
     }
     if (programs.empty())
       throw std::runtime_error("No supported shaders were found on this disc");
-    publish(library, serialize_programs(programs));
-    publish(identity, {reinterpret_cast<const uint8_t*>(stamp.data()), stamp.size()});
+    publish_file(library, serialize_programs(programs));
+    publish_file(identity, {reinterpret_cast<const uint8_t*>(stamp.data()), stamp.size()});
   }
   const size_t disc_programs = programs.size();
   add_programs(programs, scan_shader_containers(executable));
@@ -766,19 +739,19 @@ uint32_t prepare_shader_inventory(const std::filesystem::path& game,
     disc.emplace(hash, program);
   }
   if (disc.size() != disc_programs)
-    publish(library, serialize_programs(disc));
+    publish_file(library, serialize_programs(disc));
   const auto executable_locations = locations.str();
   if (!executable_locations.empty())
-    publish(cache / "shaders/executable-inventory.txt",
-            {reinterpret_cast<const uint8_t*>(executable_locations.data()),
-             executable_locations.size()});
+    publish_file(cache / "shaders/executable-inventory.txt",
+                 {reinterpret_cast<const uint8_t*>(executable_locations.data()),
+                  executable_locations.size()});
   auto pipelines = parse_inventory(inventory);
   if (std::ranges::any_of(
           pipelines, [](const auto& entry) { return le64(entry.second, 0) == loading_copy_hash; }))
     add_programs(programs, {make_loading_copy_shader()});
   apply_variants(inventory, programs);
   if (!d3d12_pipelines) {
-    publish(runtime_library, serialize_programs(programs, vulkan_shader_header));
+    publish_file(runtime_library, serialize_programs(programs, vulkan_shader_header));
     progress("Loaded game shaders", uint32_t(programs.size()), uint32_t(programs.size()));
     return uint32_t(programs.size());
   }
@@ -787,7 +760,8 @@ uint32_t prepare_shader_inventory(const std::filesystem::path& game,
   const auto predicted_pipelines = cache / "shaders/automatic.xpso";
   descriptions previous_predictions;
   bool previous_predictions_valid = true;
-  if (std::filesystem::is_regular_file(predicted_pipelines)) {
+  const bool have_predictions = std::filesystem::is_regular_file(predicted_pipelines);
+  if (have_predictions) {
     try {
       previous_predictions = read_pipelines(read_file(predicted_pipelines));
     } catch (const std::runtime_error&) {
@@ -811,13 +785,14 @@ uint32_t prepare_shader_inventory(const std::filesystem::path& game,
     std::ifstream file(predicted_identity);
     std::string id;
     file >> id;
-    if (id == predicted_stamp) {
+    if (id == predicted_stamp && have_predictions && previous_predictions_valid) {
       try {
         add_programs(predicted.programs, read_shader_library(read_file(predicted_library)));
-        predicted.pipelines = read_pipelines(read_file(predicted_pipelines));
-        for (const auto& [hash, d] : predicted.pipelines)
+        for (const auto& [hash, d] : previous_predictions)
           if (!le64(d, 16) || !valid_stages(predicted.programs, d))
             throw std::runtime_error("Incomplete automatic shader cache");
+        // Current predictions win on merge. Only retired predictions need filtering below.
+        predicted.pipelines = std::move(previous_predictions);
         predictions_ready = true;
       } catch (const std::runtime_error&) {
         predicted = {};
@@ -827,18 +802,18 @@ uint32_t prepare_shader_inventory(const std::filesystem::path& game,
   if (!predictions_ready) {
     std::ostringstream report;
     predicted = predict(files, inventory, disc, progress, report);
-    publish(predicted_library, serialize_programs(predicted.programs));
+    publish_file(predicted_library, serialize_programs(predicted.programs));
     std::vector<uint8_t> data(pipeline_header.begin(), pipeline_header.end());
     for (const auto& [hash, description] : predicted.pipelines) {
       append64(data, hash);
       data.insert(data.end(), description.begin(), description.end());
     }
-    publish(predicted_pipelines, data);
+    publish_file(predicted_pipelines, data);
     const auto text = report.str();
-    publish(cache / "shaders/automatic-report.txt",
-            {reinterpret_cast<const uint8_t*>(text.data()), text.size()});
-    publish(predicted_identity,
-            {reinterpret_cast<const uint8_t*>(predicted_stamp.data()), predicted_stamp.size()});
+    publish_file(cache / "shaders/automatic-report.txt",
+                 {reinterpret_cast<const uint8_t*>(text.data()), text.size()});
+    publish_file(predicted_identity, {reinterpret_cast<const uint8_t*>(predicted_stamp.data()),
+                                      predicted_stamp.size()});
   }
   std::vector<shader_program> inferred;
   for (auto& [hash, program] : predicted.programs)
@@ -864,13 +839,13 @@ uint32_t prepare_shader_inventory(const std::filesystem::path& game,
       progress("Rebuilding recorded pipeline cache", 0, 0);
     }
   }
-  publish(runtime_library, serialize_programs(programs));
+  publish_file(runtime_library, serialize_programs(programs));
   std::vector<uint8_t> data(pipeline_header.begin(), pipeline_header.end());
   for (const auto& [hash, description] : pipelines) {
     append64(data, hash);
     data.insert(data.end(), description.begin(), description.end());
   }
-  publish(pipeline_file, data);
+  publish_file(pipeline_file, data);
   progress("Game shader inventory ready", uint32_t(programs.size()), uint32_t(programs.size()));
   return uint32_t(programs.size());
 }
@@ -925,7 +900,7 @@ void collect_shader_inventory(const std::filesystem::path& cache,
   }
   for (const auto& [hash, description] : pipelines)
     text += encode_description(description);
-  publish(output, {reinterpret_cast<const uint8_t*>(text.data()), text.size()});
+  publish_file(output, {reinterpret_cast<const uint8_t*>(text.data()), text.size()});
 }
 
 void discover_shader_pipelines(const std::filesystem::path& inventory,
@@ -1000,6 +975,6 @@ void predict_shader_inventory(const std::filesystem::path& game,
       text += encode_variant(program, disc);
   for (const auto& [hash, description] : predicted.pipelines)
     text += encode_description(description);
-  publish(output, {reinterpret_cast<const uint8_t*>(text.data()), text.size()});
+  publish_file(output, {reinterpret_cast<const uint8_t*>(text.data()), text.size()});
 }
 } // namespace lollipop

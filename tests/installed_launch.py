@@ -24,7 +24,7 @@ def probe(executable, root, expected, extra=()):
     result = subprocess.run(
         [executable, "--lollipop_precompile_only=true", "--ui.driver=none",
          "--hid.drivers=none", "--apu.driver=none", "--gpu.driver=null",
-         "--title.entry=missing-probe.xex", f"--user_data_root={root / 'user'}",
+         f"--user_data_root={root / 'user'}",
          f"--cache_root={root / 'cache'}", f"--log_file={log}", *extra],
         cwd=root.parent, capture_output=True, timeout=30)
     output = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
@@ -86,7 +86,7 @@ def main(executable, codegen):
             probe(binary / executable.name, root, "Please use the LAUNCHER")
             if name == "installed":
                 for option in ("game_data_root", "title.game_root"):
-                    probe(binary / executable.name, root, "missing-probe.xex was not found",
+                    probe(binary / executable.name, root, "This game build does not match default.xex",
                           [f"--{option}={root / 'game'}"])
                     probe(binary / executable.name, root, "does not exist",
                           [f"--{option}={root / 'override'}"])

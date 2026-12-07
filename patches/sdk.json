@@ -1,0 +1,105 @@
+{
+  "commit": "a3e1d82678ca20d68d4837a8e9ee4652ff073745",
+  "patches": [
+    "rexglue-fixes.patch",
+    "rexglue-shader-precompile.patch",
+    "rexglue-live-settings.patch",
+    "rexglue-input.patch",
+    "rexglue-game.patch",
+    "rexglue-unicode.patch",
+    "rexglue-shader-cancel.patch",
+    "rexglue-readback-lifetime.patch",
+    "rexglue-descriptor-heaps.patch",
+    "rexglue-dred.patch",
+    "rexglue-dxbc-bounds.patch",
+    "rexglue-achievement-toast.patch",
+    "rexglue-native-pso-cache.patch",
+    "rexglue-shader-validation.patch",
+    "rexglue-shader-packets.patch",
+    "rexglue-memexport-ranges.patch"
+  ],
+  "windows": {
+    "runtime": [
+      "rexapp.dll",
+      "rexapu.dll",
+      "rexapu-sdl3.dll",
+      "rexbase.dll",
+      "rexfilesystem.dll",
+      "rexgpu.dll",
+      "rexgpu-xenos-d3d12.dll",
+      "rexgpu-xenos-null.dll",
+      "rexgpu-xenos-vulkan.dll",
+      "rexhid.dll",
+      "rexhid-sdl3.dll",
+      "rexhid-xinput.dll",
+      "rexkernel.dll",
+      "rexppc.dll",
+      "rexui.dll",
+      "rexui-sdl3.dll",
+      "rexxam.dll",
+      "rexxbdm.dll",
+      "SDL3.dll"
+    ],
+    "required": [
+      "lollipop-sdk.id",
+      "bin/rexglue.exe",
+      "include/rex/app/title_app.h",
+      "include/renderdoc_app.h",
+      "lib/rexapp.lib",
+      "lib/rexfilesystem.lib",
+      "lib/rexgpu.lib",
+      "lib/rexhid.lib",
+      "lib/rexui.lib",
+      "lib/cmake/rexglue/rexglueConfig.cmake",
+      "lib/cmake/rexglue/rexglueTargets-release.cmake",
+      "lib/cmake/rexglue/rexglueModules-Release.cmake",
+      "cmake/SDL3Config.cmake",
+      "cmake/SDL3sharedTargets-release.cmake",
+      "licenses/rexglue/LICENSE",
+      "licenses/SOURCES.txt"
+    ],
+    "cpp_required": [
+      "msvcp140.dll",
+      "msvcp140_atomic_wait.dll",
+      "vcruntime140.dll",
+      "vcruntime140_1.dll"
+    ],
+    "cpp_optional": [
+      "msvcp140_1.dll",
+      "msvcp140_2.dll",
+      "msvcp140_codecvt_ids.dll",
+      "vcruntime140_threads.dll",
+      "concrt140.dll"
+    ]
+  },
+  "linux": {
+    "runtime": [
+      "librexapp.so",
+      "librexapu.so",
+      "librexapu-sdl3.so",
+      "librexbase.so",
+      "librexfilesystem.so",
+      "librexgpu.so",
+      "librexgpu-xenos-null.so",
+      "librexgpu-xenos-vulkan.so",
+      "librexhid.so",
+      "librexhid-sdl3.so",
+      "librexkernel.so",
+      "librexppc.so",
+      "librexui.so",
+      "librexui-sdl3.so",
+      "librexxam.so",
+      "librexxbdm.so",
+      "libSDL3.so.0"
+    ],
+    "required": [
+      "lollipop-sdk.id",
+      "bin/rexglue",
+      "include/rex/app/title_app.h",
+      "include/renderdoc_app.h",
+      "lib/cmake/rexglue/rexglueConfig.cmake",
+      "licenses/rexglue/LICENSE",
+      "licenses/SOURCES.txt"
+    ]
+  }
+}

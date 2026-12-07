@@ -23,6 +23,14 @@ pub(super) fn handle(window: &MainWindow, state: &mut State, name: &str, tx: &mp
     {
         return;
     }
+    if name == "primary" && !state.failure {
+        let previous = (window.get_ready(), window.get_repairable());
+        refresh_home(window, state);
+        if previous != (window.get_ready(), window.get_repairable()) {
+            // Let the player see the new action before starting it.
+            return;
+        }
+    }
     match name {
         "notices" => {
             let result = (|| -> Result<()> {

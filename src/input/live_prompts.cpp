@@ -1,18 +1,17 @@
 #include "live_prompts.h"
-#include "game/addresses.h"
+#include "game/game_bridge.h"
 #include "game/game_menus.h"
 #include "settings/runtime_settings.h"
 #include <rex/kernel/function_dispatcher.h>
 
+#include <algorithm>
 #include <atomic>
-#include <cstring>
 #include <mutex>
-#include <string>
+#include <string_view>
 #include <unordered_map>
 
 #include <rex/hid/input_system.h>
 #include <rex/kernel/heap.h>
-#include <rex/kernel/thread_state.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/logging/log_category.h>
 
@@ -61,49 +60,21 @@ void advance_movie(PPCContext& ctx, uint8_t* base) {
       read(native_movie + 92) != movie.player ||
       read(native_movie + 52) != view)
     return;
-  auto* thread = rex::kernel::ThreadState::Get();
   auto* dispatcher = &runtime->GetFunctionDispatcher();
   const auto vtable = read(movie.player);
   const auto getter = read(vtable + 328), setter = read(vtable + 348);
   if (!dispatcher->GetFunction(getter) || !dispatcher->GetFunction(setter))
     return;
 
-  const PPCContext saved = ctx;
-  ctx.r1.u64 -= 512;
-  const auto scratch = ctx.r1.u32 + 80;
-  auto write = [&](uint32_t address, uint32_t value) {
-    rex::memory::store_and_swap<uint32_t>(memory.TranslateVirtual(address), value);
-  };
-  auto string = [&](uint32_t header, uint32_t data, std::u16string_view value) {
-    write(header, data);
-    write(header + 4, uint32_t(value.size() + 1));
-    write(header + 8, uint32_t(value.size() + 1));
-    for (size_t i = 0; i <= value.size(); ++i)
-      rex::memory::store_and_swap<uint16_t>(memory.TranslateVirtual(data + uint32_t(i * 2)),
-                                            i == value.size() ? 0 : value[i]);
-  };
-  write(ctx.r1.u32, saved.r1.u32);
-  std::memset(memory.TranslateVirtual(scratch), 0, 36);
-  string(scratch + 12, scratch + 48, u"_root.GameStart.txstart.txt.str.text");
-  uint64_t get_args[] = {scratch, movie.player, scratch + 12};
-  dispatcher->ExecuteTrap(thread, getter, get_args, 3);
-  const auto data = read(scratch), count = read(scratch + 4);
-  std::u16string value;
-  if (data && count && count < 256) {
-    for (uint32_t i = 0; i + 1 < count; ++i)
-      value.push_back(rex::memory::load_and_swap<uint16_t>(memory.TranslateVirtual(data + i * 2)));
-  }
-  const bool title = !value.empty();
-  if (title) {
+  lollipop::game_bridge guest(*runtime, ctx);
+  constexpr auto path = "_root.GameStart.txstart.txt.str.text";
+  const auto value = guest.movie_string(movie.player, path);
+  if (!value.empty()) {
     auto* input = REX_INTERFACE(rex::hid::IInputSystem);
-    const std::u16string_view wanted =
-        input->IsKeyboardActive() ? u"$AshGame.StartTitle.TITLE_START"
-                                  : u"$AshGame.StartTitle.TITLE_START_GAMEPAD";
-    if (value != wanted) {
-      string(scratch + 24, scratch + 144, wanted);
-      uint64_t set_args[] = {movie.player, scratch + 12, scratch + 24};
-      dispatcher->ExecuteTrap(thread, setter, set_args, 3);
-    }
+    const auto wanted = input->IsKeyboardActive() ? "$AshGame.StartTitle.TITLE_START"
+                                                  : "$AshGame.StartTitle.TITLE_START_GAMEPAD";
+    if (!std::ranges::equal(value, std::string_view(wanted)))
+      guest.movie_text(movie.player, path, wanted);
     std::lock_guard lock(movie_mutex);
     auto current = movies.find(view);
     if (current != movies.end() && current->second.player == movie.player) {
@@ -112,12 +83,6 @@ void advance_movie(PPCContext& ctx, uint8_t* base) {
       current->second.title = true;
     }
   }
-  if (data) {
-    uint64_t free_args[] = {data};
-    dispatcher->ExecuteTrap(thread, lollipop::guest_address(0x82252130, 0x822531C8), free_args, 1);
-  }
-  ctx = saved;
-  ctx.fpscr.RestoreGuestBits(saved.fpscr.csr);
 }
 }  // namespace
 

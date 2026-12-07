@@ -11,22 +11,10 @@ import zipfile
 
 from .build import default_sdk
 from .build_tools import publish_file
-from .sdk_package import CPP_RUNTIME, RUNTIME, sdk_identity
+from .sdk_package import CPP_REQUIRED, CPP_RUNTIME, RUNTIME, SDK, sdk_identity
 
-REQUIRED = (
-    "lollipop-sdk.id", "bin/rexglue.exe", "bin/msvcp140.dll",
-    "bin/msvcp140_atomic_wait.dll", "bin/vcruntime140.dll", "bin/vcruntime140_1.dll",
-    "include/rex/app/title_app.h", "include/renderdoc_app.h",
-    "lib/rexapp.lib", "lib/rexfilesystem.lib", "lib/rexgpu.lib", "lib/rexhid.lib", "lib/rexui.lib",
-    "lib/cmake/rexglue/rexglueConfig.cmake", "lib/cmake/rexglue/rexglueTargets-release.cmake",
-    "lib/cmake/rexglue/rexglueModules-Release.cmake", "cmake/SDL3Config.cmake",
-    "cmake/SDL3sharedTargets-release.cmake", "licenses/rexglue/LICENSE", "licenses/SOURCES.txt",
-) + tuple("bin/" + name for name in RUNTIME)
-
-
-LINUX_REQUIRED = ("lollipop-sdk.id", "bin/rexglue", "include/rex/app/title_app.h",
-                  "include/renderdoc_app.h", "lib/librexapp.so", "lib/librexgpu-xenos-vulkan.so",
-                  "lib/cmake/rexglue/rexglueConfig.cmake", "licenses/rexglue/LICENSE", "licenses/SOURCES.txt")
+REQUIRED = SDK["windows"]["required"] + ["bin/" + name for name in RUNTIME + CPP_REQUIRED]
+LINUX_REQUIRED = SDK["linux"]["required"] + ["lib/" + name for name in SDK["linux"]["runtime"]]
 
 
 def regular_files(directory, link_root=None):

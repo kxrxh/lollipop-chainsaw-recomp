@@ -28,9 +28,15 @@ cargo clippy --locked --manifest-path launcher/Cargo.toml --all-targets -- -D wa
 
 `build` regenerates game code, compiles changed sources and runs CTest.
 To rerun an existing build's tests, use `ctest --test-dir out/build/win-amd64-release --output-on-failure`.
+The `lollipop_project_paths` check packages the launcher and builds the game and
+both helper tools from paths containing spaces, `&` and Cyrillic characters.
+On Windows it also checks DLL staging from a legacy console code page with only the supplied tools on PATH.
 
 Live checks create separate saves, caches and captures under `out/`.
-The settings check copies the supplied save directory.
+The Windows D3D12 settings check copies the supplied save directory and logs frame
+intervals in `d3d12/frames.csv`. Each 30 or 60 FPS change has half a second to
+settle, followed by a one-second measurement. The check requires at least 80%
+of the expected swaps and an effective frame rate within 15% of the cap.
 
 ```sh
 python tools.py test-shaders --game-directory game
@@ -44,6 +50,12 @@ python tools.py test-settings --game-directory game --save-directory user
 - Preserve native saves, pause state, and input release when changing menus or settings.
 - Patch UI packages in the cache. Keep original disc files unchanged.
 - Keep generated code, disc files, saves, captures and logs out of Git.
+
+The launcher and native loader validate saved values against
+[`src/settings/profile.txt`](../src/settings/profile.txt). Each line gives a key
+and either `bool`, `choice` followed by accepted values, or `int` or `float`
+followed by inclusive bounds. Keep display labels in each UI. Run the native
+launcher profile test after changing the rules.
 
 ## Control bridge
 
@@ -87,3 +99,6 @@ with a fresh cache and normal rendering.
 For frame timing, launch with `--perf_log_csv=out/frames.csv`, then run
 `python tools.py frames out/frames.csv --target-fps 60`.
 The CSV measures guest swap intervals. Keep loading and frame captures out of comparisons.
+The tool streams complete rows and keeps the last 600 by default. Use
+`--start-host-us` and `--end-host-us` to select whole intervals within a time
+window. The reader waits up to five seconds for an unfinished window.

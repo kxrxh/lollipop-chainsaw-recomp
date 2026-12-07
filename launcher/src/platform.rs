@@ -205,14 +205,7 @@ pub fn binary_version(path: &Path, product: bool) -> Result<[u16; 4]> {
 pub fn runtime_available(directory: &Path) -> bool {
     #[cfg(windows)]
     {
-        [
-            "msvcp140.dll",
-            "msvcp140_atomic_wait.dll",
-            "vcruntime140.dll",
-            "vcruntime140_1.dll",
-        ]
-        .iter()
-        .all(|name| {
+        crate::packages::CPP_REQUIRED.iter().all(|name| {
             binary_version(&directory.join(name), false).is_ok_and(|v| v >= [14, 44, 35211, 0])
         })
     }

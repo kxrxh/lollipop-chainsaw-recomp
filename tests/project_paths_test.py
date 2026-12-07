@@ -1,4 +1,4 @@
-"""Build a packaged launcher and check its source kit from a relocated player directory."""
+"""Build a packaged launcher and its source kit from a relocated player directory."""
 
 from pathlib import Path
 import re
@@ -44,11 +44,14 @@ def main(args):
         if not candidates:
             raise RuntimeError("The launcher source kit was not generated.")
         kit = max(candidates, key=lambda path: path.stat().st_mtime)
-        player_source, player_sdk = root / "player source kit", root / "player SDK [1] Ж"
-        build = root / "RecompLauncher installation with spaces Ж/recompdata/out/build/game-compile"
+        player_source = root / "player source & kit"
+        # Keep '&' in allocator object paths instead of CMake shortening them to hashes.
+        player_sdk = player_source / "SDK & [1] Ж"
+        build = root / "RecompLauncher installation & spaces Ж/recompdata/out/build/game-compile"
         with zipfile.ZipFile(kit) as archive:
             names = archive.namelist()
-            for name in ("CMakeLists.txt", "assets/windows.manifest", "lollipop_japan_manifest.toml", "src/game/addresses.h", "launcher/assets/lollipop.ico", "src/main.cpp", "VERSION", "THIRD_PARTY.md",
+            for name in ("CMakeLists.txt", "assets/windows.manifest", "lollipop_japan_manifest.toml", "src/game/addresses.h", "src/settings/profile.txt", "patches/sdk.json",
+                         "launcher/assets/lollipop.ico", "src/main.cpp", "VERSION", "THIRD_PARTY.md",
                          "launcher/assets/LICENSE.Slint", "launcher/assets/LICENSE.Fluent", "launcher/assets/LICENSE.LLVM",
                          "launcher/assets/LICENSE.Clang", "launcher/assets/LICENSE.LLD",
                          *(f"patches/{patch}" for patch in SDK_PATCHES)):
@@ -75,11 +78,13 @@ def main(args):
         commands = run([tools.ninja, "-C", build, "-t", "commands", "lollipop", "lollipop_shader_tool", "lollipop_dlc_tool"], env=tools.env, capture=True).stdout
         if re.search(r"tests[/\\][a-z_]+_test\.cpp|header-check", commands):
             raise RuntimeError("Player compilation plan includes developer tests.")
+        build_environment = tools.env
         if WINDOWS:
-            if "chcp.com 65001" not in commands:
-                raise RuntimeError("Player runtime staging does not select UTF-8.")
-            run([tools.env.get("COMSPEC", "cmd.exe"), "/d", "/c",
-                 r"chcp.com 65001 >nul && CMakeFiles\lollipop.dir\post-build.bat"],
-                cwd=build, env=tools.env)
-            if any(not (build / name).is_file() for name in RUNTIME):
-                raise RuntimeError("Runtime staging failed at a long Unicode player path.")
+            # Keep only the supplied tools on PATH, as in a fresh launcher install.
+            run([Path(tools.env["SYSTEMROOT"]) / "System32/chcp.com", "437"], env=tools.env)
+            build_environment = dict(tools.env, PATH=";".join(map(str, (
+                player_sdk / "bin", tools.clangxx.parent, tools.cmake.parent, tools.ninja.parent))))
+        run([tools.cmake, "--build", build, "--parallel", "6", "--target",
+             "lollipop", "lollipop_shader_tool", "lollipop_dlc_tool"], env=build_environment)
+        if WINDOWS and any(not (build / name).is_file() for name in RUNTIME):
+            raise RuntimeError("Runtime staging failed at a long Unicode player path.")

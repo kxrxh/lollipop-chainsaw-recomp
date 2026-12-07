@@ -5,6 +5,7 @@ import re
 import shutil
 import time
 
+from .frames import measure
 from .game_session import GameSession, new_output, test_arguments
 from .test_control import read_text, request
 
@@ -14,6 +15,15 @@ def add_arguments(parser):
     parser.add_argument("--save-directory", type=Path)
 
 
+def check_frame_rate(path, fps):
+    # The Windows SDK and Python use the same performance counter. Skip the transition.
+    start = time.perf_counter_ns() // 1000 + 500_000
+    result = measure(path, start_host_us=start, end_host_us=start + 1_000_000)
+    actual = result["EffectiveFPS"]
+    if result["Samples"] < fps * 0.8 or abs(actual - fps) > fps * 0.15:
+        raise RuntimeError(f"Expected {fps} FPS, measured {actual} FPS over {result['Samples']} swaps.")
+
+
 def main(args):
     root = new_output(args.output_directory)
     lab = root / "d3d12"
@@ -21,9 +31,10 @@ def main(args):
     if args.save_directory:
         shutil.copytree(args.save_directory, lab / "user")
     control, log = lab / "control", lab / "game.log"
+    frames = lab / "frames.csv"
     arguments = [f"--game_data_root={args.game_directory.resolve()}", f"--user_data_root={lab / 'user'}",
                  f"--cache_root={lab / 'cache'}", f"--log_file={log}", f"--lollipop_test_directory={control}",
-                 "--lollipop_gpu_backend=d3d12", "--resolution_scale=1", "--window_hidden=true",
+                 f"--perf_log_csv={frames}", "--lollipop_gpu_backend=d3d12", "--resolution_scale=1", "--window_hidden=true",
                  "--fullscreen=false", "--audio_mute=true", "--window_width=1280", "--window_height=720",
                  "--lollipop_fps=60", "--swap_post_effect=none", "--present_dither=false", "--lollipop_shadow_resolution=0",
                  "--lollipop_film_grain=true", "--lollipop_depth_of_field=true", "--lollipop_vignette=true",
@@ -53,22 +64,6 @@ def main(args):
 
             game.wait(capture_ready, 180, f"Capture did not reach {expected}", interval=0.2)
             shutil.copy2(control / "capture.bmp", lab / f"scale-{scale}.bmp")
-        for fps in (30, 60, 30, 60):
-            if command(f"set lollipop_fps {fps}") != f"ok {fps}" or command("get lollipop_fps") != f"ok {fps}":
-                raise RuntimeError(f"The selected {fps} FPS cap was not applied.")
-            if float(command("get video_mode_refresh_rate").removeprefix("ok ")) != 60:
-                raise RuntimeError("Frame cap change did not update the guest refresh.")
-            game.log_contains("Guest refresh rate applied live: 60 Hz", 5)
-        for fps in (90, 120):
-            try:
-                command(f"set lollipop_fps {fps}")
-            except RuntimeError as error:
-                if str(error) != "error invalid value":
-                    raise
-            else:
-                raise RuntimeError(f"The retired {fps} FPS cap was accepted.")
-            if command("get lollipop_fps") != "ok 60":
-                raise RuntimeError("Rejecting a retired FPS cap changed the current cap.")
         for effect in ("fxaa", "fxaa_extreme", "none"):
             command(f"set swap_post_effect {effect}")
             game.wait(lambda: re.search(rf"Live anti-aliasing applied: {effect}(?:\n|$)", read_text(log)),
@@ -95,6 +90,25 @@ def main(args):
 
         game.wait(settings_ready, 90, "Native options did not become ready", interval=0.25)
         time.sleep(2)
+        # Startup movies present at their own cadence. Measure the interactive title menu.
+        game.log_contains("Guest refresh rate applied live: 60 Hz", 5)
+        game.wait(lambda: frames.is_file() and frames.stat().st_size > 0, 10, "No frame counters")
+        for fps in (30, 60, 30, 60):
+            if command(f"set lollipop_fps {fps}") != f"ok {fps}" or command("get lollipop_fps") != f"ok {fps}":
+                raise RuntimeError(f"The selected {fps} FPS cap was not applied.")
+            if float(command("get video_mode_refresh_rate").removeprefix("ok ")) != 60:
+                raise RuntimeError("Frame cap change did not update the guest refresh.")
+            check_frame_rate(frames, fps)
+        for fps in (90, 120):
+            try:
+                command(f"set lollipop_fps {fps}")
+            except RuntimeError as error:
+                if str(error) != "error invalid value":
+                    raise
+            else:
+                raise RuntimeError(f"The retired {fps} FPS cap was accepted.")
+            if command("get lollipop_fps") != "ok 60":
+                raise RuntimeError("Rejecting a retired FPS cap changed the current cap.")
         command("input_device gamepad")
         for buttons in (2, 4096):
             command(f"input {buttons} 0 0 0 0 120")

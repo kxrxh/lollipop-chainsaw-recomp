@@ -29,22 +29,8 @@ fn main() {
         "assets/windows.manifest",
         "launcher/assets/lollipop.ico",
         "assets/shaders/pipelines.txt",
-        "patches/rexglue-fixes.patch",
-        "patches/rexglue-shader-precompile.patch",
-        "patches/rexglue-live-settings.patch",
-        "patches/rexglue-input.patch",
-        "patches/rexglue-game.patch",
-        "patches/rexglue-unicode.patch",
-        "patches/rexglue-shader-cancel.patch",
-        "patches/rexglue-readback-lifetime.patch",
-        "patches/rexglue-descriptor-heaps.patch",
-        "patches/rexglue-dred.patch",
-        "patches/rexglue-dxbc-bounds.patch",
-        "patches/rexglue-achievement-toast.patch",
-        "patches/rexglue-native-pso-cache.patch",
-        "patches/rexglue-shader-validation.patch",
-        "patches/rexglue-shader-packets.patch",
-        "patches/rexglue-memexport-ranges.patch",
+        "src/settings/profile.txt",
+        "patches/sdk.json",
         "patches/LICENSE.rexglue",
         "patches/LICENSE.libmspack",
         "patches/SSX-RexGlue-LICENSE.txt",
@@ -52,6 +38,16 @@ fn main() {
     .into_iter()
     .map(String::from)
     .collect::<Vec<_>>();
+    let sdk: serde_json::Value =
+        serde_json::from_str(include_str!("../patches/sdk.json")).expect("SDK manifest");
+    let platform = if env::var("CARGO_CFG_TARGET_OS").unwrap() == "linux" {
+        "linux"
+    } else {
+        "windows"
+    };
+    for patch in sdk["patches"].as_array().expect("SDK patches") {
+        names.push(format!("patches/{}", patch.as_str().expect("patch name")));
+    }
     for entry in walkdir::WalkDir::new(root.join("src")) {
         let entry = entry.expect("game source file");
         if entry.file_type().is_file()
@@ -103,6 +99,20 @@ fn main() {
     }
     zip.finish().expect("finish source kit");
     let mut payload = format!("pub static KIT: &[u8] = include_bytes!({:?});\n", kit_path);
+    payload.push_str(&format!(
+        "pub const SDK_COMMIT: &str = {};\n\
+         const SDK_PATCHES: &[&str] = &{};\n\
+         pub const RUNTIME: &[&str] = &{};\n\
+         pub(crate) const CPP_REQUIRED: &[&str] = &{};\n\
+         const CPP_OPTIONAL: &[&str] = &{};\n\
+         const REQUIRED: &[&str] = &{};\n",
+        sdk["commit"],
+        sdk["patches"],
+        sdk[platform]["runtime"],
+        sdk["windows"]["cpp_required"],
+        sdk["windows"]["cpp_optional"],
+        sdk[platform]["required"],
+    ));
     println!("cargo:rerun-if-env-changed=LOLLIPOP_BUNDLE_WINDOWS");
     println!("cargo:rerun-if-env-changed=LOLLIPOP_BUNDLE_LINUX");
     for (name, file) in [("SDK", "sdk.zip"), ("COMPILER", "llvm.tar.gz")] {

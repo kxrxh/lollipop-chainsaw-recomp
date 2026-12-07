@@ -67,58 +67,31 @@ fn assignment(line: &str) -> Result<Option<(String, String)>> {
 }
 
 fn validate(name: &str, value: &str) -> Result<()> {
-    let integer = |low: i64, high: i64| {
-        value
-            .parse::<i64>()
-            .is_ok_and(|n| (low..=high).contains(&n))
-    };
-    let valid = match name {
-        "lollipop_language" | "lollipop_voice_language" => FIELDS
-            .iter()
-            .find(|f| f.name == name)
-            .unwrap()
-            .choices
-            .iter()
-            .any(|(v, _)| *v == value),
-        "lollipop_gpu_backend" => ["any", "d3d12", "vulkan"].contains(&value),
-        "window_width" => integer(640, 8192),
-        "window_height" => integer(480, 8192),
-        "resolution_scale" => integer(1, 8),
-        "anisotropic_override" => integer(-1, 5),
-        "lollipop_fps" => ["30", "60"].contains(&value),
-        "lollipop_shadow_resolution" => ["0", "256", "512", "1024"].contains(&value),
-        "swap_post_effect" => ["none", "fxaa", "fxaa_extreme"].contains(&value),
-        "mnk_sensitivity"
-        | "left_stick_deadzone_percentage"
-        | "right_stick_deadzone_percentage" => value.parse::<f64>().is_ok_and(|n| {
-            n.is_finite()
-                && if name == "mnk_sensitivity" {
-                    (0.01..=50.0).contains(&n)
-                } else {
-                    (0.0..=1.0).contains(&n)
-                }
-        }),
-        "lollipop_music_volume" | "lollipop_sfx_volume" => integer(0, 10),
-        _ => {
-            [
-                "fullscreen",
-                "vsync",
-                "present_letterbox",
-                "present_dither",
-                "lollipop_film_grain",
-                "lollipop_depth_of_field",
-                "lollipop_vignette",
-                "mnk_mouse",
-                "vibration",
-                "lollipop_subtitles",
-                "audio_mute",
-                "lollipop_camera_invert_y",
-                "lollipop_camera_invert_x",
-                "lollipop_manual_aim",
-            ]
-            .contains(&name)
-                && ["true", "false"].contains(&value)
+    const RULES: &str = include_str!("../../src/settings/profile.txt");
+    let mut fields = RULES.lines().map(str::split_ascii_whitespace);
+    let rule = fields.find_map(|mut row| (row.next() == Some(name)).then_some(row));
+    let valid = if let Some(mut row) = rule {
+        match row.next() {
+            Some("choice") => row.any(|choice| choice == value),
+            Some("bool") => matches!(value, "true" | "false"),
+            Some("int") => {
+                !value.starts_with('+')
+                    && value.parse::<i32>().is_ok_and(|n| {
+                        let (lo, hi) = (row.next().unwrap(), row.next().unwrap());
+                        (lo.parse().unwrap()..=hi.parse().unwrap()).contains(&n)
+                    })
+            }
+            Some("float") => {
+                !value.starts_with('+')
+                    && value.parse::<f32>().is_ok_and(|n| {
+                        let (lo, hi) = (row.next().unwrap(), row.next().unwrap());
+                        (lo.parse().unwrap()..=hi.parse().unwrap()).contains(&n)
+                    })
+            }
+            _ => false,
         }
+    } else {
+        name == "lollipop_gpu_backend" && matches!(value, "any" | "d3d12" | "vulkan")
     };
     ensure!(
         valid,

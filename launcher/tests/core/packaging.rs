@@ -1,18 +1,10 @@
 use super::temp_dir;
 
-const SAFETY_PATCHES: &[&str] = &[
-    "rexglue-unicode",
-    "rexglue-shader-cancel",
-    "rexglue-readback-lifetime",
-    "rexglue-descriptor-heaps",
-    "rexglue-dred",
-    "rexglue-dxbc-bounds",
-    "rexglue-achievement-toast",
-    "rexglue-native-pso-cache",
-    "rexglue-shader-validation",
-    "rexglue-shader-packets",
-    "rexglue-memexport-ranges",
-];
+fn patches() -> Vec<String> {
+    let sdk: serde_json::Value =
+        serde_json::from_str(include_str!("../../../patches/sdk.json")).unwrap();
+    serde_json::from_value(sdk["patches"].clone()).unwrap()
+}
 
 #[test]
 #[ignore = "requires the packaged launcher SDK"]
@@ -27,8 +19,8 @@ fn bundled_sdk_installs_with_its_source_kit() {
         sdk_identity(&kit).unwrap()
     );
     assert_eq!(install_sdk(&kit, temp.path()).unwrap(), sdk);
-    for name in SAFETY_PATCHES {
-        let patch = kit.join(format!("patches/{name}.patch"));
+    for name in patches() {
+        let patch = kit.join("patches").join(name);
         let original = std::fs::read(&patch).unwrap();
         let mut changed = original.clone();
         changed.push(b'\n');
@@ -44,8 +36,8 @@ fn sdk_identity_includes_runtime_safety_patches() {
     let temp = temp_dir();
     let kit = lollipop_launcher::packages::extract_kit(temp.path()).unwrap();
     let identity = lollipop_launcher::packages::sdk_identity(&kit).unwrap();
-    for name in SAFETY_PATCHES {
-        let patch = kit.join(format!("patches/{name}.patch"));
+    for name in patches() {
+        let patch = kit.join("patches").join(&name);
         let original = std::fs::read(&patch).unwrap();
         let mut changed = original.clone();
         changed.push(b'\n');
@@ -57,6 +49,12 @@ fn sdk_identity_includes_runtime_safety_patches() {
         );
         std::fs::write(patch, original).unwrap();
     }
+    let manifest = kit.join("patches/sdk.json");
+    let mut sdk: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    sdk["patches"].as_array_mut().unwrap().reverse();
+    std::fs::write(manifest, sdk.to_string()).unwrap();
+    assert!(lollipop_launcher::packages::sdk_identity(&kit).is_err());
 }
 
 #[test]
@@ -66,6 +64,8 @@ fn bundled_source_kit_excludes_disc_and_generated_code() {
     assert!(kit.join("CMakeLists.txt").is_file());
     assert!(kit.join("lollipop_japan_manifest.toml").is_file());
     assert!(kit.join("src/game/addresses.h").is_file());
+    assert!(kit.join("src/settings/profile.txt").is_file());
+    assert!(kit.join("patches/sdk.json").is_file());
     assert!(kit.join("src/game/launcher_achievements.cpp").is_file());
     for name in ["RecompAchievements", "rcheevos", "cJSON"] {
         assert!(

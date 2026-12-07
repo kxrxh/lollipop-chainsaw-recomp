@@ -2,6 +2,43 @@ use super::temp_dir;
 use std::{fs, io::Write};
 
 #[test]
+fn log_reset_preserves_hard_linked_files() {
+    let temp = temp_dir();
+    let save = temp.path().join("save");
+    let log = temp.path().join("launcher.log");
+    fs::write(&save, "player data").unwrap();
+    fs::hard_link(&save, &log).unwrap();
+    let _tools = lollipop_launcher::tools::Tools::new(std::sync::Arc::new(|_| {}), &log).unwrap();
+    assert_eq!(fs::read_to_string(save).unwrap(), "player data");
+    assert_eq!(fs::metadata(log).unwrap().len(), 0);
+}
+
+#[test]
+fn corrupted_cached_executable_is_replaced_with_verified_bytes() {
+    let temp = temp_dir();
+    let tools =
+        lollipop_launcher::tools::Tools::new(std::sync::Arc::new(|_| {}), &temp.path().join("log"))
+            .unwrap();
+    let bytes = b"verified payload";
+    let hash = lollipop_launcher::files::hash(bytes);
+    let fetch = || {
+        tools
+            .get_package(
+                "Launcher",
+                "https://example.invalid/update.exe",
+                &hash,
+                "update.exe",
+                temp.path(),
+                Some(bytes),
+            )
+            .unwrap()
+    };
+    let program = fetch();
+    fs::write(&program, "corrupt").unwrap();
+    assert_eq!(fs::read(fetch()).unwrap(), bytes);
+}
+
+#[test]
 fn background_process_output_stays_in_the_log_without_replacing_progress() {
     const CHILD: &str = "LOLLIPOP_TEST_QUIET_PROCESS_CHILD";
     if std::env::var_os(CHILD).is_some() {

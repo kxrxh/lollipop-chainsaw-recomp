@@ -3,8 +3,8 @@ mod files;
 mod installation;
 mod packaging;
 mod platform;
-mod releases;
 mod recomplauncher;
+mod releases;
 mod settings;
 mod tools;
 

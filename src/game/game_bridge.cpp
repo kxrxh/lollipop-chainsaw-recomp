@@ -73,7 +73,7 @@ uint32_t game_bridge::invoke(uint32_t object, uint32_t function, uint32_t a, uin
   return process(object, function);
 }
 
-void game_bridge::invoke_bools(uint32_t object, uint32_t function, const std::string& path,
+bool game_bridge::invoke_bools(uint32_t object, uint32_t function, const std::string& path,
                                const char* first, bool a, const char* second, bool b) {
   std::memset(memory_ + scratch_, 0, 128);
   auto put = [&](const char* name, bool value) {
@@ -88,8 +88,9 @@ void game_bridge::invoke_bools(uint32_t object, uint32_t function, const std::st
     return true;
   };
   if (!put(first, a) || (second && !put(second, b)))
-    return;
+    return false;
   process(object, function);
+  return true;
 }
 
 bool game_bridge::install_costume_dlc(uint32_t manager, uint32_t function, const std::string& name,
@@ -125,32 +126,34 @@ uint32_t game_bridge::process(uint32_t object, uint32_t function) {
 }
 
 uint32_t game_bridge::property(uint32_t object, const std::string& name) {
+  return resolve_property(object, name, nullptr);
+}
+
+uint32_t game_bridge::resolve_property(uint32_t object, const std::string& name,
+                                       uint32_t* boolean_mask) {
   const auto field = find(name);
   if (!field)
     throw std::runtime_error("Missing native dialog property: " + name);
   const auto offset = read(field + 84);
   if (offset > 0x100000 || !valid_address(object, offset + 12))
     throw std::runtime_error("Invalid native property: " + name);
+  if (boolean_mask) {
+    *boolean_mask = read(field + 116);
+    if (!std::has_single_bit(*boolean_mask))
+      throw std::runtime_error("Invalid native boolean: " + name);
+  }
   return object + offset;
 }
 
 bool game_bridge::boolean(uint32_t object, const std::string& name) {
-  const auto field = find(name);
-  if (!field)
-    throw std::runtime_error("Missing native dialog property: " + name);
-  const auto mask = read(field + 116);
-  if (!mask || (mask & (mask - 1)))
-    throw std::runtime_error("Invalid native boolean: " + name);
-  return (read(property(object, name)) & mask) != 0;
+  uint32_t mask;
+  const auto at = resolve_property(object, name, &mask);
+  return (read(at) & mask) != 0;
 }
 
 void game_bridge::boolean(uint32_t object, const std::string& name, bool value) {
-  const auto field = find(name);
-  if (!field)
-    throw std::runtime_error("Missing native dialog property: " + name);
-  const auto at = property(object, name), mask = read(field + 116);
-  if (!mask || (mask & (mask - 1)))
-    throw std::runtime_error("Invalid native boolean: " + name);
+  uint32_t mask;
+  const auto at = resolve_property(object, name, &mask);
   write(at, value ? read(at) | mask : read(at) & ~mask);
 }
 

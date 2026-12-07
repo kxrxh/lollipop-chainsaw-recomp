@@ -331,6 +331,17 @@ int main(int argc, char** argv) try {
   };
   const std::string header = "lollipop-pipelines-v1 d3d12-rov 20260226\n";
   {
+    std::vector<uint8_t> truncated(16);
+    be32(truncated, 8, 0x9e2a83c1);
+    be32(truncated, 12, 0x20000);
+    write(root / "truncated/AshGame/broken.xxx", truncated);
+    write(root / "truncated/AshGame/valid.xxx", serialized);
+    rejects([&] {
+      lollipop::prepare_shader_inventory(root / "truncated", root / "truncated-cache", header,
+                                         [](auto, auto, auto) {});
+    });
+  }
+  {
     const auto cache = root / "cancel-cache";
     const auto library = cache / "shaders/disc-library.xsh";
     const auto identity = cache / "shaders/disc-library.id";
@@ -373,6 +384,10 @@ int main(int argc, char** argv) try {
     prepare(header);
     check(std::filesystem::file_size(automatic) == 12,
           "Rebuild a corrupt automatic pipeline cache before rendering");
+    std::filesystem::remove(automatic);
+    prepare(header);
+    check(std::filesystem::file_size(automatic) == 12,
+          "Rebuild missing predictions even when the cache identity matches");
     std::ifstream before_file(identity);
     const std::string before((std::istreambuf_iterator<char>(before_file)), {});
     before_file.close();

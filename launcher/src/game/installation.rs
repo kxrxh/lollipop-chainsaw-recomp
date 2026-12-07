@@ -66,7 +66,7 @@ pub fn validate_game(folder: &Path) -> Result<&'static str> {
     }
     Ok(template)
 }
-pub(crate) fn validate_source_location(source: &Path, destination: &Path) -> Result<()> {
+pub(crate) fn validate_source_location(source: &Path, destination: &Path) -> Result<PathBuf> {
     let source_path = platform::canonical_path(source)?;
     let data = platform::canonical_path(destination)?;
     let mut overlaps =
@@ -88,7 +88,7 @@ pub(crate) fn validate_source_location(source: &Path, destination: &Path) -> Res
         !overlaps,
         "Choose separate folders for the game copy and its data."
     );
-    Ok(())
+    Ok(source_path)
 }
 pub fn stage(destination: &Path) -> PathBuf {
     destination.join(if cfg!(target_os = "linux") {

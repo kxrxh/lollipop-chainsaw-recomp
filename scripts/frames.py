@@ -1,7 +1,7 @@
 """Summarize complete frames or a timestamp window from an SDK frame CSV."""
 
+from collections import deque
 import csv
-import io
 import json
 from pathlib import Path
 import statistics
@@ -14,29 +14,42 @@ def measure(path, after_frame=0, last_frames=600, start_host_us=None, end_host_u
         raise ValueError("Invalid frame window.")
     if after_frame < 0 or last_frames < 1:
         raise ValueError("Frame counts must be nonnegative and --last-frames must be positive.")
-    deadline = time.monotonic() + 5
-    while True:
-        text = Path(path).read_text(encoding="utf-8")
-        end = text.rfind("\n")
-        if end < 0:
+    rows = deque(maxlen=None if window else last_frames)
+    total = 0
+    waiting = window
+    with Path(path).open(encoding="utf-8") as stream:
+        header = stream.readline()
+        if not header.endswith("\n"):
             raise ValueError("Frame log has no complete header.")
-        reader = csv.DictReader(io.StringIO(text[:end + 1]))
-        rows = list(reader)
-        if not window:
-            break
-        if not {"host_us", "frame_time_us"}.issubset(reader.fieldnames or []):
+        fields = next(csv.reader([header]))
+        if window and not {"host_us", "frame_time_us"}.issubset(fields):
             raise ValueError("Phase timing requires a timestamped SDK frame log.")
-        if rows and int(rows[-1]["host_us"]) >= end_host_us:
-            break
-        if time.monotonic() >= deadline:
-            raise RuntimeError("Frame log did not reach the end of the phase.")
-        time.sleep(0.1)
-    total = len(rows)
-    if window:
-        rows = [r for r in rows if int(r["host_us"]) <= end_host_us
-                and int(r["host_us"]) - int(r["frame_time_us"]) >= start_host_us]
-    else:
-        rows = rows[max(after_frame, total - last_frames):]
+
+        def complete_lines():
+            deadline = time.monotonic() + 5
+            line = ""
+            while True:
+                line += stream.readline()
+                if line.endswith("\n"):
+                    yield line
+                    line = ""
+                elif not waiting:
+                    return
+                elif time.monotonic() >= deadline:
+                    raise RuntimeError("Frame log did not reach the end of the phase.")
+                else:
+                    time.sleep(0.1)
+
+        for row in csv.DictReader(complete_lines(), fieldnames=fields):
+            total += 1
+            if window:
+                timestamp = int(row["host_us"])
+                waiting = timestamp < end_host_us
+                if timestamp > end_host_us or timestamp - int(row["frame_time_us"]) < start_host_us:
+                    continue
+            elif total <= after_frame:
+                continue
+            rows.append(row)
     rows = [r for r in rows if float(r["frame_time_us"]) > 0]
     if not rows:
         raise ValueError("No complete frame samples in the selected range.")

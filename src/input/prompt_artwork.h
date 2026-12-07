@@ -18,8 +18,10 @@ class IFileSystem;
 
 namespace lollipop {
 
-std::vector<uint8_t> make_keyboard_prompts(std::span<const uint8_t> startup,
-                                           bool controller = false);
+struct prompt_packages {
+  std::vector<uint8_t> keyboard, gamepad;
+};
+prompt_packages make_prompt_packages(std::span<const uint8_t> startup);
 struct prompt_variants {
   std::vector<uint8_t> keyboard, gamepad;
   uint64_t keyboard_hash, gamepad_hash;

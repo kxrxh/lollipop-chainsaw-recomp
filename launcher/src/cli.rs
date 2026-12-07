@@ -73,12 +73,13 @@ pub fn run(request: &Request, executable: &Path) -> Result<()> {
     files::no_links(destination)?;
     fs::create_dir_all(destination)?;
     let destination = platform::canonical_path(destination)?;
-    if let Some(source) = &request.game {
-        game::validate_source_location(source, &destination)?;
-        if source.is_dir() {
-            game::validate_game(source)
-                .inspect_err(|error| println!("wrong-input game {error}"))?;
-        }
+    let source = request
+        .game
+        .as_deref()
+        .map(|path| game::validate_source_location(path, &destination))
+        .transpose()?;
+    if let Some(folder) = source.as_deref().filter(|path| path.is_dir()) {
+        game::validate_game(folder).inspect_err(|error| println!("wrong-input game {error}"))?;
     }
     let report: Reporter = Arc::new(|progress| {
         let text = format!("{} {}", progress.activity, progress.status).replace(['\r', '\n'], " ");
@@ -105,8 +106,7 @@ pub fn run(request: &Request, executable: &Path) -> Result<()> {
         .as_bytes(),
     );
     println!("progress 0 Checking imported copy and build");
-    let copy = request
-        .game
+    let copy = source
         .as_ref()
         .map(|path| {
             files::hash_file(&if path.is_dir() {
@@ -176,7 +176,7 @@ pub fn run(request: &Request, executable: &Path) -> Result<()> {
         &kit,
         &destination,
         executable,
-        request.game.as_deref(),
+        source.as_deref(),
         action,
         report,
         &lock,
@@ -227,6 +227,18 @@ mod tests {
         ] {
             assert!(Request::parse(&args(&values), None).is_err());
         }
+    }
+
+    #[test]
+    fn relative_disc_path_survives_changing_the_extractor_working_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let relative = Path::new("Cargo.toml");
+        let source = game::validate_source_location(relative, temp.path()).unwrap();
+        assert!(source.is_absolute());
+        assert_eq!(
+            temp.path().join(source),
+            platform::canonical_path(relative).unwrap()
+        );
     }
 
     #[test]

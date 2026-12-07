@@ -1,11 +1,14 @@
 #include "app/application.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <future>
 #include <stdexcept>
+#include <vector>
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -24,6 +27,7 @@
 #include <rex/ui/ui_system.h>
 #include <rex/xam/achievement_manager.h>
 
+#include "game/asset_file.h"
 #include "game/cheats.h"
 #include "game/game_menus.h"
 #include "game/languages.h"
@@ -44,6 +48,22 @@
 
 namespace lollipop {
 namespace {
+bool matches_disc(const std::filesystem::path& path) {
+  std::ifstream file(path, std::ios::binary | std::ios::ate);
+  const auto size = file.tellg();
+  if (size <= 0 || size > 64 * 1024 * 1024)
+    return false;
+  std::vector<uint8_t> bytes(static_cast<size_t>(size));
+  file.seekg(0);
+  std::array<uint8_t, 32> digest;
+  if (!file.read(reinterpret_cast<char*>(bytes.data()), size) || !sha256(bytes, digest))
+    return false;
+  std::string hash;
+  for (auto byte : digest)
+    hash += std::format("{:02x}", byte);
+  return hash == LOLLIPOP_XEX_SHA256;
+}
+
 class lollipop_app final : public rex::app::TitleApp {
 public:
   lollipop_app() : TitleApp("lollipop", kPPCImageConfig) {}
@@ -89,11 +109,18 @@ protected:
   }
 
   rex::Result<void> OnInit() override {
-    if (GetTitleRuntime().GetTitlePaths().game_root.Get().empty())
+    const auto& paths = GetTitleRuntime().GetTitlePaths();
+    const auto game = paths.game_root.Get();
+    if (game.empty())
       return rex::Err(rex::ErrorCategory::kRuntime,
                       "Please use the LAUNCHER to start Lollipop Chainsaw Recomp.\n\n"
                       "Open Lollipop Chainsaw Launcher, select your game installation, "
                       "and click Play.");
+    if (std::filesystem::is_directory(game) &&
+        (paths.entry.Get() != "default.xex" || !matches_disc(game / "default.xex")))
+      return rex::Err(
+          rex::ErrorCategory::kRuntime,
+          "This game build does not match default.xex. Repair or rebuild for this disc.");
     auto& ui = GetUI();
 #ifdef _WIN32
     if (settings::Query<bool>("window_hidden")) {

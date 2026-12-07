@@ -236,7 +236,8 @@ pub fn install(import: &Import, destination: &Path, launcher: &Path, tools: &Too
         let header = header_path(destination, &pack.id);
         files::no_links(&target)?;
         files::no_links(&header)?;
-        if target.exists() || header.exists() {
+        if target.exists() || (header.exists() && !pending_header(destination, &pack.id).is_file())
+        {
             bail!(
                 "An incomplete or existing package was kept. Check the game folder before retrying: {}",
                 pack.name
@@ -258,20 +259,66 @@ pub fn install(import: &Import, destination: &Path, launcher: &Path, tools: &Too
         )?;
     }
     for pack in &pending {
-        let prepared = attempt.path().join(&pack.id);
-        let target = package_path(destination, &pack.id);
-        let header = header_path(destination, &pack.id);
-        ensure!(
-            prepared.join("content.header").is_file() && prepared.join("content").is_dir(),
-            "The DLC helper returned an incomplete package."
-        );
-        fs::create_dir_all(target.parent().context("Missing content directory")?)?;
-        fs::create_dir_all(header.parent().context("Missing header directory")?)?;
-        fs::rename(prepared.join("content.header"), &header)?;
-        if let Err(error) = fs::rename(prepared.join("content"), target) {
-            let _ = fs::remove_file(header);
-            return Err(error.into());
-        }
+        publish(destination, &pack.id, &attempt.path().join(&pack.id))?;
     }
     Ok(())
+}
+
+fn pending_header(destination: &Path, id: &str) -> PathBuf {
+    destination
+        .join("out/launcher/dlc")
+        .join(format!("{id}.pending"))
+}
+
+fn publish(destination: &Path, id: &str, prepared: &Path) -> Result<()> {
+    let target = package_path(destination, id);
+    let header = header_path(destination, id);
+    let pending = pending_header(destination, id);
+    files::no_links(&pending)?;
+    let staged_header = prepared.join("content.header");
+    let content = prepared.join("content");
+    ensure!(
+        staged_header.is_file() && content.is_dir(),
+        "The DLC helper returned an incomplete package."
+    );
+    ensure!(!target.exists(), "Existing DLC content was kept.");
+    fs::create_dir_all(target.parent().context("Missing content directory")?)?;
+    let digest = files::hash_file(&staged_header)?;
+    if header.exists() {
+        // Resume only a header published by this launcher for the same validated package.
+        ensure!(
+            fs::read_to_string(&pending).is_ok_and(|record| record == digest)
+                && files::hash_file(&header)? == digest,
+            "An unrelated DLC header was kept. Check the game folder before retrying."
+        );
+    } else {
+        fs::create_dir_all(header.parent().context("Missing header directory")?)?;
+        files::atomic_write(&pending, digest.as_bytes())?;
+        fs::rename(staged_header, &header)?;
+    }
+    fs::rename(content, target)?;
+    let _ = fs::remove_file(pending);
+    Ok(())
+}
+
+#[test]
+fn interrupted_publication_resumes_only_for_the_recorded_header() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let id = "12".repeat(20);
+    let prepared = root.join("prepared");
+    fs::create_dir_all(prepared.join("content")).unwrap();
+    fs::write(prepared.join("content.header"), "verified").unwrap();
+    let header = header_path(root, &id);
+    files::atomic_write(&header, b"verified").unwrap();
+    assert!(publish(root, &id, &prepared).is_err());
+    let pending = pending_header(root, &id);
+    files::atomic_write(&pending, files::hash(b"verified").as_bytes()).unwrap();
+    fs::write(&header, "unrelated").unwrap();
+    assert!(publish(root, &id, &prepared).is_err());
+    assert_eq!(fs::read_to_string(&header).unwrap(), "unrelated");
+    fs::write(&header, "verified").unwrap();
+    publish(root, &id, &prepared).unwrap();
+    assert!(installed(root, &id));
+    assert!(!pending.exists());
 }

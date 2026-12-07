@@ -1,15 +1,14 @@
 #include "pc_settings.h"
 
+#include "game/asset_file.h"
+#include "profile_rules.h"
 #include <algorithm>
 #include <charconv>
-#include <cmath>
 #include <fstream>
 #include <iomanip>
+#include <ranges>
 #include <set>
 #include <sstream>
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 #include "settings/runtime_settings.h"
 #include <rex/logging/log_category.h>
@@ -214,55 +213,36 @@ pc_values read_pc_settings() {
 bool validate_pc_settings(const pc_values& values) {
   if (values.size() != pc_settings().size() + 1)
     return false;
-  for (const auto& setting : pc_settings()) {
-    const auto it = values.find(setting.name);
+  std::istringstream rules(profile_rules);
+  std::string line;
+  while (std::getline(rules, line)) {
+    std::istringstream rule(line);
+    std::string name, kind;
+    if (!(rule >> name >> kind))
+      return false;
+    const auto it = values.find(name);
     if (it == values.end())
       return false;
-    if (setting.choices.empty()) {
-      float number = 0;
-      const auto& text = it->second;
-      const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), number);
-      if (error != std::errc{} || end != text.data() + text.size() || !std::isfinite(number) ||
-          number < setting.minimum || number > setting.maximum)
+    const auto& text = it->second;
+    if (kind == "bool") {
+      if (text != "true" && text != "false")
         return false;
-      if (setting.step >= 1) {
-        int integer;
-        const auto [last, result] =
-            std::from_chars(text.data(), text.data() + text.size(), integer);
-        if (result != std::errc{} || last != text.data() + text.size())
-          return false;
-      }
-    } else if (std::ranges::none_of(setting.choices, [&](const auto& choice) {
-                 return it->second == choice.value;
-               })) {
-      // Preserve custom window sizes and renderer values selected in advanced settings.
-      const std::string_view name = setting.name;
-      const auto& text = it->second;
-      int number = 0;
-      const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), number);
-      if (error != std::errc{} || end != text.data() + text.size())
+    } else if (kind == "choice") {
+      if (std::ranges::none_of(std::views::istream<std::string>(rule),
+                               [&](const auto& choice) { return choice == text; }))
         return false;
-      if (name == "window_width") {
-        if (number < 640 || number > 8192)
-          return false;
-      } else if (name == "resolution_scale") {
-        if (number < 1 || number > 8)
-          return false;
-      } else if (name == "anisotropic_override") {
-        if (number < -1 || number > 5)
-          return false;
-      } else
+    } else {
+      auto within_range = [&](auto number) {
+        decltype(number) low, high;
+        const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), number);
+        return error == std::errc{} && end == text.data() + text.size() && (rule >> low >> high) &&
+               number >= low && number <= high;
+      };
+      if (kind == "int" ? !within_range(0) : kind != "float" || !within_range(0.0f))
         return false;
     }
   }
-  const auto height = values.find("window_height");
-  if (height == values.end())
-    return false;
-  int number = 0;
-  const auto& text = height->second;
-  const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), number);
-  return error == std::errc{} && end == text.data() + text.size() && number >= 480 &&
-         number <= 8192;
+  return true;
 }
 
 bool save_pc_settings(const std::filesystem::path& path, const pc_values& values,
@@ -272,43 +252,19 @@ bool save_pc_settings(const std::filesystem::path& path, const pc_values& values
     return false;
   }
   try {
-    std::filesystem::create_directories(path.parent_path());
-    auto temporary = path;
-    temporary += ".tmp";
-    std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+    std::ostringstream file;
+    file.exceptions(std::ios::failbit | std::ios::badbit);
     file << "# Lollipop Chainsaw PC settings\n";
     for (const auto& [name, value] : values)
       file << name << " = " << std::quoted(value) << '\n';
-    file.close();
-    if (!file) {
-      error = "Could not save settings. Check that your user folder is writable.";
-      return false;
-    }
-#ifdef _WIN32
-    for (unsigned attempt = 0;; ++attempt) {
-      if (MoveFileExW(temporary.c_str(), path.c_str(),
-                      MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        error.clear();
-        return true;
-      }
-      const auto code = GetLastError();
-      // Windows also reports Access denied while a reader temporarily blocks replacement.
-      if (attempt == 9 || (code != ERROR_SHARING_VIOLATION && code != ERROR_LOCK_VIOLATION &&
-                           code != ERROR_ACCESS_DENIED)) {
-        REXLOG_ERROR("Could not replace PC settings (Windows error {}): {}", code, path.string());
-        error = "Could not save settings. Previous settings were kept. Check that your user "
-                "folder is writable and the settings file is not locked.";
-        return false;
-      }
-      Sleep(25);
-    }
-#else
-    std::filesystem::rename(temporary, path);
+    const auto text = file.view();
+    publish_file(path, {reinterpret_cast<const uint8_t*>(text.data()), text.size()});
     error.clear();
     return true;
-#endif
-  } catch (const std::exception&) {
-    error = "Could not save settings. Check that your user folder is writable.";
+  } catch (const std::exception& e) {
+    REXLOG_ERROR("Could not save PC settings: {}", e.what());
+    error = "Could not save settings. Previous settings were kept. Check that your user "
+            "folder is writable and the settings file is not locked.";
     return false;
   }
 }

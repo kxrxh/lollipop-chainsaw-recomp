@@ -5,6 +5,11 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+if(WIN32 AND CMAKE_GENERATOR MATCHES "Ninja")
+    # Keep object paths containing shell metacharacters out of cmd.exe commands.
+    set(CMAKE_NINJA_FORCE_RESPONSE_FILE ON)
+endif()
+
 find_package(rexglue 0.11.0 EXACT REQUIRED CONFIG)
 
 include(FetchContent)
@@ -21,14 +26,22 @@ set(LOLLIPOP_GAME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/game"
     CACHE PATH "Extracted supported game data")
 set(LOLLIPOP_GENERATED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/out/generated"
     CACHE PATH "Local ReXGlue codegen output")
+set(original_hash "a687f47d537b011600146c665e59f5d2b4d4243284799d84fee7da45cdd2df26")
+set(actual_hash "${original_hash}")
 if(EXISTS "${LOLLIPOP_GAME_DIR}/default.xex")
     file(SHA256 "${LOLLIPOP_GAME_DIR}/default.xex" actual_hash)
 endif()
 if(actual_hash STREQUAL "3af1746b8d8e42f8e964ab89c9aec2a7a387a0fca02fee068b1bb55a50dc86e7")
     add_compile_definitions(LOLLIPOP_JAPAN_PREMIUM)
-elseif(DEFINED actual_hash AND NOT actual_hash STREQUAL "a687f47d537b011600146c665e59f5d2b4d4243284799d84fee7da45cdd2df26")
+elseif(NOT actual_hash STREQUAL original_hash)
     message(FATAL_ERROR "Unsupported default.xex: ${actual_hash}")
 endif()
+set_property(SOURCE src/app/application.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    "LOLLIPOP_XEX_SHA256=\"${actual_hash}\"")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/settings/profile.txt)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/settings/profile.txt" profile)
+file(CONFIGURE OUTPUT profile_rules.h CONTENT
+    "#pragma once\nnamespace lollipop { inline constexpr char profile_rules[] = R\"profile(@profile@)profile\"; }\n" @ONLY)
 if(NOT EXISTS "${LOLLIPOP_GENERATED_DIR}/sources.cmake")
     message(FATAL_ERROR "Run rexglue codegen lollipop_manifest.toml first, or use python tools.py build")
 endif()
@@ -58,7 +71,7 @@ else()
     target_link_libraries(lollipop_host_sdk PUBLIC OpenSSL::Crypto)
     set(prompt_renderer PkgConfig::Cairo)
 endif()
-target_include_directories(lollipop_host_sdk PUBLIC src)
+target_include_directories(lollipop_host_sdk PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(lollipop_host_sdk PUBLIC rex::sdk rex::ui rex::filesystem rex::gpu rex::hid)
 
 add_library(lollipop_guest_hooks STATIC src/game/combat_timing.cpp src/game/timing_hooks.cpp
@@ -95,8 +108,9 @@ add_executable(lollipop WIN32
     src/ui/exit_flow.cpp
     src/ui/shader_loading.cpp)
 if(WIN32)
-    # CMake writes long runtime-staging commands to UTF-8 batch files.
-    add_custom_command(TARGET lollipop PRE_LINK COMMAND chcp.com 65001 VERBATIM)
+    # Select UTF-8 before CMake's staging batch changes to a Unicode build path.
+    add_custom_command(TARGET lollipop POST_BUILD COMMAND "$ENV{SystemRoot}/System32/chcp.com" 65001
+        WORKING_DIRECTORY "$ENV{SystemRoot}" VERBATIM)
     enable_language(RC)
     target_sources(lollipop PRIVATE assets/lollipop.rc assets/windows.manifest)
     set_property(SOURCE assets/lollipop.rc APPEND PROPERTY OBJECT_DEPENDS

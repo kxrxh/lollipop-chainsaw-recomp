@@ -31,13 +31,11 @@ pub struct Tools {
 }
 impl Tools {
     pub fn new(report: Reporter, log: &Path) -> Result<Self> {
-        if let Some(parent) = log.parent() {
-            fs::create_dir_all(parent)?;
-        }
+        files::atomic_write(log, b"")?;
         Ok(Self {
             report,
             env: BTreeMap::new(),
-            log: Arc::new(Mutex::new(fs::File::create(log)?)),
+            log: Arc::new(Mutex::new(fs::OpenOptions::new().append(true).open(log)?)),
         })
     }
     pub fn report(&self, activity: &str, status: &str, percent: i32) {
@@ -278,7 +276,9 @@ impl Tools {
         let folder = cache.join(format!("{name}-{}", &hash[..12]));
         let program = folder.join(&relative);
         files::no_links(&program)?;
-        if program.is_file() {
+        let direct = url.ends_with(".exe")
+            || (name == "Launcher" && url.ends_with(crate::releases::LAUNCHER_ASSET));
+        if program.is_file() && (!direct || files::hash_file(&program)? == hash) {
             self.report(name, "Using cached tools", 100);
             return Ok(program);
         }
@@ -299,9 +299,7 @@ impl Tools {
             "Extracting verified download",
             -1,
         );
-        if url.ends_with(".exe")
-            || (name == "Launcher" && url.ends_with(crate::releases::LAUNCHER_ASSET))
-        {
+        if direct {
             fs::copy(&download, stage.path().join(&relative))?;
         } else if [".zip", ".vsix", ".nupkg"]
             .iter()

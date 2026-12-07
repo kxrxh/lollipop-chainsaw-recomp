@@ -60,8 +60,13 @@ python tools.py run
 
 The importer keeps the source and refuses to overwrite `game/`. The build command
 selects the disc's manifest, generates C++, builds the game and runs CTest.
+The executable checks the disc hash at startup. If you switch editions, rebuild
+with the matching game directory before running the game.
 The SDK command fetches ReXGlue 0.11.0 at
-`a3e1d82678ca20d68d4837a8e9ee4652ff073745` and applies `patches/`.
+`a3e1d82678ca20d68d4837a8e9ee4652ff073745` and applies the ordered patches in
+[`patches/sdk.json`](../patches/sdk.json). Repeating the command checks overlapping
+patches in a temporary copy and applies missing patches to the SDK checkout.
+Packaging and the launcher use the same manifest to check required runtime files.
 
 ## Custom paths
 

@@ -47,6 +47,10 @@ endforeach()
 add_library(lollipop_header_check OBJECT ${header_checks})
 target_link_libraries(lollipop_header_check PRIVATE lollipop_host_sdk)
 
+add_executable(lollipop_game_settings_test tests/game_settings_test.cpp src/game/game_settings.cpp)
+target_link_libraries(lollipop_game_settings_test PRIVATE lollipop_host_sdk)
+add_test(NAME lollipop_game_settings COMMAND lollipop_game_settings_test)
+
 add_executable(lollipop_settings_test tests/pc_settings_test.cpp src/settings/pc_settings.cpp src/ui/menu_text.cpp)
 target_link_libraries(lollipop_settings_test PRIVATE lollipop_host_sdk)
 add_test(NAME lollipop_pc_settings COMMAND lollipop_settings_test
@@ -100,6 +104,7 @@ add_test(NAME lollipop_keyboard_controls COMMAND lollipop_keyboard_test
 add_test(NAME lollipop_input_identity
     COMMAND "${CMAKE_COMMAND}"
         "-DGAME_XEX=${LOLLIPOP_GAME_DIR}/default.xex"
+        "-DEXPECTED_HASH=${actual_hash}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/verify_input.cmake")
 
 add_executable(lollipop_main_menu_test tests/main_menu_test.cpp src/game/main_menu.cpp)

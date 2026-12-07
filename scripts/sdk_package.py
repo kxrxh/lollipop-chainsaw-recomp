@@ -1,31 +1,15 @@
-"""Pinned SDK identity and Windows runtime manifest."""
+"""Pinned SDK identity and shared player package manifest."""
 
 import hashlib
+import json
 from .build_tools import ROOT, sha256
 
-SDK_COMMIT = "a3e1d82678ca20d68d4837a8e9ee4652ff073745"
-SDK_PATCHES = (
-    "rexglue-fixes.patch", "rexglue-shader-precompile.patch", "rexglue-live-settings.patch",
-    "rexglue-input.patch", "rexglue-game.patch", "rexglue-unicode.patch",
-    "rexglue-shader-cancel.patch", "rexglue-readback-lifetime.patch",
-    "rexglue-descriptor-heaps.patch", "rexglue-dred.patch", "rexglue-dxbc-bounds.patch",
-    "rexglue-achievement-toast.patch",
-    "rexglue-native-pso-cache.patch",
-    "rexglue-shader-validation.patch",
-    "rexglue-shader-packets.patch",
-    "rexglue-memexport-ranges.patch",
-)
-RUNTIME = (
-    "rexapp.dll", "rexapu.dll", "rexapu-sdl3.dll", "rexbase.dll", "rexfilesystem.dll",
-    "rexgpu.dll", "rexgpu-xenos-d3d12.dll", "rexgpu-xenos-null.dll", "rexgpu-xenos-vulkan.dll",
-    "rexhid.dll", "rexhid-sdl3.dll", "rexhid-xinput.dll", "rexkernel.dll", "rexppc.dll",
-    "rexui.dll", "rexui-sdl3.dll", "rexxam.dll", "rexxbdm.dll", "SDL3.dll",
-)
-CPP_RUNTIME = (
-    "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "msvcp140_atomic_wait.dll",
-    "msvcp140_codecvt_ids.dll", "vcruntime140.dll", "vcruntime140_1.dll",
-    "vcruntime140_threads.dll", "vccorlib140.dll", "concrt140.dll",
-)
+SDK = json.loads((ROOT / "patches/sdk.json").read_text(encoding="utf-8"))
+SDK_COMMIT = SDK["commit"]
+SDK_PATCHES = SDK["patches"]
+RUNTIME = SDK["windows"]["runtime"]
+CPP_REQUIRED = SDK["windows"]["cpp_required"]
+CPP_RUNTIME = CPP_REQUIRED + SDK["windows"]["cpp_optional"]
 
 
 def sdk_identity(root=ROOT):

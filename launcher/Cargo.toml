@@ -1,6 +1,6 @@
 [package]
 name = "lollipop-launcher"
-version = "0.2.25"
+version = "0.2.26"
 edition = "2024"
 rust-version = "1.95"
 license = "BSD-3-Clause"
@@ -35,6 +35,7 @@ winreg = "0.55"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
 
 [build-dependencies]
+serde_json = "1"
 winresource = { version = "0.1", optional = true }
 slint-build = { version = "=1.19.1", optional = true }
 zip = { version = "2.4", default-features = false, features = ["deflate"] }

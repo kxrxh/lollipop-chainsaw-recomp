@@ -150,6 +150,22 @@ class ToolingTest(unittest.TestCase):
             sdk_build.apply_patches(source, patches)
         self.assertEqual(file.read_text(), "local edit\n")
 
+    def test_linux_sdk_requires_all_player_libraries(self):
+        sdk = self.root / "linux sdk"
+        for name in pack_sdk.LINUX_REQUIRED:
+            path = sdk / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("fixture")
+        (sdk / "lollipop-sdk.id").write_text(sdk_package.sdk_identity())
+        output = self.root / "linux.zip"
+        pack_sdk.package(sdk, output, linux=True)
+        for library in ("librexhid.so", "libSDL3.so.0"):
+            path = sdk / "lib" / library
+            path.unlink()
+            with self.assertRaisesRegex(RuntimeError, re.escape(library)):
+                pack_sdk.package(sdk, output, linux=True)
+            path.write_text("fixture")
+
     def sdk(self):
         sdk = self.root / "SDK [3]"
         for name in pack_sdk.REQUIRED:

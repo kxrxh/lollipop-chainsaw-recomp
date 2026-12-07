@@ -245,6 +245,7 @@ pub fn create(
     let timer = slint::Timer::default();
     let weak = window.as_weak();
     let tick_state = state.clone();
+    let mut page = window.get_page();
     timer.start(
         slint::TimerMode::Repeated,
         Duration::from_millis(100),
@@ -275,26 +276,9 @@ pub fn create(
                     .into(),
                 );
             }
-            if !window.get_busy() && !s.failure {
-                let primary = if !platform::GAME_AVAILABLE {
-                    "Coming soon"
-                } else if s.destination.as_ref().is_some_and(|p| game::ready(p)) {
-                    "Play"
-                } else if s.destination.as_ref().is_some_and(|p| game::can_update(p)) {
-                    "Repair game"
-                } else if window.get_page() == 1 {
-                    "Install game"
-                } else {
-                    "Set up game"
-                };
-                window.set_primary_label(primary.into());
-                window.set_primary_enabled(
-                    platform::GAME_AVAILABLE
-                        && (window.get_page() != 1
-                            || window.get_ready()
-                            || window.get_repairable()
-                            || (s.source.is_some() && s.destination.is_some())),
-                );
+            if !window.get_busy() && !s.failure && window.get_page() != page {
+                page = window.get_page();
+                pages::refresh_primary(&window, &s);
             }
         },
     );

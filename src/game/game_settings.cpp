@@ -193,6 +193,8 @@ void update_game_settings(game_bridge& guest) {
     std::lock_guard lock(state_mutex);
     engine_values = values;
   }
+  // Leave any commit made during this snapshot pending for the next tick.
+  const bool save = save_pending.exchange(false);
   std::array<int, 7> wanted{};
   for (size_t i = 0; i < wanted.size(); ++i) {
     const auto value = lollipop::settings::GetFlagByName(flags[i]);
@@ -201,21 +203,25 @@ void update_game_settings(game_bridge& guest) {
   constexpr const char* setters[] = {"ASHUS_SetGameBGMVolume",    "ASHUS_SetGameSeVolume",
                                      "ASHUS_SetSubTitleDisp",     "ASHUS_SetOptionMenuCameraMode",
                                      "ASHUS_SetPlayerAimingMode", "ASHUS_SetOptionMenuVibMode"};
+  bool applied = true;
   auto set = [&](size_t index, uint32_t a, uint32_t b = 0) {
     const auto path = std::string("AshGame.ASH_GFxOptionMenu.") + setters[index];
     const auto function = guest.find(path);
-    if (!function)
+    if (!function) {
+      applied = false;
       return;
+    }
     if (index < 2)
       guest.invoke(object, function, a);
     else if (index == 2)
-      guest.invoke_bools(object, function, path, "bSub", a != 0);
+      applied &= guest.invoke_bools(object, function, path, "bSub", a != 0);
     else if (index == 3)
-      guest.invoke_bools(object, function, path, "bUpDownRev", a != 0, "bLeftRightRev", b != 0);
+      applied &=
+          guest.invoke_bools(object, function, path, "bUpDownRev", a != 0, "bLeftRightRev", b != 0);
     else if (index == 4)
-      guest.invoke_bools(object, function, path, "bAimDir", a != 0);
+      applied &= guest.invoke_bools(object, function, path, "bAimDir", a != 0);
     else
-      guest.invoke_bools(object, function, path, "bVibfunction", a != 0);
+      applied &= guest.invoke_bools(object, function, path, "bVibfunction", a != 0);
   };
   for (size_t i = 0; i < 2; ++i)
     if (values[i] != wanted[i])
@@ -228,10 +234,12 @@ void update_game_settings(game_bridge& guest) {
     set(4, wanted[5]);
   if (values[6] != wanted[6])
     set(5, wanted[6]);
-  if (save_pending.exchange(false)) {
-    const auto close = guest.find("AshGame.ASH_GFxOptionMenu.OnClose");
+  if (save) {
+    const auto close = applied ? guest.find("AshGame.ASH_GFxOptionMenu.OnClose") : 0;
     if (close)
       guest.invoke(object, close);
+    else
+      save_pending.store(true);
   }
 }
 

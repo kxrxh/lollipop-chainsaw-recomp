@@ -54,45 +54,56 @@ pub(super) fn refresh_home(window: &MainWindow, state: &mut State) {
             )
             .unwrap_or(false),
     );
-    let (status, heading, description, primary) = if !platform::GAME_AVAILABLE {
+    let (status, heading, description) = if !platform::GAME_AVAILABLE {
         (
             "Game port pending",
             "Native game port pending",
             "Setup and play require the native game port.",
-            "Coming soon",
         )
     } else if ready {
         (
             "Ready to play",
             "Ready when you are.",
             "Jump back into San Romero.",
-            "Play",
         )
     } else if repair {
         (
             "Repair needed",
             "Finish your game setup",
             "Rebuild from your imported disc. Your saves are kept.",
-            "Repair game",
         )
     } else {
         (
             "Not installed",
             "Ready to get started?",
             "Install your Xbox 360 copy or locate an existing game.",
-            if window.get_page() == 1 {
-                "Install game"
-            } else {
-                "Set up game"
-            },
         )
     };
     window.set_status(status.into());
     window.set_heading(heading.into());
     window.set_description(description.into());
-    window.set_primary_label(primary.into());
     window.set_secondary_label("Locate game".into());
-    window.set_primary_enabled(platform::GAME_AVAILABLE);
+    refresh_primary(window, state);
+}
+
+pub(super) fn refresh_primary(window: &MainWindow, state: &State) {
+    let install = window.get_page() == 1 && !window.get_ready() && !window.get_repairable();
+    let label = if !platform::GAME_AVAILABLE {
+        "Coming soon"
+    } else if window.get_ready() {
+        "Play"
+    } else if window.get_repairable() {
+        "Repair game"
+    } else if install {
+        "Install game"
+    } else {
+        "Set up game"
+    };
+    window.set_primary_label(label.into());
+    window.set_primary_enabled(
+        platform::GAME_AVAILABLE
+            && (!install || state.source.is_some() && state.destination.is_some()),
+    );
 }
 
 pub(super) fn refresh_costumes(window: &MainWindow, state: &State) {

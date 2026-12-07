@@ -719,13 +719,7 @@ void cache_options_menu(const std::filesystem::path& game, const std::filesystem
       // An interrupted cache write can be rebuilt from the verified disc.
     }
   }
-  const auto temporary = temporary_asset_path(target);
-  std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
-  file.write(reinterpret_cast<const char*>(patched.data()), patched.size());
-  file.close();
-  if (!file)
-    throw std::runtime_error("Could not cache native Options");
-  std::filesystem::rename(temporary, target);
+  publish_file(target, patched);
 }
 
 std::vector<uint8_t> make_main_menu(std::span<const uint8_t> source, std::string_view language) {
@@ -791,18 +785,9 @@ void cache_main_menu(const std::filesystem::path& game, const std::filesystem::p
   }
   std::filesystem::create_directories(cache);
   const auto patched = make_main_menu(source, language);
-  auto publish = [](const std::filesystem::path& target, const char* data, size_t size) {
-    const auto temporary = temporary_asset_path(target);
-    std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
-    file.write(data, size);
-    file.close();
-    if (!file)
-      throw std::runtime_error("Could not cache native Quit Game menu");
-    std::filesystem::rename(temporary, target);
-  };
-  publish(path, reinterpret_cast<const char*>(patched.data()), patched.size());
+  publish_file(path, patched);
   const auto hashes = std::to_string(source_hash) + " " + std::string(language) + " " +
                       std::to_string(rex::HashXXH3(patched));
-  publish(stamp, hashes.data(), hashes.size());
+  publish_file(stamp, {reinterpret_cast<const uint8_t*>(hashes.data()), hashes.size()});
 }
 } // namespace lollipop

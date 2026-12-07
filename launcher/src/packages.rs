@@ -10,93 +10,6 @@ include!(concat!(env!("OUT_DIR"), "/payload.rs"));
 mod main_source;
 #[cfg(feature = "main-source")]
 pub use main_source::download_main_kit;
-pub const SDK_COMMIT: &str = "a3e1d82678ca20d68d4837a8e9ee4652ff073745";
-#[cfg(not(target_os = "linux"))]
-pub const RUNTIME: &[&str] = &[
-    "rexapp.dll",
-    "rexapu.dll",
-    "rexapu-sdl3.dll",
-    "rexbase.dll",
-    "rexfilesystem.dll",
-    "rexgpu.dll",
-    "rexgpu-xenos-d3d12.dll",
-    "rexgpu-xenos-null.dll",
-    "rexgpu-xenos-vulkan.dll",
-    "rexhid.dll",
-    "rexhid-sdl3.dll",
-    "rexhid-xinput.dll",
-    "rexkernel.dll",
-    "rexppc.dll",
-    "rexui.dll",
-    "rexui-sdl3.dll",
-    "rexxam.dll",
-    "rexxbdm.dll",
-    "SDL3.dll",
-];
-#[cfg(target_os = "linux")]
-pub const RUNTIME: &[&str] = &[
-    "librexapp.so",
-    "librexapu.so",
-    "librexapu-sdl3.so",
-    "librexbase.so",
-    "librexfilesystem.so",
-    "librexgpu.so",
-    "librexgpu-xenos-null.so",
-    "librexgpu-xenos-vulkan.so",
-    "librexhid.so",
-    "librexhid-sdl3.so",
-    "librexkernel.so",
-    "librexppc.so",
-    "librexui.so",
-    "librexui-sdl3.so",
-    "librexxam.so",
-    "librexxbdm.so",
-    "libSDL3.so.0",
-];
-pub const CPP_RUNTIME: &[&str] = &[
-    "msvcp140.dll",
-    "msvcp140_1.dll",
-    "msvcp140_2.dll",
-    "msvcp140_atomic_wait.dll",
-    "msvcp140_codecvt_ids.dll",
-    "vcruntime140.dll",
-    "vcruntime140_1.dll",
-    "vcruntime140_threads.dll",
-    "concrt140.dll",
-];
-#[cfg(not(target_os = "linux"))]
-const REQUIRED: &[&str] = &[
-    "lollipop-sdk.id",
-    "bin/rexglue.exe",
-    "bin/msvcp140.dll",
-    "bin/msvcp140_atomic_wait.dll",
-    "bin/vcruntime140.dll",
-    "bin/vcruntime140_1.dll",
-    "include/rex/app/title_app.h",
-    "include/renderdoc_app.h",
-    "lib/rexapp.lib",
-    "lib/rexfilesystem.lib",
-    "lib/rexgpu.lib",
-    "lib/rexhid.lib",
-    "lib/rexui.lib",
-    "lib/cmake/rexglue/rexglueConfig.cmake",
-    "lib/cmake/rexglue/rexglueTargets-release.cmake",
-    "lib/cmake/rexglue/rexglueModules-Release.cmake",
-    "cmake/SDL3Config.cmake",
-    "cmake/SDL3sharedTargets-release.cmake",
-    "licenses/rexglue/LICENSE",
-    "licenses/SOURCES.txt",
-];
-
-#[cfg(target_os = "linux")]
-const REQUIRED: &[&str] = &[
-    "lollipop-sdk.id",
-    "bin/rexglue",
-    "include/rex/app/title_app.h",
-    "lib/cmake/rexglue/rexglueConfig.cmake",
-    "licenses/rexglue/LICENSE",
-    "licenses/SOURCES.txt",
-];
 
 pub fn extract_kit(cache: &Path) -> Result<PathBuf> {
     let folder = cache.join(&files::hash(KIT)[..16]);
@@ -117,28 +30,15 @@ pub fn extract_kit(cache: &Path) -> Result<PathBuf> {
 
 pub fn sdk_identity(kit: &Path) -> Result<String> {
     let mut identity = SDK_COMMIT.to_owned();
-    for patch in [
-        "rexglue-fixes",
-        "rexglue-shader-precompile",
-        "rexglue-live-settings",
-        "rexglue-input",
-        "rexglue-game",
-        "rexglue-unicode",
-        "rexglue-shader-cancel",
-        "rexglue-readback-lifetime",
-        "rexglue-descriptor-heaps",
-        "rexglue-dred",
-        "rexglue-dxbc-bounds",
-        "rexglue-achievement-toast",
-        "rexglue-native-pso-cache",
-        "rexglue-shader-validation",
-        "rexglue-shader-packets",
-        "rexglue-memexport-ranges",
-    ] {
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(kit.join("patches/sdk.json"))?)?;
+    ensure!(
+        manifest["commit"] == SDK_COMMIT && manifest["patches"] == serde_json::json!(SDK_PATCHES),
+        "This source kit requires a different SDK revision or patch list."
+    );
+    for patch in SDK_PATCHES {
         identity.push('\n');
-        identity.push_str(&files::hash_file(
-            &kit.join(format!("patches/{patch}.patch")),
-        )?);
+        identity.push_str(&files::hash_file(&kit.join("patches").join(patch))?);
     }
     Ok(files::hash(identity.as_bytes())[..16].into())
 }
@@ -146,6 +46,10 @@ pub fn sdk_identity(kit: &Path) -> Result<String> {
 fn validate_sdk(path: &Path, identity: &str) -> Result<()> {
     ensure!(
         REQUIRED.iter().all(|name| path.join(name).is_file())
+            && (cfg!(target_os = "linux")
+                || CPP_REQUIRED
+                    .iter()
+                    .all(|name| path.join("bin").join(name).is_file()))
             && RUNTIME.iter().all(|name| path
                 .join(if cfg!(target_os = "linux") {
                     "lib"
@@ -219,18 +123,11 @@ pub fn install_compiler(tools: &Tools, cache: &Path) -> Result<PathBuf> {
 
 pub fn copy_runtime(source: &Path, destination: &Path) -> Result<()> {
     ensure!(
-        [
-            "msvcp140.dll",
-            "msvcp140_atomic_wait.dll",
-            "vcruntime140.dll",
-            "vcruntime140_1.dll"
-        ]
-        .iter()
-        .all(|name| source.join(name).is_file()),
+        CPP_REQUIRED.iter().all(|name| source.join(name).is_file()),
         "The C++ runtime files are incomplete. Retry to download the missing runtime package."
     );
     fs::create_dir_all(destination)?;
-    for name in CPP_RUNTIME {
+    for name in CPP_REQUIRED.iter().chain(CPP_OPTIONAL) {
         let file = source.join(name);
         if file.is_file() {
             fs::copy(file, destination.join(name))?;

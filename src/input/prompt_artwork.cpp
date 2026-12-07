@@ -617,23 +617,13 @@ bool cache_keyboard_prompts(std::span<const uint8_t> package,
     }
   }
   const auto packed = pack_keyboard_prompts(package);
-  auto publish = [&](const std::filesystem::path& target, const char* data, size_t size) {
-    const auto temporary = temporary_asset_path(target);
-    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-    out.write(data, size);
-    out.close();
-    if (!out)
-      throw std::runtime_error("Could not publish keyboard artwork cache");
-    std::filesystem::rename(temporary, target);
-  };
-  publish(path, reinterpret_cast<const char*>(packed.data()), packed.size());
+  publish_file(path, packed);
   const auto hashes = std::to_string(source_hash) + " " + std::to_string(rex::HashXXH3(packed));
-  publish(stamp, hashes.data(), hashes.size());
+  publish_file(stamp, {reinterpret_cast<const uint8_t*>(hashes.data()), hashes.size()});
   return false;
 }
 
-std::vector<uint8_t> make_keyboard_prompts(std::span<const uint8_t> startup,
-                                           bool controller) {
+prompt_packages make_prompt_packages(std::span<const uint8_t> startup) {
   constexpr std::array<uint8_t, 32> expected = {
       0x44, 0x19, 0x7b, 0x07, 0x5e, 0x3f, 0x8f, 0x98, 0x6f, 0x51, 0x99,
       0xb5, 0xe7, 0xbf, 0xfc, 0xa9, 0xb0, 0xa7, 0x1b, 0x2a, 0xb3, 0x8b,
@@ -671,13 +661,12 @@ std::vector<uint8_t> make_keyboard_prompts(std::span<const uint8_t> startup,
 #ifdef _WIN32
   gdiplus_session renderer;
 #endif
+  auto gamepad = package;
   for (const auto& p : startup_prompts(package)) {
-    if (controller)
-      upscale_controller_prompt(package, p);
-    else
-      paint_prompt(package, p);
+    upscale_controller_prompt(gamepad, p);
+    paint_prompt(package, p);
   }
-  return package;
+  return {std::move(package), std::move(gamepad)};
 }
 
 std::vector<prompt_variants> make_prompt_variants(
@@ -816,8 +805,8 @@ void install_game_ui_assets(rex::kernel::TitleRuntime& runtime,
     file.seekg(0);
     if (!file.read(reinterpret_cast<char*>(packed.data()), packed.size()))
       throw std::runtime_error("Could not read startup artwork");
-    const auto rendered = make_keyboard_prompts(packed);
-    auto variants = make_prompt_variants(rendered, make_keyboard_prompts(packed, true));
+    const auto [rendered, gamepad] = make_prompt_packages(packed);
+    auto variants = make_prompt_variants(rendered, gamepad);
     auto* input = REX_INTERFACE(rex::hid::IInputSystem);
     if (!input)
       throw std::runtime_error("Prompt switching needs the SDK input system");

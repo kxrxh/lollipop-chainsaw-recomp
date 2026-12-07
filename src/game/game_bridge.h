@@ -13,7 +13,7 @@ class TitleRuntime;
 
 namespace lollipop {
 
-// Scoped access on the engine tick thread; restores the caller's PPC context.
+// Scoped access on the calling guest thread; restores the caller's PPC context.
 class game_bridge {
 public:
   game_bridge(rex::kernel::TitleRuntime& runtime, PPCContext& context);
@@ -30,7 +30,7 @@ public:
   uint32_t invoke(uint32_t object, uint32_t function, uint32_t a = 0, uint32_t b = 0);
   bool install_costume_dlc(uint32_t manager, uint32_t function, const std::string& name,
                            const std::string& root);
-  void invoke_bools(uint32_t object, uint32_t function, const std::string& path, const char* first,
+  bool invoke_bools(uint32_t object, uint32_t function, const std::string& path, const char* first,
                     bool a, const char* second = nullptr, bool b = false);
   uint32_t property(uint32_t object, const std::string& name);
   bool boolean(uint32_t object, const std::string& name);
@@ -49,6 +49,7 @@ public:
   void consume_input();
 
 private:
+  uint32_t resolve_property(uint32_t object, const std::string& name, uint32_t* boolean_mask);
   uint32_t process(uint32_t object, uint32_t function);
   uint32_t string(uint32_t header, uint32_t text, const char* value);
   rex::kernel::TitleRuntime& runtime_;

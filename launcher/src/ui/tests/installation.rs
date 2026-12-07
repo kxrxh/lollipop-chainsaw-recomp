@@ -1,6 +1,38 @@
 use super::*;
 use crate::packages;
 
+#[test]
+fn primary_action_refreshes_a_changed_installation_before_dispatch() {
+    init_ui();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let controller = create(
+        root.join("launcher.exe"),
+        Some(root.join("location")),
+        false,
+    )
+    .unwrap();
+    controller.state.borrow_mut().destination = Some(root.into());
+    refresh_home(&controller.window, &mut controller.state.borrow_mut());
+    game::initialize(root).unwrap();
+    fs::create_dir_all(root.join("game/AshGame")).unwrap();
+    fs::create_dir_all(root.join("game/Engine")).unwrap();
+    fs::write(root.join("game/default.xex"), "fixture").unwrap();
+    pump(&controller);
+    assert!(!controller.window.get_repairable());
+    assert_eq!(
+        controller.window.get_primary_label().as_str(),
+        "Set up game"
+    );
+    controller.window.invoke_action("primary".into());
+    assert!(!controller.window.get_busy());
+    assert!(controller.window.get_repairable());
+    assert_eq!(
+        controller.window.get_primary_label().as_str(),
+        "Repair game"
+    );
+}
+
 fn pump(controller: &Controller) {
     i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
     slint::platform::update_timers_and_animations();

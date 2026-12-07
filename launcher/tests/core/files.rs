@@ -104,9 +104,11 @@ fn zip_paths_cannot_escape_on_any_host_os() {
 fn source_sync_keeps_unchanged_timestamps_and_removes_stale_sources() {
     let source = temp_dir();
     let target = temp_dir();
+    fs::create_dir_all(source.path().join("Engine/Config")).unwrap();
     fs::write(source.path().join("main.cpp"), "new").unwrap();
     fs::write(target.path().join("old.cpp"), "old").unwrap();
     files::sync_kit(source.path(), target.path()).unwrap();
+    assert!(target.path().join("Engine/Config").is_dir());
     let before = fs::metadata(target.path().join("main.cpp"))
         .unwrap()
         .modified()

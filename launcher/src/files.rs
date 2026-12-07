@@ -161,11 +161,15 @@ pub fn sync_kit(source: &Path, destination: &Path) -> Result<()> {
             !entry.file_type().is_symlink(),
             "Source kit contains a link."
         );
+        let target = destination.join(entry.path().strip_prefix(source)?);
+        no_links(&target)?;
+        if entry.file_type().is_dir() {
+            fs::create_dir_all(&target)?;
+            continue;
+        }
         if !entry.file_type().is_file() {
             continue;
         }
-        let target = destination.join(entry.path().strip_prefix(source)?);
-        no_links(&target)?;
         if target.is_file() && hash_file(entry.path())? == hash_file(&target)? {
             continue;
         }

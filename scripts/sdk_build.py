@@ -8,7 +8,7 @@ import tempfile
 import uuid
 from .build import default_sdk
 from .build_tools import ROOT, WINDOWS, get_build_tools, host_tag, run, write_if_changed
-from .sdk_package import SDK_COMMIT, SDK_PATCHES, sdk_identity
+from .sdk_package import CPP_REQUIRED, SDK_COMMIT, SDK_PATCHES, sdk_identity
 
 SUBMODULES = ("cli11", "libmspack", "FFmpeg", "tomlplusplus", "simde", "xxHash", "spdlog",
               "imgui", "sdl3", "tlsf", "excrypt", "glslang", "inja")
@@ -82,7 +82,7 @@ def main(args):
     run([tools.cmake, "--build", build, "--target", "install", "--parallel", str(args.jobs)], env=tools.env)
     if WINDOWS:
         runtime = Path(tools.env["VCTOOLSREDISTDIR"]) / "x64/Microsoft.VC143.CRT"
-        for name in ("msvcp140.dll", "msvcp140_atomic_wait.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
+        for name in CPP_REQUIRED:
             if not (runtime / name).is_file():
                 raise RuntimeError(f"Missing redistributable runtime: {name}")
         for file in runtime.glob("*.dll"):

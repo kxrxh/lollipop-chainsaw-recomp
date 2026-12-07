@@ -1,0 +1,28 @@
+lollipop_language choice INT DEU ESM ESN FRA ITA PTB RUS JPN
+lollipop_voice_language choice auto INT JPN
+window_width int 640 8192
+window_height int 480 8192
+fullscreen bool
+vsync bool
+present_letterbox bool
+resolution_scale int 1 8
+swap_post_effect choice none fxaa fxaa_extreme
+anisotropic_override int -1 5
+lollipop_shadow_resolution choice 0 256 512 1024
+lollipop_fps choice 30 60
+present_dither bool
+lollipop_film_grain bool
+lollipop_depth_of_field bool
+lollipop_vignette bool
+mnk_mouse bool
+mnk_sensitivity float 0.01 50
+vibration bool
+left_stick_deadzone_percentage float 0 1
+right_stick_deadzone_percentage float 0 1
+lollipop_music_volume int 0 10
+lollipop_sfx_volume int 0 10
+lollipop_subtitles bool
+audio_mute bool
+lollipop_camera_invert_y bool
+lollipop_camera_invert_x bool
+lollipop_manual_aim bool

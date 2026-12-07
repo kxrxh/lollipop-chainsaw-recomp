@@ -22,8 +22,8 @@ namespace settings = lollipop::settings;
 
 using lollipop::cache_keyboard_prompts;
 using lollipop::configure_keyboard_controls;
-using lollipop::make_keyboard_prompts;
 using lollipop::make_keyboard_title;
+using lollipop::make_prompt_packages;
 using lollipop::make_prompt_variants;
 using lollipop::select_prompt_artwork;
 
@@ -302,8 +302,7 @@ int main(int argc, char** argv) try {
   std::vector<uint8_t> bytes(294912);
   source.seekg(0);
   source.read(reinterpret_cast<char *>(bytes.data()), bytes.size());
-  auto artwork = make_keyboard_prompts(bytes);
-  const auto controller_artwork = make_keyboard_prompts(bytes, true);
+  auto [artwork, controller_artwork] = make_prompt_packages(bytes);
   std::array<std::vector<uint8_t>, 5> menu_pad, menu_keys;
   constexpr size_t settings_offsets[] = {0x198b24, 0x19cc85, 0x1ad209, 0x1b962c, 0x1a4f47};
   for (size_t i = 0; i < menu_pad.size(); ++i) {
@@ -376,7 +375,9 @@ int main(int argc, char** argv) try {
   check(artwork[a + 87] == 32 && artwork[a + 115] == 32,
         "Menu icons retain their original logical size");
   settings::SetFlagByName("keybind_lstick_down", "J");
-  const auto remapped = make_keyboard_prompts(bytes);
+  const auto [remapped, unchanged_gamepad] = make_prompt_packages(bytes);
+  check(unchanged_gamepad == controller_artwork,
+        "Remapping keyboard keys preserves gamepad artwork");
   auto same_icon = [&](size_t offset) {
     if (japanese)
       offset += 336;
@@ -478,7 +479,7 @@ int main(int argc, char** argv) try {
   bytes[200] ^= 1;
   bool rejected = false;
   try {
-    make_keyboard_prompts(bytes);
+    make_prompt_packages(bytes);
   } catch (const std::runtime_error &) {
     rejected = true;
   }

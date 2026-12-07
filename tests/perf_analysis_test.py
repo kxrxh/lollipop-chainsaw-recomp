@@ -3,8 +3,10 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from scripts.frames import measure
+from scripts.live_settings import check_frame_rate
 
 HEADER = "frame_time_us,draw_calls,command_buffer_stalls,pipeline_cache_misses,texture_cache_misses"
 
@@ -50,3 +52,26 @@ class FrameAnalysisTest(unittest.TestCase):
             measure(self.path)
         with self.assertRaisesRegex(ValueError, "Invalid frame window"):
             measure(self.path, start_host_us=2, end_host_us=1)
+
+    def test_phase_resumes_a_partial_row_without_reopening(self):
+        self.write("host_us," + HEADER, "1000,1000,0,0,0,0\n2000,10")
+
+        def finish(_):
+            with self.path.open("a", encoding="utf-8") as stream:
+                stream.write("00,0,0,0,0\n")
+
+        with patch("scripts.frames.time.sleep", side_effect=finish) as sleep:
+            result = measure(self.path, start_host_us=0, end_host_us=2000)
+        sleep.assert_called_once()
+        self.assertEqual((result["Samples"], result["TotalFrames"]), (2, 2))
+        self.assertEqual(result["MeanMs"], 1)
+
+    def test_live_cap_uses_fresh_frame_intervals(self):
+        for fps in (30, 60):
+            delta = round(1_000_000 / fps)
+            self.write("host_us," + HEADER, "100000,100000,0,0,0,0\n" +
+                       "".join(f"{500000 + i * delta},{delta},0,0,0,0\n" for i in range(1, fps + 2)))
+            with patch("scripts.live_settings.time.perf_counter_ns", return_value=0):
+                check_frame_rate(self.path, fps)
+                with self.assertRaisesRegex(RuntimeError, "measured"):
+                    check_frame_rate(self.path, 90 - fps)

@@ -1,4 +1,4 @@
-use crate::{platform, tools::Tools};
+use crate::{files, platform, tools::Tools};
 use anyhow::{Result, ensure};
 use std::{fs, path::Path, time::Instant};
 
@@ -10,14 +10,12 @@ pub(super) fn play_game(tools: &mut Tools, destination: &Path, shaders: bool) ->
         format!("--user_data_root={}", destination.join("user").display()),
         format!("--cache_root={}", cache.display()),
     ];
-    if !shaders {
-        let logs = destination.join("logs");
-        fs::create_dir_all(&logs)?;
-        args.push(format!(
-            "--log_file={}",
-            logs.join("lollipop.log").display()
-        ));
-    }
+    let log = if shaders {
+        cache.join("shader-precompile.log")
+    } else {
+        destination.join("logs").join("lollipop.log")
+    };
+    args.push(format!("--log_file={}", log.display()));
     if cfg!(windows) {
         args.extend([
             "--d3d12_pipeline_creation_threads=4".into(),
@@ -30,8 +28,7 @@ pub(super) fn play_game(tools: &mut Tools, destination: &Path, shaders: bool) ->
             build.join("shader-precompile-v1.ready").is_file(),
             "Update or rebuild this installation before preparing shaders."
         );
-        fs::create_dir_all(&cache)?;
-        fs::write(&report, "")?;
+        files::atomic_write(&report, b"")?;
         tools.report("Preparing shaders", "Checking shader cache…", -1);
         if build.join("shader-precompile-headless-v1.ready").is_file() {
             args.push("--ui.driver=none".into());
@@ -48,12 +45,9 @@ pub(super) fn play_game(tools: &mut Tools, destination: &Path, shaders: bool) ->
             "--store_shaders=true".into(),
             "--audio_mute=true".into(),
             format!("--lollipop_shader_progress={}", report.display()),
-            format!(
-                "--log_file={}",
-                cache.join("shader-precompile.log").display()
-            ),
         ]);
     }
+    files::atomic_write(&log, b"")?;
     let mut previous = String::new();
     let mut last = Instant::now();
     tools.run_polled(
@@ -122,10 +116,20 @@ mod tests {
                 fs::write(build.join("shader-precompile-headless-v1.ready"), "").unwrap();
             }
             let log = temp.path().join("launcher.log");
+            let save = destination.join("save");
+            fs::write(&save, "player save").unwrap();
+            let linked = if shaders {
+                "cache/shader-precompile-progress.txt"
+            } else {
+                "logs/lollipop.log"
+            };
+            fs::create_dir_all(destination.join(linked).parent().unwrap()).unwrap();
+            fs::hard_link(&save, destination.join(linked)).unwrap();
             let mut tools = Tools::new(std::sync::Arc::new(|_| {}), &log).unwrap();
             // Stop at process creation so the real launch command can be checked without game files.
             let error = play_game(&mut tools, &destination, shaders).unwrap_err();
             assert!(error.to_string().contains("Could not start"));
+            assert_eq!(fs::read_to_string(save).unwrap(), "player save");
             let command = fs::read_to_string(&log).unwrap();
             assert_eq!(command.matches("--log_file=").count(), 1);
             let game_log = destination.join("logs").join("lollipop.log");
