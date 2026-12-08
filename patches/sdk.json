@@ -16,7 +16,8 @@
     "rexglue-native-pso-cache.patch",
     "rexglue-shader-validation.patch",
     "rexglue-shader-packets.patch",
-    "rexglue-memexport-ranges.patch"
+    "rexglue-memexport-ranges.patch",
+    "rexglue-copy-export-readback.patch"
   ],
   "windows": {
     "runtime": [

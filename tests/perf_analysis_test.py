@@ -25,8 +25,18 @@ class FrameAnalysisTest(unittest.TestCase):
         result = measure(self.path, after_frame=1, last_frames=2)
         for key, value in {"TotalFrames": 4, "Samples": 2, "MeanMs": 35, "P99Ms": 40, "GPUWaits": 5, "PipelineMisses": 1}.items():
             self.assertEqual(result[key], value, key)
-        for key in ("MeanGPUFenceWaitMs", "MaxTextureCacheMB", "TextureEvictions", "NoEffectDrawsSkipped"):
+        for key in ("MeanGPUFenceWaitMs", "MaxTextureCacheMB", "TextureEvictions", "NoEffectDrawsSkipped",
+                    "CopyExports", "CpuMirroredCopyExports", "MemexportReadbacks", "MemexportReadbackMiB"):
             self.assertIsNone(result[key])
+
+    def test_memexport_copies_and_synchronous_readbacks(self):
+        self.write(HEADER + ",copy_export_draws,copy_export_cpu_mirrors,memexport_readbacks,memexport_readback_bytes,memexport_sync_us",
+                   "20000,100,1,0,0,80,79,1,4096,3000\n30000,200,2,0,0,160,158,2,8192,7000\n")
+        result = measure(self.path)
+        for key, value in {"CopyExports": 240, "CpuMirroredCopyExports": 237,
+                           "MemexportReadbacks": 3, "MemexportReadbackMiB": 0.012,
+                           "MeanMemexportFenceWaitMs": 5}.items():
+            self.assertEqual(result[key], value, key)
 
     def test_optional_counters(self):
         self.write(HEADER + ",command_buffer_wait_us,texture_cache_memory_mb,texture_cache_evictions,draw_calls_skipped_no_effect",

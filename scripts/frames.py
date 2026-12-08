@@ -82,7 +82,11 @@ def measure(path, after_frame=0, last_frames=600, start_host_us=None, end_host_u
               "PromptHashBytes": optional("prompt_hash_bytes", sum),
               "PromptReplacements": optional("prompt_replacements", sum),
               "MeanPromptMatchMs": optional("prompt_match_ns", statistics.mean, 1000000, 4),
-              "MeanMemexportFenceWaitMs": optional("memexport_sync_us", statistics.mean, 1000, 3)}
+              "MeanMemexportFenceWaitMs": optional("memexport_sync_us", statistics.mean, 1000, 3),
+              "CopyExports": optional("copy_export_draws", sum),
+              "CpuMirroredCopyExports": optional("copy_export_cpu_mirrors", sum),
+              "MemexportReadbacks": optional("memexport_readbacks", sum),
+              "MemexportReadbackMiB": optional("memexport_readback_bytes", sum, 1024 * 1024, 3)}
     return result
 
 

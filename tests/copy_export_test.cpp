@@ -56,6 +56,17 @@ int main() {
     return 5;
   words[std::to_underlying(Register::VGT_INDX_OFFSET)] = 0;
 
+  // A streaming draw writes 4 KiB even when its export stream covers 16 MiB.
+  const auto stream = words[c + 27];
+  words[c + 27] = 0x4b200000;
+  words[std::to_underlying(Register::VGT_INDX_OFFSET)] = 64;
+  const auto chunk = gpu::GetLollipopCopyExport(std::bit_cast<RegisterFile>(words), 64, 0x05ad5400,
+                                                16 * 1024 * 1024);
+  if (!chunk || chunk->destination != full->destination + 4096 || chunk->length != 4096)
+    return 8;
+  words[c + 27] = stream;
+  words[std::to_underlying(Register::VGT_INDX_OFFSET)] = 0;
+
   words[fetch] = 0x1fffe003;
   if (!matches(128))
     return 6;

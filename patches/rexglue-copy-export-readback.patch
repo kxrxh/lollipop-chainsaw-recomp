@@ -1,0 +1,86 @@
+diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/command_processor.cpp
+--- a/src/gpu/xenos/d3d12/command_processor.cpp
++++ b/src/gpu/xenos/d3d12/command_processor.cpp
+@@ -2503,6 +2503,22 @@
+   if (memexport_used_pixel) {
+     draw_state::AddMemExportRanges(regs, *pixel_shader, memexport_ranges_);
+   }
++  const bool readback_enabled = IsReadbackMemexportEnabled();
++  std::optional<CpuCopyRange> copy;
++  if (readback_enabled && vertex_shader->GetUcodeDataHash() == 0x896985CCFAF3C47Aull &&
++      !pixel_shader && !index_buffer_info && primitive_type == xenos::PrimitiveType::kPointList &&
++      primitive_processing_result.index_buffer_type ==
++          PrimitiveProcessor::ProcessedIndexBufferType::kNone &&
++      primitive_processing_result.host_draw_vertex_count == index_count &&
++      pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) != nullptr &&
++      memexport_ranges_.size() == 1) {
++    const auto& range = memexport_ranges_.front();
++    copy = GetLollipopCopyExport(regs, index_count, range.base_address_dwords, range.size_bytes);
++  }
++  // The copy shader writes only this draw's chunk, not the entire stream allocation.
++  if (copy) {
++    memexport_ranges_.front() = draw_state::MemExportRange(copy->destination >> 2, copy->length);
++  }
+   for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+     if (!shared_memory_->RequestRange(memexport_range.base_address_dwords << 2,
+                                       memexport_range.size_bytes)) {
+@@ -2681,21 +2697,15 @@
+ 
+   if (memexport_used) {
+     shared_memory_->MarkUAVWritesCommitNeeded();
+-    const bool readback_enabled = IsReadbackMemexportEnabled();
+-    std::optional<CpuCopyRange> copy;
+-    if (readback_enabled && vertex_shader->GetUcodeDataHash() == 0x896985CCFAF3C47Aull &&
+-        !pixel_shader && !index_buffer_info && primitive_type == xenos::PrimitiveType::kPointList &&
+-        primitive_processing_result.index_buffer_type ==
+-            PrimitiveProcessor::ProcessedIndexBufferType::kNone &&
+-        primitive_processing_result.host_draw_vertex_count == index_count &&
+-        pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) != nullptr &&
+-        memexport_ranges_.size() == 1) {
+-      const auto& range = memexport_ranges_.front();
+-      copy = GetLollipopCopyExport(regs, index_count, range.base_address_dwords, range.size_bytes);
+-    }
+     // Check the source before marking the destination: both can share an allocation or page.
+     const bool mirrored = copy && shared_memory_->TryMirrorCpuBackedCopy(
+                                       copy->source, copy->destination, copy->length);
++    if (copy) {
++      REX_PERF_INC("copy_export_draws");
++    }
++    if (mirrored) {
++      REX_PERF_INC("copy_export_cpu_mirrors");
++    }
+     // Invalidate textures in memexported memory and watch for changes.
+     if (copy) {
+       shared_memory_->RangeWrittenByGPU(copy->destination, copy->length);
+@@ -2733,6 +2743,8 @@
+     return true;
+   }
+ 
++  REX_PERF_INC("memexport_readbacks");
++  REX_PERF_ADD("memexport_readback_bytes", total_size);
+   ID3D12Resource* readback_buffer = RequestReadbackBuffer(total_size);
+   if (!readback_buffer) {
+     return true;
+diff --git a/src/gpu/xenos/xenos_counters.h b/src/gpu/xenos/xenos_counters.h
+--- a/src/gpu/xenos/xenos_counters.h
++++ b/src/gpu/xenos/xenos_counters.h
+@@ -22,7 +22,7 @@
+  * the table logs a warning and is left out.
+  */
+ inline void RegisterXenosCounters() {
+-  constexpr std::array<const char*, 12> kNames = {
++  constexpr std::array<const char*, 16> kNames = {
+       "draw_calls",
+       "command_buffer_stalls",
+       "vertices_processed",
+@@ -35,6 +35,10 @@
+       "draw_calls_skipped_no_effect",
+       "host_us",
+       "memexport_sync_us",
++      "copy_export_draws",
++      "copy_export_cpu_mirrors",
++      "memexport_readbacks",
++      "memexport_readback_bytes",
+   };
+   if (auto counter =
+           platform::RegisterCounter("texture_cache_memory_mb", platform::CounterType::kGauge);

@@ -99,6 +99,12 @@ with a fresh cache and normal rendering.
 For frame timing, launch with `--perf_log_csv=out/frames.csv`, then run
 `python tools.py frames out/frames.csv --target-fps 60`.
 The CSV measures guest swap intervals. Keep loading and frame captures out of comparisons.
+On D3D12, `copy_export_draws` counts recognized memory-copy draws and
+`copy_export_cpu_mirrors` counts copies that avoid GPU readback. The synchronous
+fallback records `memexport_readbacks`, `memexport_readback_bytes` and
+`memexport_sync_us`. Use these together: a high draw count alone does not establish
+a GPU readback stall. Recognized copies read back only the chunk written by that
+draw, preserving the full-range fallback for other shaders.
 The tool streams complete rows and keeps the last 600 by default. Use
 `--start-host-us` and `--end-host-us` to select whole intervals within a time
 window. The reader waits up to five seconds for an unfinished window.
