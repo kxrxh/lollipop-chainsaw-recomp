@@ -1,10 +1,12 @@
 #pragma once
 
-#include <array>
 #include <atomic>
+#include <memory>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <thread>
+#include <vector>
 
 #include <imgui.h>
 #include <rex/app/app.h>
@@ -17,9 +19,10 @@
 
 class input_fixture final : public rex::app::App {
 public:
-  explicit input_fixture(const char* name, bool ui = false) : App(name) {
+  explicit input_fixture(const char* name, bool ui = false, const std::string& driver = "test-pad")
+      : App(name), ui_(ui) {
     const std::string args[] = {ui ? "--ui.driver=test-window" : "--ui.driver=none",
-                                "--apu.driver=none", "--hid.drivers=test-pad"};
+                                "--apu.driver=none", "--hid.drivers=" + driver};
     if (auto result = Init(rex::CLIArgList::Parse(args)); !result) {
       Shutdown();
       throw std::runtime_error(result.error().message);
@@ -77,6 +80,9 @@ public:
   test_pad& pad() { return *active_pad_; }
 
 private:
+  rex::AppSysRequirements GetRequirements() const override { return {.input = true, .ui = ui_}; }
+
+  bool ui_;
   static inline test_pad* active_pad_ = nullptr;
   static std::unique_ptr<rex::IDriver> create_pad() {
     auto pad = std::make_unique<test_pad>();
@@ -124,7 +130,7 @@ private:
       return std::vector<std::filesystem::path>{};
     }
     std::vector<rex::ui::Monitor> GetDisplays() override { return {}; }
-    std::vector<rex::ui::HostLocale> GetPreferredLocales() override { return {}; }
+    std::vector<rex::platform::HostLocale> GetPreferredLocales() override { return {}; }
     std::string GetClipboardText() override { return {}; }
     void SetClipboardText(std::string_view) override {}
   };
@@ -133,6 +139,7 @@ private:
 
   class pad_module final : public rex::IModule, public rex::IDriverModule {
   public:
+    REX_MODULE_SERVES(rex::IDriverModule)
     std::string_view GetName() const override { return "test_pad"; }
     rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
     void Disconnect() override {}

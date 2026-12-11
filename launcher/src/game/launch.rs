@@ -1,25 +1,50 @@
-use crate::{files, platform, tools::Tools};
+use crate::{files, platform, settings, tools::Tools};
 use anyhow::{Result, ensure};
 use std::{fs, path::Path, time::Instant};
+
+// RecompLauncher offers a static list across discs. Override unavailable choices
+// for this launch only, so the profile still works with a different edition.
+fn language_overrides(destination: &Path) -> Vec<String> {
+    let Ok(profile) = settings::Settings::load(destination) else {
+        return Vec::new();
+    };
+    let mut args = Vec::new();
+    for field in settings::FIELDS {
+        if settings::available(Some(destination), field.name, &profile.values[field.name]) {
+            continue;
+        }
+        if let Some((fallback, _)) = field
+            .choices
+            .iter()
+            .find(|(value, _)| settings::available(Some(destination), field.name, value))
+        {
+            args.push(format!("--{}={fallback}", field.name.replacen('_', ".", 1)));
+        }
+    }
+    args
+}
 
 pub(super) fn play_game(tools: &mut Tools, destination: &Path, shaders: bool) -> Result<()> {
     let build = platform::build_directory(destination);
     let cache = destination.join("cache");
     let mut args = vec![
-        format!("--game_data_root={}", destination.join("game").display()),
-        format!("--user_data_root={}", destination.join("user").display()),
-        format!("--cache_root={}", cache.display()),
+        format!("--title.game_root={}", destination.join("game").display()),
+        format!("--app.user_root={}", destination.join("user").display()),
+        format!("--app.cache_root={}", cache.display()),
     ];
     let log = if shaders {
         cache.join("shader-precompile.log")
     } else {
         destination.join("logs").join("lollipop.log")
     };
-    args.push(format!("--log_file={}", log.display()));
+    args.push(format!("--log.file_name={}", log.display()));
+    if !shaders && platform::managed() {
+        args.extend(language_overrides(destination));
+    }
     if cfg!(windows) {
         args.extend([
-            "--d3d12_pipeline_creation_threads=4".into(),
-            "--render_target_path_d3d12=rov".into(),
+            "--gpu.d3d12.pipeline_creation_threads=4".into(),
+            "--gpu.d3d12.render_target_path=rov".into(),
         ]);
     }
     let report = cache.join("shader-precompile-progress.txt");
@@ -38,13 +63,16 @@ pub(super) fn play_game(tools: &mut Tools, destination: &Path, shaders: bool) ->
             tools
                 .env
                 .insert("SDL_VIDEO_DRIVER".into(), "offscreen".into());
-            args.extend(["--window_hidden=true".into(), "--fullscreen=false".into()]);
+            args.extend([
+                "--lollipop.window_hidden=true".into(),
+                "--ui.fullscreen=false".into(),
+            ]);
         }
         args.extend([
-            "--lollipop_precompile_only=true".into(),
-            "--store_shaders=true".into(),
-            "--audio_mute=true".into(),
-            format!("--lollipop_shader_progress={}", report.display()),
+            "--lollipop.precompile_only=true".into(),
+            "--gpu.xenos.store_shaders=true".into(),
+            "--apu.mute=true".into(),
+            format!("--lollipop.shader_progress={}", report.display()),
         ]);
     }
     files::atomic_write(&log, b"")?;
@@ -105,6 +133,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn managed_launch_falls_back_only_for_missing_languages() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let cooked = root.join("game/AshGame/CookedXbox360");
+        fs::create_dir_all(&cooked).unwrap();
+        fs::write(cooked.join("Coalesced_INT.bin"), "").unwrap();
+        fs::create_dir(root.join("user")).unwrap();
+        let profile = root.join("user/pc-settings.toml");
+        let text = "lollipop_language = \"JPN\"\nlollipop_voice_language = \"JPN\"\n";
+        fs::write(&profile, text).unwrap();
+        assert_eq!(
+            language_overrides(root),
+            ["--lollipop.language=INT", "--lollipop.voice_language=auto"]
+        );
+        fs::write(cooked.join("voiceresource_LOC_JPN.xxx"), "").unwrap();
+        assert_eq!(language_overrides(root), ["--lollipop.language=INT"]);
+        fs::write(cooked.join("Coalesced_JPN.bin"), "").unwrap();
+        assert!(language_overrides(root).is_empty());
+        assert_eq!(fs::read_to_string(profile).unwrap(), text);
+    }
+
+    #[test]
     fn shader_preparation_uses_the_installed_builds_ui_capability() {
         for (shaders, headless) in [(true, false), (true, true), (false, true)] {
             let temp = tempfile::tempdir().unwrap();
@@ -131,15 +181,18 @@ mod tests {
             assert!(error.to_string().contains("Could not start"));
             assert_eq!(fs::read_to_string(save).unwrap(), "player save");
             let command = fs::read_to_string(&log).unwrap();
-            assert_eq!(command.matches("--log_file=").count(), 1);
+            assert_eq!(command.matches("--log.file_name=").count(), 1);
             let game_log = destination.join("logs").join("lollipop.log");
             let shader_log = destination.join("cache").join("shader-precompile.log");
             let expected_log = if shaders { &shader_log } else { &game_log };
-            let log_argument = format!("--log_file={}", expected_log.display());
+            let log_argument = format!("--log.file_name={}", expected_log.display());
             assert!(command.contains(&format!("{log_argument:?}")));
             assert_eq!(game_log.parent().unwrap().is_dir(), !shaders);
             assert_eq!(command.contains("--ui.driver=none"), shaders && headless);
-            assert_eq!(command.contains("--fullscreen=false"), shaders && !headless);
+            assert_eq!(
+                command.contains("--ui.fullscreen=false"),
+                shaders && !headless
+            );
             #[cfg(windows)]
             assert_eq!(
                 tools
@@ -149,12 +202,12 @@ mod tests {
                 (shaders && !headless).then_some(std::ffi::OsStr::new("offscreen"))
             );
             assert_eq!(
-                command.contains("--window_hidden=true"),
+                command.contains("--lollipop.window_hidden=true"),
                 shaders && !headless
             );
-            assert_eq!(command.contains("--lollipop_precompile_only=true"), shaders);
-            assert_eq!(command.contains("--store_shaders=true"), shaders);
-            assert_eq!(command.contains("--audio_mute=true"), shaders);
+            assert_eq!(command.contains("--lollipop.precompile_only=true"), shaders);
+            assert_eq!(command.contains("--gpu.xenos.store_shaders=true"), shaders);
+            assert_eq!(command.contains("--apu.mute=true"), shaders);
         }
     }
 }

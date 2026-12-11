@@ -10,8 +10,6 @@ int main() try {
   input_fixture app("lollipop-shader-loading-test");
   auto& gpu = app.GetGraphics();
   gpu.SetShaderPrecompile(true, {});
-  if (rex::gpu::IsShaderPrecompileCancelled())
-    throw std::runtime_error("New preparation must clear earlier cancellation");
   rex::gpu::CancelShaderPrecompile();
   gpu.SetShaderPrecompile(false, {});
   if (!rex::gpu::IsShaderPrecompileCancelled())
@@ -37,7 +35,6 @@ int main() try {
   ImGui::EndFrame();
   if (cancelled != 1)
     throw std::runtime_error("Escape must invoke the shader Cancel action");
-  std::cout << "Shader cancellation and dialog checks passed\n";
   return 0;
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';

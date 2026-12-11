@@ -60,10 +60,9 @@ void advance_movie(PPCContext& ctx, uint8_t* base) {
       read(native_movie + 92) != movie.player ||
       read(native_movie + 52) != view)
     return;
-  auto* dispatcher = &runtime->GetFunctionDispatcher();
   const auto vtable = read(movie.player);
   const auto getter = read(vtable + 328), setter = read(vtable + 348);
-  if (!dispatcher->GetFunction(getter) || !dispatcher->GetFunction(setter))
+  if (!runtime->FindFunction(getter) || !runtime->FindFunction(setter))
     return;
 
   lollipop::game_bridge guest(*runtime, ctx);

@@ -574,35 +574,34 @@ std::vector<uint8_t> pack_keyboard_prompts(std::span<const uint8_t> package) {
   result.resize((result.size() + 32767) & ~size_t(32767));
   return result;
 }
-void mount_game_ui_assets(rex::filesystem::IFileSystem& files, const std::filesystem::path& game,
-                          const std::filesystem::path& cache, const subtitle_files& subtitles) {
-  rex::filesystem::MountEntry mount{.path = "\\Device\\LollipopGame", .source = game};
-  mount.replacements.assign(subtitles.begin(), subtitles.end());
-  for (const auto& entry : std::filesystem::directory_iterator(cache)) {
-    if (!entry.is_regular_file())
-      continue;
-    const auto name = entry.path().filename().string();
-    const auto prefix = name.starts_with("Xbox360TOC") ? "AshGame\\" : "AshGame\\CookedXbox360\\";
-    if (std::filesystem::is_regular_file(
-            game / "AshGame" / (name.starts_with("Xbox360TOC") ? "" : "CookedXbox360") / name))
-      mount.replacements.emplace_back(prefix + name, entry.path());
+void mount_game_ui_assets(rex::filesystem::IFileSystem& files, const std::filesystem::path& overlay,
+                          const subtitle_files& subtitles) {
+  // The guest opens captions by the voice bank's filename, even with separate text settings.
+  for (const auto& [guest, source] : subtitles) {
+    const auto target = overlay / "AshGame/Movies" / guest.substr(guest.find_last_of('\\') + 1);
+    std::ifstream input(source, std::ios::binary | std::ios::ate);
+    input.exceptions(std::ios::badbit | std::ios::failbit);
+    std::vector<uint8_t> bytes(static_cast<size_t>(input.tellg()));
+    input.seekg(0);
+    input.read(reinterpret_cast<char*>(bytes.data()), bytes.size());
+#ifdef _WIN32
+    // Older caches copied the disc's read-only attribute. Never change a linked source.
+    namespace fs = std::filesystem;
+    const auto status = fs::symlink_status(target);
+    if (fs::is_regular_file(status) &&
+        (status.permissions() & fs::perms::owner_write) == fs::perms::none &&
+        fs::hard_link_count(target) == 1 && !fs::equivalent(source, target))
+      fs::permissions(target, fs::perms::owner_write, fs::perm_options::add);
+#endif
+    publish_file(target, bytes);
   }
-  auto check = [](auto result) {
-    if (!result)
-      throw std::runtime_error(result.error().GetDescription());
-  };
-  check(files.Mount(mount));
-  for (const auto link : {"game:", "d:"}) {
-    if (files.FindLink(link))
-      check(files.Unlink(link));
-    check(files.Link(link, mount.path));
-  }
+  if (auto result = files.AddVFSOverlay("game:", {.path = overlay}); !result)
+    throw std::runtime_error(result.error().GetDescription());
 }
 
-bool cache_keyboard_prompts(std::span<const uint8_t> package,
-                            const std::filesystem::path& directory) {
-  const auto path = directory / "Startup.xxx";
-  const auto stamp = directory / "Startup.lzx-v1";
+bool cache_keyboard_prompts(std::span<const uint8_t> package, const std::filesystem::path& cache) {
+  const auto path = ui_packages(cache) / "Startup.xxx";
+  const auto stamp = cache / "Startup.lzx-v1";
   const auto source_hash = rex::HashXXH3(package);
   uint64_t saved_source{}, saved_packed{};
   if (std::ifstream(stamp) >> saved_source >> saved_packed && saved_source == source_hash) {
@@ -788,9 +787,17 @@ std::vector<uint8_t> make_keyboard_title(std::span<const uint8_t> coalesced) {
 
 void install_game_ui_assets(rex::kernel::TitleRuntime& runtime,
                             const std::filesystem::path& game_root,
-                            const std::filesystem::path& cache_root, const subtitle_files& subtitles) {
+                            const std::filesystem::path& cache_root,
+                            const subtitle_files& subtitles) {
   const auto language = settings::GetFlagByName("lollipop_language");
-  auto directory = cache_root / "main-menu" / language;
+  const auto voice = settings::GetFlagByName("lollipop_voice_language");
+  // Keep different discs, prompt sets and caption mappings in separate read-only layers.
+#ifdef LOLLIPOP_JAPAN_PREMIUM
+  const auto root = cache_root / "ui-japan" / language / voice;
+#else
+  const auto root = cache_root / "ui" / language / voice;
+#endif
+  auto cache = root / "gamepad";
   using namespace rex::platform;
   static const auto prompt_replacements = RegisterCounter("prompt_replacements").value();
   static const auto prompt_hash_bytes = RegisterCounter("prompt_hash_bytes").value();
@@ -831,10 +838,9 @@ void install_game_ui_assets(rex::kernel::TitleRuntime& runtime,
             IncrementCounter(prompt_replacements);
           return replacement;
         });
-    directory = cache_root / "keyboard-prompts" / std::to_string(rex::HashXXH3(rendered)) / language;
-    std::filesystem::create_directories(directory);
+    cache = root / std::to_string(rex::HashXXH3(rendered));
     const auto cache_start = std::chrono::steady_clock::now();
-    const bool reused = cache_keyboard_prompts(rendered, directory);
+    const bool reused = cache_keyboard_prompts(rendered, cache);
     REXLOG_INFO("Keyboard prompt package {} in {} ms", reused ? "reused" : "built",
                 std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - cache_start)
@@ -851,22 +857,25 @@ void install_game_ui_assets(rex::kernel::TitleRuntime& runtime,
       if (!config.read(reinterpret_cast<char*>(original.data()), original.size()))
         throw std::runtime_error("Could not read title localization");
       const auto localized = make_keyboard_title(original);
-      std::ofstream title(directory / entry.path().filename(), std::ios::binary | std::ios::trunc);
+      std::ofstream title(ui_packages(cache) / entry.path().filename(),
+                          std::ios::binary | std::ios::trunc);
       title.write(reinterpret_cast<const char*>(localized.data()), localized.size());
       title.close();
       if (!title)
         throw std::runtime_error("Could not cache keyboard title prompt");
     }
   }
-  cache_main_menu(game_root, directory, language);
-  cache_options_menu(game_root, directory);
+  cache_main_menu(game_root, cache, language);
+  cache_options_menu(game_root, cache);
+  const auto overlay = cache / "overlay";
+  const auto directory = ui_packages(cache);
   // The async loader trusts TOC sizes instead of querying the overridden files.
   for (const auto& entry : std::filesystem::directory_iterator(game_root / "AshGame")) {
     const auto filename = entry.path().filename().string();
     if (!filename.starts_with("Xbox360TOC") || entry.path().extension() != ".txt")
       continue;
     std::ifstream input(entry.path());
-    std::ofstream toc(directory / entry.path().filename(), std::ios::trunc);
+    std::ofstream toc(overlay / "AshGame" / entry.path().filename(), std::ios::trunc);
     if (!input || !toc)
       throw std::runtime_error("Could not prepare game UI asset TOC");
     std::string line;
@@ -887,7 +896,7 @@ void install_game_ui_assets(rex::kernel::TitleRuntime& runtime,
     if (!input.eof() || !toc)
       throw std::runtime_error("Could not cache game UI asset TOC");
   }
-  mount_game_ui_assets(runtime.GetFileSystem(), game_root, directory, subtitles);
+  mount_game_ui_assets(runtime.GetFileSystem(), overlay, subtitles);
 }
 
 } // namespace lollipop

@@ -86,23 +86,8 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("source.zip");
         let valid = "a".repeat(40);
-        for comment in [valid.as_str(), "main", "../main", ""] {
-            let mut archive = zip::ZipWriter::new(fs::File::create(&path).unwrap());
-            archive.set_comment(comment);
-            archive.finish().unwrap();
-            let result = archive_commit(&path);
-            if comment == valid {
-                assert_eq!(result.unwrap(), valid);
-            } else {
-                assert!(result.is_err());
-            }
-        }
-    }
-
-    #[test]
-    fn commit_cannot_escape_source_cache() {
-        assert!(validate_commit(&"a".repeat(40)).is_ok());
-        for value in [
+        for comment in [
+            valid.as_str(),
             "",
             "main",
             "../main",
@@ -110,7 +95,15 @@ mod tests {
             &"A".repeat(40),
             &"/".repeat(40),
         ] {
-            assert!(validate_commit(value).is_err(), "{value}");
+            let mut archive = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+            archive.set_comment(comment);
+            archive.finish().unwrap();
+            let result = archive_commit(&path);
+            if comment == valid {
+                assert_eq!(result.unwrap(), valid);
+            } else {
+                assert!(result.is_err(), "{comment}");
+            }
         }
     }
 

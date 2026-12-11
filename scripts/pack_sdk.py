@@ -60,6 +60,7 @@ def package(sdk, output, linux=False):
     files = []
     if linux:
         binaries = {"bin/rexglue"}
+    binaries.update(("bin/rexglue-COPYING.txt", "bin/rexglue-NOTICE.txt"))
     for path in regular_files(sdk, sdk if linux else None):
         name = path.relative_to(sdk).as_posix()
         if re.fullmatch(r"bin/logs/rexglue_[0-9]+\.log", name) or path.suffix.lower() in (".pdb", ".ilk", ".exp", ".pc") or re.match(r"SDL(_|3[-_])test", path.name):

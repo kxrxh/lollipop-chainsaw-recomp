@@ -18,7 +18,7 @@ def read_text(path):
 def request(directory, command, timeout=5):
     directory = Path(directory)
     if not directory.is_dir():
-        raise RuntimeError("Launch python tools.py run with --lollipop_test_directory pointing to this directory first.")
+        raise RuntimeError(f'First run python tools.py run -- --lollipop.test_directory="{directory}"')
     if not command or any(c in command for c in "\r\n\0") or len(command.encode("utf-8")) > 512:
         raise ValueError("Test commands must be one nonempty line of at most 512 UTF-8 bytes.")
     identifier = uuid.uuid4().hex

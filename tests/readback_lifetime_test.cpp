@@ -5,6 +5,13 @@
 #include <rex/gpu/readback_lifetime.h>
 
 int main() {
+  using rex::gpu::IsD3D12QueueIdle;
+  static_assert(IsD3D12QueueIdle(false, false, 0, 1));
+  static_assert(!IsD3D12QueueIdle(true, false, 0, 1), "The first submission failed to close");
+  static_assert(!IsD3D12QueueIdle(false, true, 0, 1), "A separate queue wait failed");
+  static_assert(!IsD3D12QueueIdle(false, false, 0, 2), "The first submission is still running");
+  static_assert(IsD3D12QueueIdle(false, false, 1, 2));
+
   struct range {
     uint32_t size_bytes;
   };
@@ -26,10 +33,10 @@ int main() {
     bool over_capacity, expected;
   };
   constexpr std::array cases{
-      eviction_case{0, 0, 0, true, false},       eviction_case{100, 99, 200, true, false},
-      eviction_case{100, 100, 200, true, false}, eviction_case{100, 100, 200, false, false},
-      eviction_case{100, 101, 0, true, true},    eviction_case{100, 101, 0, false, false},
-      eviction_case{39, 101, 40, false, true},   eviction_case{40, 101, 40, false, false},
+      eviction_case{0, 0, 0, true, false},     eviction_case{100, 99, 200, true, false},
+      eviction_case{100, 100, 0, true, false}, eviction_case{100, 100, 200, false, false},
+      eviction_case{100, 101, 0, true, true},  eviction_case{100, 101, 0, false, false},
+      eviction_case{39, 101, 40, false, true}, eviction_case{40, 101, 40, false, false},
   };
   for (const auto& test : cases) {
     if (rex::gpu::CanEvictReadbackBuffer(test.last_used, test.completed, test.age_floor,

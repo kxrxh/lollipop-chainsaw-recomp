@@ -95,8 +95,6 @@ int main() try {
     std::this_thread::sleep_for(std::chrono::milliseconds(110));
     lollipop::update_game_cheats(game);
   };
-  for (const auto& option : lollipop::cheat_options())
-    check(!lollipop::settings::Query<bool>(option.flag), "Cheats must default off");
   memory[player + 100] = pawn;
   memory[pawn + 52] = juliet + 256;
   memory[juliet + 256 + 64] = juliet; // Accept derived Juliet classes too.
@@ -104,9 +102,9 @@ int main() try {
   memory[pawn + 108] = 100;
   memory[pawn + 120] = 35;
   memory[world + 112] = world + 256;
-  update();
-  check(!god && memory[pawn + 104] == 25 && gold == 7 && platinum == 3,
-        "Disabled cheats must leave gameplay untouched");
+  lollipop::update_game_cheats(game);
+  check(guest_calls == 0 && !god && memory[pawn + 104] == 25 && gold == 7 && platinum == 3,
+        "Cheats must leave gameplay untouched by default");
   for (const auto& option : lollipop::cheat_options())
     lollipop::settings::SetFlagByName(option.flag, "true");
   update();

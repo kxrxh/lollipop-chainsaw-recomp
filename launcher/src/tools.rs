@@ -189,8 +189,9 @@ impl Tools {
             .timeout(Duration::from_secs(30))
             .user_agent("LollipopChainsawRecomp-Launcher")
             .build()?;
-        for attempt in 0..2 {
-            let mut offset = fs::metadata(path).map_or(0, |m| m.len());
+        let mut offset = fs::metadata(path).map_or(0, |m| m.len());
+        let mut full_size = None;
+        loop {
             let mut request = client.get(url);
             if offset > 0 {
                 request = request.header("Range", format!("bytes={offset}-"));
@@ -198,12 +199,12 @@ impl Tools {
             let mut response = request.send()?;
             if response.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE
                 && offset > 0
-                && attempt == 0
+                && full_size.is_none()
             {
-                fs::remove_file(path)?;
+                offset = 0;
                 continue;
             }
-            if response.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+            let segment_end = if response.status() == reqwest::StatusCode::PARTIAL_CONTENT {
                 let range = response
                     .headers()
                     .get("Content-Range")
@@ -221,16 +222,20 @@ impl Tools {
                     start == offset
                         && end >= start
                         && end < total
+                        && full_size.is_none_or(|size| size == total)
                         && response.content_length() == Some(end - start + 1),
                     "The download server returned an invalid resume range."
                 );
+                full_size = Some(total);
+                Some(end + 1)
             } else if response.status() == reqwest::StatusCode::OK {
                 offset = 0;
+                full_size = response.content_length();
+                full_size
             } else {
                 response.error_for_status()?;
                 bail!("Unexpected download response.");
-            }
-            let total = response.content_length().map(|n| n + offset);
+            };
             let mut output = fs::OpenOptions::new()
                 .write(true)
                 .create(true)
@@ -248,14 +253,14 @@ impl Tools {
                 }
                 output.write_all(&buffer[..count])?;
                 received += count as u64;
-                if last.elapsed() < Duration::from_millis(200) && Some(received) != total {
+                if last.elapsed() < Duration::from_millis(200) && Some(received) != full_size {
                     continue;
                 }
                 last = Instant::now();
                 let status = format!(
                     "{:.1} MiB{}  |  {:.1} MiB/s",
                     received as f64 / 1048576.0,
-                    total
+                    full_size
                         .map(|n| format!(" / {:.1} MiB", n as f64 / 1048576.0))
                         .unwrap_or_default(),
                     (received - offset) as f64 / watch.elapsed().as_secs_f64().max(0.1) / 1048576.0
@@ -263,18 +268,21 @@ impl Tools {
                 self.report(
                     &format!("Downloading {name}"),
                     &status,
-                    total
+                    full_size
                         .filter(|n| *n > 0)
                         .map_or(-1, |n| (100 * received / n).min(100) as i32),
                 );
             }
             ensure!(
-                total.is_none_or(|n| n == received),
+                segment_end.is_none_or(|n| n == received),
                 "Download interrupted. Retry to resume {name}."
             );
-            return Ok(());
+            if full_size.is_none_or(|size| size == received) {
+                return Ok(());
+            }
+            // A server can cap the returned range even for an open-ended request.
+            offset = received;
         }
-        bail!("Could not resume {name}.")
     }
     pub fn get(&self, package: &Package, cache: &Path, contents: Option<&[u8]>) -> Result<PathBuf> {
         self.get_package(

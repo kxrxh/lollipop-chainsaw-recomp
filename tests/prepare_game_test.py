@@ -54,22 +54,24 @@ class GameImportTest(unittest.TestCase):
     def test_disc_manifests_keep_the_same_hooks_and_signatures(self):
         def contracts(name):
             text = (game.ROOT / name).read_text(encoding="utf-8")
+            # Disc-specific functions and addresses can differ. Keep duplicate hook sites.
             text = re.sub(r"#[^\n]*", "", text)
-            text = re.sub(r"0x[0-9a-fA-F]+", "ADDRESS", text)
-            return [line.strip() for line in text.splitlines() if line.strip()]
-        self.assertEqual(contracts("lollipop_manifest.toml"), contracts("lollipop_japan_manifest.toml"))
+            hooks = re.sub(r"0x[0-9a-fA-F]+", "ADDRESS", text).split("[[entrypoint.midasm_hook]]")[1:]
+            return [tuple(sorted(line.strip() for line in hook.splitlines() if line.strip())) for hook in hooks]
+
+        original = contracts("lollipop_manifest.toml")
+        self.assertTrue(original)
+        self.assertCountEqual(original, contracts("lollipop_japan_manifest.toml"))
 
     def test_existing_destination_is_never_overwritten(self):
         iso = self.root / "disc.iso"
         iso.touch()
-        for name in ("game", "custom game"):
-            target = self.root / name
-            target.mkdir()
-            canary = target / "preserve.txt"
-            canary.write_bytes(b"preserve")
-            with self.assertRaisesRegex(RuntimeError, "will not be overwritten"):
-                game.import_game(iso, target)
-            self.assertEqual(canary.read_bytes(), b"preserve")
+        self.destination.mkdir()
+        canary = self.destination / "preserve.txt"
+        canary.write_bytes(b"preserve")
+        with self.assertRaisesRegex(RuntimeError, "will not be overwritten"):
+            game.import_game(iso, self.destination)
+        self.assertEqual(canary.read_bytes(), b"preserve")
 
     def test_valid_copy_same_path_and_nested_destination(self):
         self.fixture()
@@ -79,6 +81,34 @@ class GameImportTest(unittest.TestCase):
         game.import_game(self.source, self.destination)
         self.assertEqual((self.destination / "default.xex").read_bytes(), (self.source / "default.xex").read_bytes())
         self.assertTrue((self.destination / "Engine").is_dir())
+
+    def test_import_retries_a_transient_windows_lock(self):
+        self.fixture()
+        locked = PermissionError("locked")
+        locked.winerror = 5
+        rename = Path.rename
+
+        def delayed(stage, target):
+            if not sleep.called:
+                raise locked
+            return rename(stage, target)
+
+        with patch.object(Path, "rename", delayed), patch.object(game.time, "sleep") as sleep:
+            game.import_game(self.source, self.destination)
+        self.assertEqual((self.destination / "default.xex").read_bytes(),
+                         (self.source / "default.xex").read_bytes())
+
+    def test_import_stops_if_destination_appears_during_retry(self):
+        self.fixture()
+        locked = PermissionError("locked")
+        locked.winerror = 32
+        with patch.object(Path, "rename", side_effect=locked) as rename, \
+                patch.object(game.time, "sleep", side_effect=lambda _: self.destination.mkdir()):
+            with self.assertRaisesRegex(RuntimeError, "will not be overwritten"):
+                game.import_game(self.source, self.destination)
+        rename.assert_called_once()
+        self.assertTrue(self.destination.is_dir())
+        self.assertEqual(len(list(self.root.glob("import-*/default.xex"))), 1)
 
     def test_failed_extraction_keeps_the_input_and_partial_directory(self):
         iso = self.root / "disc.iso"

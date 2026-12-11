@@ -70,7 +70,8 @@ pub(super) fn build_game(
     let build = destination.join(if cfg!(target_os = "linux") {
         "out/build/linux-compile"
     } else {
-        "out/build/game-compile"
+        // Keep room for nested object and response file names on Windows.
+        "out/build/win"
     });
     fs::create_dir_all(&build)?;
     let generated = destination.join("out/generated");
@@ -123,6 +124,18 @@ pub(super) fn build_game(
         &configure,
         "Configuring the game",
     )?;
+    #[cfg(windows)]
+    {
+        let targets = tools.run_polled(
+            &toolchain.ninja,
+            &build,
+            &["-t".into(), "targets".into(), "all".into()],
+            "Checking build paths",
+            false,
+            || Ok(()),
+        )?;
+        check_response_paths(&build, &targets)?;
+    }
     tools.run(
         &toolchain.cmake,
         destination,
@@ -150,4 +163,31 @@ pub(super) fn build_game(
         &fs::read(source.join("github-main-commit.txt"))?,
     )?;
     Ok(())
+}
+
+#[cfg(windows)]
+fn check_response_paths(build: &Path, targets: &str) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    for line in targets.lines() {
+        if let Some((object, _)) = line.rsplit_once(": ")
+            && object.ends_with(".obj")
+        {
+            let path = build.join(object);
+            anyhow::ensure!(
+                path.as_os_str().encode_wide().count() + ".rsp".len() < 260,
+                "The installation path is too long for Ninja. Choose a shorter folder closer to the drive root."
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn ninja_response_paths_include_the_rsp_suffix() {
+    let target = "CMakeFiles/lollipop.dir/src/main.cpp.obj";
+    let targets = format!("{target}: CXX_COMPILER\n");
+    let limit = 260 - target.len() - "/.rsp".len();
+    assert!(check_response_paths(Path::new(&"a".repeat(limit - 1)), &targets).is_ok());
+    assert!(check_response_paths(Path::new(&"a".repeat(limit)), &targets).is_err());
 }

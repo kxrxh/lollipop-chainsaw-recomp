@@ -12,6 +12,7 @@
 
 namespace {
 float music = 5, saved_music = 0;
+float effects = 7, saved_effects = 0;
 bool commit_during_set = true, missing_setter = false, missing_close = false;
 int saves = 0;
 } // namespace
@@ -40,20 +41,29 @@ uint32_t game_bridge::find(const std::string& name) {
     return missing_setter ? 0 : 2;
   if (name.ends_with("OnClose"))
     return missing_close ? 0 : 3;
+  if (name.ends_with("GetGameSEVolume"))
+    return 5;
+  if (name.ends_with("SetGameSeVolume"))
+    return 6;
   return 4;
 }
 uint32_t game_bridge::invoke(uint32_t, uint32_t function, uint32_t value, uint32_t) {
   if (function == 1)
     return std::bit_cast<uint32_t>(music);
+  if (function == 5)
+    return std::bit_cast<uint32_t>(effects);
+  if (function == 6)
+    effects = std::bit_cast<float>(value);
   if (function == 2) {
     music = std::bit_cast<float>(value);
     if (commit_during_set) {
       commit_during_set = false;
       settings::SetFlagByName("lollipop_music_volume", "8");
-      save_game_settings();
+      save_game_settings({{"lollipop_music_volume", "6"}}, {{"lollipop_music_volume", "8"}});
     }
   } else if (function == 3) {
     saved_music = music;
+    saved_effects = effects;
     ++saves;
   }
   return 0;
@@ -66,9 +76,12 @@ int main() try {
   PPCContext context{};
   lollipop::game_bridge game(runtime, context);
   lollipop::game_settings_loaded();
+  lollipop::settings::SetFlagFromCommandLine("lollipop_sfx_volume", "0");
   lollipop::settings::SetFlagByName("lollipop_music_volume", "6");
+  lollipop::save_game_settings({{"lollipop_film_grain", "true"}},
+                               {{"lollipop_film_grain", "false"}});
   lollipop::update_game_settings(game);
-  if (music != 6 || saves)
+  if (music != 6 || effects != 0 || saves)
     throw std::runtime_error("A commit during a setter must not save the old snapshot");
   auto tick = [&] {
     std::this_thread::sleep_for(std::chrono::milliseconds(260));
@@ -88,6 +101,13 @@ int main() try {
   tick();
   if (saves != 1 || saved_music != 8)
     throw std::runtime_error("Retry the native save exactly once with the latest settings");
+  if (effects != 0 || saved_effects != 7)
+    throw std::runtime_error("An unrelated native edit must not persist a launch override");
+  lollipop::settings::SetFlagByName("lollipop_sfx_volume", "9");
+  lollipop::save_game_settings({{"lollipop_sfx_volume", "0"}}, {{"lollipop_sfx_volume", "9"}});
+  tick();
+  if (saves != 2 || effects != 9 || saved_effects != 9)
+    throw std::runtime_error("Explicit edits replace launch overrides in the native save");
   return 0;
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';

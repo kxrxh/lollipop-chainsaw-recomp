@@ -58,7 +58,7 @@ fn packaged_tools_build_without_installed_development_tools() {
 cmake_minimum_required(VERSION 3.25)
 project(LauncherToolchainSmoke LANGUAGES CXX RC)
 set(CMAKE_CXX_STANDARD 23)
-find_package(rexglue 0.11.0 EXACT REQUIRED CONFIG)
+find_package(rexglue 0.14.0 EXACT REQUIRED CONFIG)
 add_executable(smoke main.cpp app.rc)
 target_link_libraries(smoke PRIVATE rex::base)
 rexglue_configure_target(smoke)

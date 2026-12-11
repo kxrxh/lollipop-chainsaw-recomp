@@ -9,7 +9,6 @@
 #include "game/guest_memory.h"
 #include "settings/runtime_settings.h"
 #include <rex/hid/input_system.h>
-#include <rex/kernel/function_dispatcher.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/logging/log_category.h>
 #include <rex/memory.h>
@@ -108,16 +107,16 @@ void install_mouse_camera(rex::kernel::TitleRuntime& runtime) {
   auto* memory = runtime.GetMembase().GetBase();
   // GNatives[EX_Let], initialized by the guest before its first movie advances.
   const auto address = read(memory, guest_address(0x832E7168, 0x832E71A8) + 0x0F * 4);
-  auto& dispatcher = runtime.GetFunctionDispatcher();
-  auto* original = dispatcher.GetFunction(address);
+  const auto original = runtime.FindFunction(address);
   if (!original)
     return;
-  original_let.store(original, std::memory_order_release);
-  const auto thunk = dispatcher.AllocateThunk(camera_let, address);
+  const auto thunk = runtime.AllocateThunk(camera_let);
   if (!thunk)
-    throw std::runtime_error("Could not install direct mouse camera input");
+    throw std::runtime_error("Could not install direct mouse camera input: " +
+                             thunk.error().GetDescription());
+  original_let.store(*original, std::memory_order_release);
   rex::memory::store_and_swap<uint32_t>(memory + guest_address(0x832E7168, 0x832E71A8) + 0x0F * 4,
-                                        thunk);
+                                        *thunk);
   REXLOG_INFO("Direct mouse camera input installed");
 }
 

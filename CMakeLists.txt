@@ -10,10 +10,12 @@ if(WIN32 AND CMAKE_GENERATOR MATCHES "Ninja")
     set(CMAKE_NINJA_FORCE_RESPONSE_FILE ON)
 endif()
 
-find_package(rexglue 0.11.0 EXACT REQUIRED CONFIG)
+find_package(rexglue 0.14.0 EXACT REQUIRED CONFIG)
 
 include(FetchContent)
 FetchContent_Declare(ach
+    # Ninja appends .rsp to object paths. Leave room under the Windows path limit.
+    BINARY_DIR "${CMAKE_BINARY_DIR}/ach"
     URL https://codeload.github.com/elripalda/RecompAchievements/tar.gz/ba51afdb16f59bd6bb3a7171a39c9b7ef2ae96f6
     URL_HASH SHA256=bd41354c79eddff9b3aaae96958799b4709735a59e9cde07be0dbeb8cc067cc4
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
@@ -130,14 +132,6 @@ target_include_directories(lollipop PRIVATE "${LOLLIPOP_GENERATED_DIR}")
 target_link_libraries(lollipop PRIVATE lollipop_recomp lollipop_guest_hooks lollipop_shader_support
     ${prompt_renderer} rl_achievements)
 rexglue_configure_target(lollipop)
-# Relink and restage if a runtime-loaded SDK module changes between builds.
-get_property(sdk_targets DIRECTORY PROPERTY IMPORTED_TARGETS)
-foreach(sdk_target IN LISTS sdk_targets)
-    get_target_property(sdk_type ${sdk_target} TYPE)
-    if(sdk_type STREQUAL "SHARED_LIBRARY" AND sdk_target MATCHES "^(rex|SDL3)::")
-        set_property(TARGET lollipop APPEND PROPERTY LINK_DEPENDS "$<TARGET_FILE:${sdk_target}>")
-    endif()
-endforeach()
 add_custom_command(TARGET lollipop POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E touch
         "$<TARGET_FILE_DIR:lollipop>/shader-precompile-v1.ready"

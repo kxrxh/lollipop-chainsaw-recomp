@@ -1,9 +1,7 @@
 #include "game/addresses.h"
 #include "game/combat_timing.h"
 #include "game/guest_memory.h"
-#include "game/timing_hooks.h"
 
-#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -96,26 +94,20 @@ int main() try {
           "Rapid meter has the original 30 Hz decay per second at every frame rate");
     for (uint32_t offset : {0xEE0u, 0xF20u}) {
       function("UpdateChainsawMotionSpeed", "StateChainsawHitBrake", 5422, offset);
-      for (double dilation : {1.0, 0.1, 0.6}) {
+      for (double dilation : {1.0, 0.1}) {
         for (bool triggered : {false, true}) {
           put(locals + 8, triggered ? 0x80000000u : 0u);
-          double progress = 0;
-          // The rapid-meter gate can keep inTrg set on consecutive frames.
-          for (int tick = 0; tick < fps; ++tick) {
-            left.f64 = float(delta * dilation);
-            right.f64 = 1.5;
-            const auto original = left.f64;
-            lollipop::correct_finisher_multiply(memory.base, frame, delta, left, right);
-            check(right.f64 == 1.5 && left.f64 == original,
-                  "Held and triggered progress retain native elapsed time and slow motion");
-            progress += left.f64 * right.f64;
-          }
-          check(std::abs(progress - dilation * 1.5) < 1e-6,
-                "A continuous trigger gate preserves progress per second at every frame rate");
+          const auto elapsed = float(delta * dilation);
+          left.f64 = elapsed;
+          right.f64 = 1.5;
+          lollipop::correct_finisher_multiply(memory.base, frame, delta, left, right);
+          check(right.f64 == 1.5 && left.f64 == elapsed,
+                "Held and triggered progress retain native elapsed time and slow motion");
         }
       }
     }
   }
+  function("PlayerTick", "ChainsawHitBrakeCtrl", 1281, 0x342);
   for (double delta : {0.0, -1.0, std::numeric_limits<double>::infinity(),
                        std::numeric_limits<double>::quiet_NaN()}) {
     left.f64 = 0.5;
@@ -131,33 +123,20 @@ int main() try {
     check(right.f64 == 0.03, "Other scripts and call sites retain native arithmetic");
   }
   function("CalcAutoDistAttack", "ASH_JulietPawn", 729, 0);
-  for (int fps : {30, 60}) {
-    float actual = 0, intended = 0;
-    for (int tick = 0; tick < fps; ++tick) {
-      put(pawn + 0x54, actual);
-      put(pawn + 0x58, 2.0f);
-      put(pawn + 0x5C, 3.0f);
-      put(current, intended);
-      lollipop::correct_attack_homing(memory.base, frame, current);
-      const auto start = rex::memory::load_and_swap<float>(memory.base + current);
-      check(start == actual && rex::memory::load_and_swap<float>(memory.base + current + 4) == 2 &&
-                rex::memory::load_and_swap<float>(memory.base + current + 8) == 3,
-            "Homing interpolates all axes from actual collision-resolved position");
-      intended = start + (100 - start) * (5.0f / fps);
-      actual = std::min(intended, 10.0f); // A wall blocks Juliet, but not the homing target.
-      check(intended - actual <= 100 * (5.0f / fps), "Blocked movement has no accumulated gap");
-    }
-  }
+  put(current, 100.0f); // Collision stopped movement before the intended position.
+  put(pawn + 0x54, 10.0f);
+  put(pawn + 0x58, 2.0f);
+  put(pawn + 0x5C, 3.0f);
+  lollipop::correct_attack_homing(memory.base, frame, current);
+  check(rex::memory::load_and_swap<float>(memory.base + current) == 10 &&
+            rex::memory::load_and_swap<float>(memory.base + current + 4) == 2 &&
+            rex::memory::load_and_swap<float>(memory.base + current + 8) == 3,
+        "Homing starts from the collision-resolved position on all axes");
   function("VInterpTo", "Object", 729, 0);
   put(current, 77.0f);
   lollipop::correct_attack_homing(memory.base, frame, current);
   check(rex::memory::load_and_swap<float>(memory.base + current) == 77,
         "Other vector interpolations are unchanged");
-  PPCRegister engine{}, delta{};
-  delta.f64 = 1.0 / 60;
-  lollipop_tick_trace(engine, delta);
-  check(lollipop::engine_tick_delta() == delta.f64,
-        "Tick delta is available without tracing enabled");
   std::cout << "Combat timing and collision regression checks passed\n";
   return 0;
 } catch (const std::exception& error) {

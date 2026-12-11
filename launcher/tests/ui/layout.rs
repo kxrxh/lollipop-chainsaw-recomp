@@ -38,12 +38,6 @@ fn busy_progress_and_elapsed_time_stay_inside_the_footer() {
             );
             previous_bottom = position.y + size.height;
         }
-        let screenshots = Path::new(env!("CARGO_MANIFEST_DIR")).join("../out/launcher/screenshots");
-        fs::create_dir_all(&screenshots).unwrap();
-        save(
-            &window,
-            &screenshots.join(format!("busy-progress-{}.png", width as i32)),
-        );
     }
     window.hide().unwrap();
 }
@@ -76,32 +70,53 @@ fn footer_buttons_stay_aligned_with_long_error_actions_and_keyboard_focus() {
 }
 
 #[test]
-fn settings_toolbar_fits_without_using_play_button_sizing() {
+fn setup_and_management_actions_fit_above_the_footer() {
     init_ui();
     let window = lollipop_launcher::ui::MainWindow::new().unwrap();
+    window.set_game_supported(true);
+    window.set_page(1);
     window
         .window()
         .set_size(slint::LogicalSize::new(900.0, 640.0));
-    window.set_page(3);
     window.show().unwrap();
     window.window().take_snapshot().unwrap();
-    let play =
-        i_slint_backend_testing::ElementHandle::find_by_accessible_label(&window, "Set up game")
-            .next()
-            .unwrap();
-    for label in ["Save settings", "Reload", "Recommended"] {
-        let button =
+    assert_button_row(
+        &window,
+        &["Choose install folder", "Choose Xbox 360 disc image"],
+        900.0,
+    );
+    window.set_ready(true);
+    window.set_shaders_available(true);
+    window
+        .window()
+        .set_size(slint::LogicalSize::new(1200.0, 780.0));
+    window.window().take_snapshot().unwrap();
+    let footer = i_slint_backend_testing::ElementHandle::find_by_element_id(
+        &window,
+        "MainWindow::footer-divider",
+    )
+    .next()
+    .unwrap();
+    let mut previous_bottom = 0.0;
+    let mut column: Option<f32> = None;
+    for label in ["Saves folder", "Prepare shaders", "Desktop shortcut"] {
+        let action =
             i_slint_backend_testing::ElementHandle::find_by_accessible_label(&window, label)
                 .next()
                 .unwrap();
+        let position = action.absolute_position();
         assert!(
-            button.size().height < play.size().height,
-            "Toolbar action {label} is as large as Play"
+            position.y >= previous_bottom,
+            "{label} overlaps the previous action"
         );
+        if let Some(x) = column {
+            assert!((position.x - x).abs() < 0.5);
+        }
+        column = Some(position.x);
+        previous_bottom = position.y + action.size().height;
         assert!(
-            button.absolute_position().x >= 148.0
-                && button.absolute_position().x + button.size().width <= 848.0,
-            "Toolbar action {label} is clipped"
+            previous_bottom <= footer.absolute_position().y,
+            "{label} is clipped"
         );
     }
     window.hide().unwrap();

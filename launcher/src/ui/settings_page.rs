@@ -27,15 +27,7 @@ pub(super) fn refresh_fields(window: &MainWindow, state: &mut State) {
                 .choices
                 .iter()
                 .filter(|(value, _)| {
-                    let file = match f.name {
-                        "lollipop_language" => format!("Coalesced_{value}.bin"),
-                        "lollipop_voice_language" if *value == "auto" => return true,
-                        "lollipop_voice_language" => format!("voiceresource_LOC_{value}.xxx"),
-                        _ => return true,
-                    };
-                    state.destination.as_ref().is_some_and(|root| {
-                        root.join("game/AshGame/CookedXbox360").join(file).is_file()
-                    })
+                    settings::available(state.destination.as_deref(), f.name, value)
                 })
                 .collect();
             let mut choices: Vec<_> = available.iter().map(|(v, _)| v.to_string()).collect();

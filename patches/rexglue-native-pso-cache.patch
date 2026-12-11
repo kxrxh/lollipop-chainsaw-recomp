@@ -15,7 +15,7 @@ diff --git a/src/gpu/xenos/d3d12/pipeline_cache.cpp b/src/gpu/xenos/d3d12/pipeli
 --- a/src/gpu/xenos/d3d12/pipeline_cache.cpp
 +++ b/src/gpu/xenos/d3d12/pipeline_cache.cpp
 @@ -18,6 +18,7 @@
- 
+
  #include <algorithm>
  #include <atomic>
 +#include <bit>
@@ -23,9 +23,9 @@ diff --git a/src/gpu/xenos/d3d12/pipeline_cache.cpp b/src/gpu/xenos/d3d12/pipeli
  #include <cmath>
  #include <cstring>
 @@ -57,6 +58,87 @@
- 
+
  namespace rex::gpu::d3d12 {
- 
+
 +namespace {
 +u64 NativeModuleIdentity() {
 +  static const auto identity = []() -> u64 {
@@ -110,9 +110,9 @@ diff --git a/src/gpu/xenos/d3d12/pipeline_cache.cpp b/src/gpu/xenos/d3d12/pipeli
  namespace shaders {
  #include "../shaders/bytecode/d3d12_5_1/adaptive_quad_hs.h"
  #include "../shaders/bytecode/d3d12_5_1/adaptive_triangle_hs.h"
-@@ -230,6 +312,20 @@
-       return;
-     }
+@@ -237,6 +319,20 @@
+         rex::string::PathToUTF8(shader_storage_shareable_root), storage_ec.message());
+     return;
    }
 +
 +  const auto adapter = command_processor_.GetD3D12Provider().GetAdapterCacheIdentity();
@@ -128,12 +128,12 @@ diff --git a/src/gpu/xenos/d3d12/pipeline_cache.cpp b/src/gpu/xenos/d3d12/pipeli
 +  native_writes_ = 0;
 +  if (!native_cache_enabled_)
 +    REXGPU_WARN("Native PSO cache disabled: device or SDK identity unavailable");
- 
+
    bool edram_rov_used =
        render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
 @@ -698,6 +794,8 @@
                               precompile_failed_.load() + (blocking ? missing_pipelines : 0));
- 
+
    storage_.write_flush_shaders = false;
 +  REXGPU_INFO("Native PSO cache: {} hits, {} misses, {} rejected, {} stored", native_hits_.load(),
 +              native_misses_.load(), native_rejected_.load(), native_writes_.load());
@@ -142,7 +142,7 @@ diff --git a/src/gpu/xenos/d3d12/pipeline_cache.cpp b/src/gpu/xenos/d3d12/pipeli
    storage_.write_thread = rex::platform::Thread::Create({}, [this]() { StorageWriteThread(); });
 @@ -2721,8 +2819,44 @@
    }
- 
+
    ID3D12Device* device = command_processor_.GetD3D12Provider().GetDevice();
 -  ID3D12PipelineState* state;
 -  if (FAILED(device->CreateGraphicsPipelineState(&state_desc, IID_PPV_ARGS(&state)))) {
@@ -192,21 +192,21 @@ diff --git a/src/gpu/xenos/d3d12/pipeline_cache.h b/src/gpu/xenos/d3d12/pipeline
 +++ b/src/gpu/xenos/d3d12/pipeline_cache.h
 @@ -27,6 +27,7 @@
  #include <vector>
- 
+
  #include <rex/assert.h>
 +#include <rex/gpu/native_pipeline_cache.h>
  #include "gpu/xenos/d3d12/render_target_cache.h"
  #include "gpu/xenos/d3d12/shader.h"
  #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 @@ -398,6 +399,10 @@
- 
+
    void StorageWriteThread();
    gpu::ShaderStorage<Shader, PipelineStoredDescription> storage_;
 +  gpu::NativePipelineCache native_cache_;
 +  std::atomic<bool> native_cache_enabled_{false};
 +  std::atomic<u32> native_hits_{0}, native_misses_{0}, native_rejected_{0}, native_writes_{0};
 +  std::atomic<bool> native_write_warning_{false};
- 
+
    void CreationThread(size_t thread_index);
    void CompletePrecompile(Pipeline* pipeline);
 diff --git a/src/gpu/xenos/host/d3d12/d3d12_objects.cpp b/src/gpu/xenos/host/d3d12/d3d12_objects.cpp
@@ -214,12 +214,12 @@ diff --git a/src/gpu/xenos/host/d3d12/d3d12_objects.cpp b/src/gpu/xenos/host/d3d
 +++ b/src/gpu/xenos/host/d3d12/d3d12_objects.cpp
 @@ -10,6 +10,7 @@
   */
- 
+
  #include <rex/assert.h>
 +#include <rex/hash.h>
  #include <rex/logging/log_category.h>
  #include "gpu/xenos/host/d3d12/d3d12_objects.h"
- 
+
 @@ -35,6 +36,11 @@
    ID3D12RootSignature* root_signature = nullptr;
    provider.GetDevice()->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(),
@@ -236,12 +236,12 @@ diff --git a/src/gpu/xenos/host/d3d12/d3d12_objects.h b/src/gpu/xenos/host/d3d12
 --- a/src/gpu/xenos/host/d3d12/d3d12_objects.h
 +++ b/src/gpu/xenos/host/d3d12/d3d12_objects.h
 @@ -17,6 +17,8 @@
- 
+
  namespace rex::gpu::d3d12 {
  namespace objects {
 +inline constexpr GUID kRootSignatureHashGuid = {
 +    0x596517c3, 0x321f, 0x4781, {0x91, 0x52, 0xca, 0x32, 0x7d, 0x69, 0xa2, 0x05}};
- 
+
  using DescriptorCPUGPUHandlePair =
      std::pair<D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_GPU_DESCRIPTOR_HANDLE>;
 diff --git a/src/gpu/xenos/host/d3d12/d3d12_provider.cpp b/src/gpu/xenos/host/d3d12/d3d12_provider.cpp
@@ -249,7 +249,7 @@ diff --git a/src/gpu/xenos/host/d3d12/d3d12_provider.cpp b/src/gpu/xenos/host/d3
 +++ b/src/gpu/xenos/host/d3d12/d3d12_provider.cpp
 @@ -12,6 +12,7 @@
  #include <cstdlib>
- 
+
  #include <rex/assert.h>
 +#include <rex/hash.h>
  #include <rex/logging/log_category.h>
@@ -271,20 +271,20 @@ diff --git a/src/gpu/xenos/host/d3d12/d3d12_provider.cpp b/src/gpu/xenos/host/d3
 diff --git a/src/gpu/xenos/host/d3d12/d3d12_provider.h b/src/gpu/xenos/host/d3d12/d3d12_provider.h
 --- a/src/gpu/xenos/host/d3d12/d3d12_provider.h
 +++ b/src/gpu/xenos/host/d3d12/d3d12_provider.h
-@@ -83,6 +83,7 @@
+@@ -80,6 +80,7 @@
+   T OffsetRTVDescriptor(T start, u32 index) const {
+     start.ptr += index * GetRTVDescriptorSize();
+     return start;
    }
- 
-   GPUVendorID GetAdapterVendorID() const { return adapter_vendor_id_; }
+
 +  u64 GetAdapterCacheIdentity() const { return adapter_cache_identity_; }
- 
-   bool IsDredEnabled() const {
-     return settings_->dred.GetLayer() == SettingLayer::kDefault
+   GPUVendorID GetAdapterVendorID() const { return adapter_vendor_id_; }
 @@ -165,6 +166,7 @@
    u32 descriptor_sizes_[D3D12_DESCRIPTOR_HEAP_TYPE_NUM_TYPES];
- 
+
    GPUVendorID adapter_vendor_id_;
 +  u64 adapter_cache_identity_ = 0;
- 
+
    D3D12_HEAP_FLAGS heap_flag_create_not_zeroed_;
    D3D12_PROGRAMMABLE_SAMPLE_POSITIONS_TIER programmable_sample_positions_tier_;
 diff --git a/include/rex/gpu/native_pipeline_cache.h b/include/rex/gpu/native_pipeline_cache.h

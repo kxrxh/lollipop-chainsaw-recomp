@@ -223,7 +223,7 @@ std::string execute_test_command(test_controls& controls, const std::string& com
     return "ok " + settings::GetFlagByName(name);
   }
   if (operation == "set" && words >> value && (words >> std::ws).eof()) {
-    if (flag->GetConstraints().life != rex::SettingLife::kLive) {
+    if (flag->GetConstraints().mode != rex::SettingMode::kNormal) {
       return "error setting requires restart or is a command";
     }
     if (!settings::SetFlagByName(name, value))

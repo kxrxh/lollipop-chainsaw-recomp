@@ -149,7 +149,7 @@
     {
       "id": "lollipop_language",
       "label": "Text language",
-      "help": "Menus and subtitles included on your disc.",
+      "help": "Choose a language included on your disc for menus and subtitles. Available languages vary by edition.",
       "choices": [
         {
           "label": "English",
@@ -213,7 +213,7 @@
     {
       "id": "lollipop_voice_language",
       "label": "Audio language",
-      "help": "Spoken dialogue, independent of text.",
+      "help": "Choose voices included on your disc. Select Game default to use the original voice settings.",
       "choices": [
         {
           "label": "Game default",

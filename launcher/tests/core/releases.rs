@@ -37,8 +37,11 @@ fn updater_rejects_self_waiting_and_relative_destinations() {
     let mut args = vec![
         "--finish-launcher-update".into(),
         "launcher.exe".into(),
-        "12345".into(),
-        "/source.exe".into(),
+        (std::process::id() + 1).to_string(),
+        std::env::temp_dir()
+            .join("source.exe")
+            .to_string_lossy()
+            .into_owned(),
         "a".repeat(64),
     ];
     assert!(lollipop_launcher::updater::validate_request(&args).is_err());
@@ -46,6 +49,7 @@ fn updater_rejects_self_waiting_and_relative_destinations() {
         .join("launcher.exe")
         .to_string_lossy()
         .into_owned();
+    assert!(lollipop_launcher::updater::validate_request(&args).is_ok());
     args[2] = std::process::id().to_string();
     assert!(lollipop_launcher::updater::validate_request(&args).is_err());
 }
@@ -55,7 +59,8 @@ fn native_release_notes_keep_headings_links_and_inert_html() {
     let blocks = lollipop_launcher::notes::blocks(
         "# Changes\n\n- Fixed **settings**.\n- [Guide](docs/BUILDING.md)\n\n<script>alert(1)</script>\n",
     );
-    assert_eq!(blocks[0].size, 25);
+    assert_eq!(blocks[0].plain, "Changes");
+    assert!(blocks[0].size > blocks[1].size);
     assert!(blocks.iter().all(|b| !b.markdown.contains("<script>")));
     assert!(
         blocks

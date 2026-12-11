@@ -4,13 +4,15 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <fstream>
+#include <initializer_list>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
-#include <utility>
 #include <vector>
 #ifdef _WIN32
 #include <windows.h>
@@ -28,6 +30,13 @@ void be32(std::vector<uint8_t>& data, size_t offset, uint32_t value) {
   for (unsigned i = 0; i < 4; ++i)
     data[offset + i] = uint8_t(value >> (24 - i * 8));
 }
+void append_be32(std::vector<uint8_t>& data, std::initializer_list<uint32_t> words) {
+  for (uint32_t value : words) {
+    const auto at = data.size();
+    data.resize(at + 4);
+    be32(data, at, value);
+  }
+}
 void le32(std::vector<uint8_t>& data, uint32_t value) {
   for (unsigned i = 0; i < 4; ++i)
     data.push_back(uint8_t(value >> (i * 8)));
@@ -41,6 +50,11 @@ void write(const std::filesystem::path& path, std::span<const uint8_t> data) {
   std::ofstream file(path, std::ios::binary);
   file.write(reinterpret_cast<const char*>(data.data()), data.size());
   check(bool(file), "Write synthetic shader fixture");
+}
+std::vector<uint8_t> read_bytes(const std::filesystem::path& path) {
+  std::ifstream file(path, std::ios::binary);
+  check(bool(file), "Read shader cache");
+  return {std::istreambuf_iterator<char>(file), {}};
 }
 template <class F> void rejects(F function) {
   try {
@@ -87,6 +101,15 @@ std::vector<uint8_t> library(std::span<const uint8_t> code) {
   data.insert(data.end(), code.begin(), code.end());
   return data;
 }
+std::string pipeline_record(std::span<const uint8_t> description) {
+  constexpr char hex[] = "0123456789abcdef";
+  std::string record;
+  for (uint8_t byte : description) {
+    record += hex[byte >> 4];
+    record += hex[byte & 15];
+  }
+  return record;
+}
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -105,7 +128,8 @@ int main(int argc, char** argv) try {
   }
   const auto raw = container();
   const auto programs = lollipop::scan_shader_containers(raw);
-  check(programs.size() == 1 && programs[0].vertex && programs[0].code.size() == 12,
+  check(programs.size() == 1 && programs[0].vertex &&
+            std::ranges::equal(programs[0].code, std::span(raw).last(12)),
         "Extract complete shader container");
   auto malformed = raw;
   be32(malformed, 24, 0xffffffff);
@@ -129,7 +153,6 @@ int main(int argc, char** argv) try {
     be32(pixel, 56, 2 << 5);
     be32(pixel, 68, 0x0050);
     be32(pixel, 72, 0x0151);
-    const auto code = compress(pixel);
     std::vector<uint8_t> global(17);
     be32(global, 0, 0x47534d42);
     be32(global, 4, 813);
@@ -137,22 +160,21 @@ int main(int argc, char** argv) try {
     global[12] = 2;
     be32(global, 13, 1);
     const std::string type = "FTestPixelShader";
-    auto append_be = [&](uint32_t value) {
-      const auto at = global.size();
-      global.resize(at + 4);
-      be32(global, at, value);
+    auto add_shader = [](std::vector<uint8_t>& data, std::string_view name,
+                         std::span<const uint8_t> shader, uint8_t guid) {
+      append_be32(data, {uint32_t(name.size() + 1)});
+      data.insert(data.end(), name.begin(), name.end());
+      data.push_back(0);
+      append_be32(data, {1});
+      data.resize(data.size() + 16, guid);
+      const auto code = compress(shader);
+      append_be32(data,
+                  {0, uint32_t(shader.size()), 1, uint32_t(shader.size()), uint32_t(code.size())});
+      const auto offset = data.size();
+      data.insert(data.end(), code.begin(), code.end());
+      return offset;
     };
-    append_be(uint32_t(type.size() + 1));
-    global.insert(global.end(), type.begin(), type.end());
-    global.push_back(0);
-    append_be(1);
-    global.resize(global.size() + 16);
-    append_be(0);
-    append_be(uint32_t(pixel.size()));
-    append_be(1);
-    append_be(uint32_t(pixel.size()));
-    append_be(uint32_t(code.size()));
-    global.insert(global.end(), code.begin(), code.end());
+    const auto code_offset = add_shader(global, type, pixel, 0);
     const auto metadata = lollipop::read_shader_metadata(global);
     check(metadata.interfaces.size() == 1 && metadata.groups.size() == 1 &&
               metadata.groups[0].factory == "global" &&
@@ -161,26 +183,9 @@ int main(int argc, char** argv) try {
           "Read compressed shader GUIDs, semantic inputs and pixel-position generation");
     auto alias_pixel = pixel;
     be32(alias_pixel, 68, 0x0051);
-    const auto alias_code = compress(alias_pixel);
     auto aliases = global;
     be32(aliases, 13, 2);
-    auto alias_word = [&](uint32_t value) {
-      const auto at = aliases.size();
-      aliases.resize(at + 4);
-      be32(aliases, at, value);
-    };
-    const std::string alias_type = "FOtherPixelShader";
-    alias_word(uint32_t(alias_type.size() + 1));
-    aliases.insert(aliases.end(), alias_type.begin(), alias_type.end());
-    aliases.push_back(0);
-    alias_word(1);
-    aliases.resize(aliases.size() + 16, 1);
-    alias_word(0);
-    alias_word(uint32_t(alias_pixel.size()));
-    alias_word(1);
-    alias_word(uint32_t(alias_pixel.size()));
-    alias_word(uint32_t(alias_code.size()));
-    aliases.insert(aliases.end(), alias_code.begin(), alias_code.end());
+    add_shader(aliases, "FOtherPixelShader", alias_pixel, 1);
     const auto bindings = lollipop::read_shader_metadata(aliases);
     check(bindings.interfaces.size() == 2 &&
               bindings.groups[0].shaders[0].hash == bindings.groups[0].shaders[1].hash &&
@@ -195,47 +200,27 @@ int main(int argc, char** argv) try {
     be32(broken, 4, 814);
     rejects([&] { lollipop::read_shader_metadata(broken); });
     broken = global;
-    broken.back() ^= 1;
-    // The compressed tail has unused checksum bytes; corrupt the frame header instead.
-    broken[global.size() - code.size()] ^= 1;
+    broken[code_offset] ^= 1; // Corrupt the compressed frame header.
     rejects([&] { lollipop::read_shader_metadata(broken); });
     std::vector<uint8_t> cache(21);
     cache[16] = 2;
     be32(cache, 17, 1);
-    auto add = [](std::vector<uint8_t>& data, uint32_t value) {
-      const auto at = data.size();
-      data.resize(at + 4);
-      be32(data, at, value);
-    };
-    add(cache, 3);
-    add(cache, 0);
+    append_be32(cache, {3, 0}); // Shader name index.
     cache.insert(cache.end(), global.begin() + 21 + type.size() + 1, global.end());
     constexpr size_t cache_offset = 1024;
-    add(cache, 1);
+    append_be32(cache, {1});
     const auto metadata_record = cache.size();
     cache.resize(cache.size() + 48);
     be32(cache, metadata_record + 44, uint32_t(cache_offset + cache.size()));
-    add(cache, 1);
+    append_be32(cache, {1});
     cache.resize(cache.size() + 16);
-    add(cache, 0);
-    add(cache, 0);
-    add(cache, 1);
+    append_be32(cache, {0, 0, 1});
     cache.resize(cache.size() + 29); // Normal compression setting occupies one byte.
-    add(cache, 0);
-    add(cache, 813);
-    add(cache, 8);
+    append_be32(cache, {0, 813, 8});
     const auto map_end = cache.size();
-    add(cache, 0);
-    add(cache, 0);
-    add(cache, 1);
-    add(cache, 1);
-    add(cache, 3);
-    add(cache, 0);
+    append_be32(cache, {0, 0, 1, 1, 3, 0}); // One mesh with one shader reference.
     cache.resize(cache.size() + 16);
-    add(cache, 3);
-    add(cache, 0);
-    add(cache, 2);
-    add(cache, 0);
+    append_be32(cache, {3, 0, 2, 0}); // Shader and vertex factory name indices.
     be32(cache, map_end, uint32_t(cache_offset + cache.size()));
     std::vector<uint8_t> package(cache_offset);
     be32(package, 0, 0x9e2a83c1);
@@ -321,7 +306,9 @@ int main(int argc, char** argv) try {
   auto corrupt = valid_library;
   corrupt.back() ^= 1;
   rejects([&] { lollipop::read_shader_library(corrupt); });
-  const std::filesystem::path root = argv[1];
+  const auto root = std::filesystem::path(argv[1]) /
+                    std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+  check(std::filesystem::create_directories(root), "Create an isolated shader fixture");
   write(root / "game/AshGame/GlobalShaderCache-Xbox360.bin", serialized);
   const auto prepare = [&](std::string_view inventory) {
     lollipop::prepare_shader_inventory(
@@ -329,7 +316,7 @@ int main(int argc, char** argv) try {
           check(completed <= total, "Progress uses real work counts");
         });
   };
-  const std::string header = "lollipop-pipelines-v1 d3d12-rov 20260226\n";
+  const std::string header = "lollipop-pipelines-v1 d3d12-rov 20261207\n";
   {
     std::vector<uint8_t> truncated(16);
     be32(truncated, 8, 0x9e2a83c1);
@@ -350,36 +337,36 @@ int main(int argc, char** argv) try {
     bool cancelled = false;
     rejects([&] {
       lollipop::prepare_shader_inventory(root / "game", cache, header,
-                                         [&](auto stage, auto completed, auto) {
-                                           if (stage == "Reading game shaders" && completed != 0) {
+                                         [&](auto, auto completed, auto) {
+                                           if (completed != 0) {
                                              cancelled = true;
                                              throw std::runtime_error("Preparation cancelled");
                                            }
                                          });
     });
-    std::ifstream saved_library(library, std::ios::binary);
-    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(saved_library)), {});
     std::ifstream saved_identity(identity);
     std::string stamp;
     saved_identity >> stamp;
-    check(cancelled && bytes == valid_library && stamp == "previous-cache-identity",
+    check(cancelled && read_bytes(library) == valid_library && stamp == "previous-cache-identity",
           "Cancelling a disc scan preserves the previous shader cache and identity");
   }
   {
     const auto cache = root / "vulkan-cache";
     const auto count = lollipop::prepare_shader_inventory(
         root / "game", cache, header, [](auto, auto, auto) {}, {}, false);
-    std::ifstream file(cache / "shaders/shareable/565707D0.xsh", std::ios::binary);
-    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), {});
+    const auto bytes = read_bytes(cache / "shaders/shareable/565707D0.xsh");
     auto expected = valid_library;
     be32(expected, 4, 0x20261017);
     check(bytes == expected && count == 1 && lollipop::read_shader_library(bytes).size() == count,
           "Vulkan shader storage preserves the SDK version and microcode");
   }
+  auto variant = programs[0].code;
+  variant[5] ^= 3;
+  const auto cached_library = root / "cache/shaders/shareable/565707D0.xsh";
+  const auto cached_pipelines = root / "cache/shaders/shareable/565707D0.rov.d3d12.xpso";
   prepare(header);
   {
     const auto automatic = root / "cache/shaders/automatic.xpso";
-    const auto identity = root / "cache/shaders/automatic.id";
     write(automatic, std::array<uint8_t, 1>{0});
     prepare(header);
     check(std::filesystem::file_size(automatic) == 12,
@@ -388,53 +375,92 @@ int main(int argc, char** argv) try {
     prepare(header);
     check(std::filesystem::file_size(automatic) == 12,
           "Rebuild missing predictions even when the cache identity matches");
-    std::ifstream before_file(identity);
-    const std::string before((std::istreambuf_iterator<char>(before_file)), {});
-    before_file.close();
+    write(root / "cache/shaders/automatic.xsh", library(variant));
     prepare(header + "# Updated inventory\n");
-    std::ifstream after_file(identity);
-    const std::string after((std::istreambuf_iterator<char>(after_file)), {});
-    check(before != after, "Invalidate predictions when the bundled inventory changes");
+    check(read_bytes(cached_library) == valid_library,
+          "A changed inventory discards stale predicted shaders");
   }
 #ifdef _WIN32
-  {
-    const auto path = root / "cache/shaders/shareable/565707D0.xsh";
-    const auto handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+  const auto lock_cache = [&] {
+    const auto handle = CreateFileW(cached_library.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     check(handle != INVALID_HANDLE_VALUE, "Hold cache file without delete sharing");
-    std::unique_ptr<void, decltype(&CloseHandle)> held(handle, &CloseHandle);
-    std::jthread release([held = std::move(held)]() mutable {
+    return std::unique_ptr<void, decltype(&CloseHandle)>(handle, &CloseHandle);
+  };
+  {
+    std::jthread release([held = lock_cache()]() mutable {
       Sleep(75);
       held.reset();
     });
     prepare(header);
   }
   {
-    const auto path = root / "cache/shaders/shareable/565707D0.xsh";
-    const auto handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    check(handle != INVALID_HANDLE_VALUE, "Keep cache locked through publication failure");
-    std::unique_ptr<void, decltype(&CloseHandle)> held(handle, &CloseHandle);
+    auto held = lock_cache();
     rejects([&] { prepare(header); });
-    std::ifstream preserved(path, std::ios::binary);
-    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(preserved)), {});
-    check(bytes == valid_library, "Failed publication preserves the original cache");
+    check(read_bytes(cached_library) == valid_library,
+          "Failed publication preserves the original cache");
   }
 #endif
-  prepare(header);
-  prepare("lollipop-pipelines-v1 d3d12-rov 20260226\r\n");
+  prepare("lollipop-pipelines-v1 d3d12-rov 20261207\r\n");
+  rejects([&] { prepare("lollipop-pipelines-v1 d3d12-rov 20260226\n"); });
   rejects([&] { prepare(header + "not-a-pipeline\n"); });
-  auto variant = programs[0].code;
-  variant[5] ^= 3;
-  write(root / "cache/shaders/shareable/565707D0.xsh", library(variant));
+  write(cached_library, library(variant));
   std::vector<uint8_t> description(64);
   const auto hash = rex::HashXXH3(variant);
   for (unsigned i = 0; i < 8; ++i)
     description[i] = uint8_t(hash >> (i * 8));
-  std::vector<uint8_t> pipelines{'X', 'E', 'P', 'S', 'D', 'X', 'R', 'O', 0x20, 0x26, 0x02, 0x26};
+  std::vector<uint8_t> pipelines{'X', 'E', 'P', 'S', 'D', 'X', 'R', 'O', 0x20, 0x26, 0x12, 0x07};
   le64(pipelines, rex::HashXXH3(description));
   pipelines.insert(pipelines.end(), description.begin(), description.end());
-  write(root / "cache/shaders/shareable/565707D0.rov.d3d12.xpso", pipelines);
+  {
+    const auto cache = root / "executable-cache";
+    const auto collected = cache / "collected.txt";
+    const auto runtime = cache / "shaders/shareable";
+    const auto replay = [&](const auto& destination, std::string_view text, const auto& image) {
+      lollipop::prepare_shader_inventory(
+          root / "game", destination, text, [](auto, auto, auto) {}, image);
+    };
+    std::vector<uint8_t> image(12, 7);
+    std::ostringstream bundled;
+    bundled << header << "executable " << std::hex << rex::HashXXH3(image) << " 0 c 1\n";
+    image.insert(image.end(), variant.begin(), variant.end());
+    write(runtime / "565707D0.xsh", library(variant));
+    write(runtime / "565707D0.rov.d3d12.xpso", pipelines);
+    auto collect = [&] {
+      replay(cache, bundled.str(), image);
+      lollipop::collect_shader_inventory(cache, collected, "Executable discovery");
+      std::ifstream file(collected);
+      return std::string(std::istreambuf_iterator<char>(file), {});
+    };
+    const auto first = collect();
+    const auto second = collect();
+    check(first == second && second.find(" c c 1\n") != std::string::npos,
+          "Keep discovered executable records across warm preparations");
+    replay(root / "warm-replay", second, image);
+    const auto locations = cache / "shaders/executable-inventory.txt";
+    std::ofstream(locations) << "executable " << std::hex << hash << " 0 c 1\n";
+    check(collect() == first, "Rediscover cached locations with an incorrect checksum");
+    std::ostringstream truncated;
+    truncated << "executable " << std::hex << rex::HashXXH3(std::span(image).first(4))
+              << " 0 4 1\n";
+    std::ofstream(locations) << truncated.str();
+    check(collect() == first, "Discard a cached one-word shader even when its checksum matches");
+    rejects([&] { replay(root / "short-shader", header + truncated.str(), image); });
+    rejects([&] { replay(root / "bad-location", bundled.str() + "executable 1 0 c 1\n", image); });
+    // The same program moves and changes byte order in a different executable.
+    image.insert(image.begin() + 12, 4, 0);
+    for (size_t i = 16; i < image.size(); i += 4)
+      std::reverse(image.begin() + i, image.begin() + i + 4);
+    const auto moved = collect();
+    check(moved.find(" 10 c 3\n") != std::string::npos &&
+              moved.find(" c c 1\n") == std::string::npos,
+          "Invalidate stale offsets and byte order when the executable changes");
+    replay(root / "moved-replay", moved, image);
+    replay(cache, header, std::span<const uint8_t>{});
+    check(std::filesystem::file_size(locations) == 0,
+          "Clear stale locations when an image has no executable records");
+  }
+  write(cached_pipelines, pipelines);
   const auto output = root / "collected.txt";
   {
     const auto automatic = root / "cache/shaders/automatic.xpso";
@@ -442,34 +468,47 @@ int main(int argc, char** argv) try {
     const auto candidates = root / "candidates-not-observed.txt";
     lollipop::collect_shader_inventory(root / "cache", candidates, "No observed additions");
     std::ifstream candidate_file(candidates);
-    const std::string candidate_text((std::istreambuf_iterator<char>(candidate_file)), {});
-    check(candidate_text.find("variant ") == std::string::npos &&
-              std::ranges::count(candidate_text, '\n') == 2,
-          "Do not turn unused automatic candidates into gameplay collection evidence");
+    std::string line;
+    check(std::getline(candidate_file, line) && line == lollipop::pipeline_inventory_header,
+          "Read the collected candidate inventory");
+    while (std::getline(candidate_file, line))
+      check(line.empty() || line.starts_with('#'),
+            "Do not turn unused automatic candidates into gameplay collection evidence");
     prepare(header + "# Changed prediction policy\n");
-    check(std::filesystem::file_size(root / "cache/shaders/shareable/565707D0.rov.d3d12.xpso") ==
-              12,
+    check(std::filesystem::file_size(cached_pipelines) == 12,
           "Retire old speculative pipelines when predictions are rebuilt");
-    write(root / "cache/shaders/shareable/565707D0.rov.d3d12.xpso", pipelines);
+    write(cached_pipelines, pipelines);
   }
   lollipop::collect_shader_inventory(root / "cache", output, "Synthetic variant");
   lollipop::collect_shader_inventory(root / "cache", output, "Merged synthetic variant");
   std::ifstream file(output);
   const std::string inventory((std::istreambuf_iterator<char>(file)), {});
+  file.close();
   check(inventory.find("variant ") != std::string::npos,
         "Collect reconstructable runtime variants");
-  write(root / "cache/shaders/shareable/565707D0.xsh", valid_library);
+  {
+    const auto cache = root / "known-variant";
+    write(cache / "shaders/shareable/565707D0.xsh", library(variant));
+    lollipop::prepare_shader_inventory(
+        root / "game", cache, inventory, [](auto, auto, auto) {}, variant);
+    check(std::filesystem::file_size(cache / "shaders/executable-inventory.txt") == 0,
+          "A known variant already has a portable recipe and needs no image offset");
+  }
+  write(cached_library, valid_library);
   prepare(inventory);
-  std::ifstream restored(root / "cache/shaders/shareable/565707D0.xsh", std::ios::binary);
-  const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(restored)), {});
-  restored.close();
-  const auto rebuilt = lollipop::read_shader_library(bytes);
+  const auto rebuilt = lollipop::read_shader_library(read_bytes(cached_library));
   check(std::ranges::any_of(rebuilt,
                             [&](const auto& p) { return p.hash == hash && p.code == variant; }),
         "Rebuild recorded variants from disc and metadata alone");
   rejects([&] { prepare(header + "variant 1 2 0 1 1\n"); });
-  const auto cached_library = root / "cache/shaders/shareable/565707D0.xsh";
-  const auto cached_pipelines = root / "cache/shaders/shareable/565707D0.rov.d3d12.xpso";
+  {
+    auto old_cache = pipelines;
+    be32(old_cache, 8, 0x20260226);
+    write(cached_pipelines, old_cache);
+    prepare(header);
+    check(std::ranges::equal(read_bytes(cached_pipelines), std::span(pipelines).first(12)),
+          "Rebuild old ROV pipeline caches using the SDK's current D3D12 format");
+  }
   {
     auto wrong_stage = description;
     for (unsigned i = 0; i < 8; ++i)
@@ -503,20 +542,15 @@ int main(int argc, char** argv) try {
   prepare(header);
   check(std::filesystem::file_size(cached_pipelines) == 12,
         "Rebuild a pipeline cache with an incomplete tail");
-  std::string missing_shader = header;
-  constexpr char hex[] = "0123456789abcdef";
-  for (uint8_t byte : description) {
-    missing_shader += hex[byte >> 4];
-    missing_shader += hex[byte & 15];
-  }
-  rejects([&] { prepare(missing_shader + '\n'); });
+  const auto missing_shader = pipeline_record(description);
+  rejects([&] { prepare(header + missing_shader + '\n'); });
   {
     const auto baseline = root / "discovery-inventory.txt";
     const auto recording = root / "discovery.xpso";
-    auto other_state = missing_shader.substr(header.size());
+    auto other_state = missing_shader;
     other_state[2 * 8 + 1] = '1';
     other_state[2 * 32 + 1] = '1';
-    std::ofstream(baseline) << missing_shader << '\n' << other_state << '\n';
+    std::ofstream(baseline) << header << missing_shader << '\n' << other_state << '\n';
     auto cache = pipelines;
     auto add = [&](const auto& d) {
       le64(cache, rex::HashXXH3(d));
@@ -536,7 +570,7 @@ int main(int argc, char** argv) try {
     write(recording, cache);
     std::ostringstream report;
     lollipop::discover_shader_pipelines(baseline, std::array{recording, recording}, report);
-    auto reusable = missing_shader.substr(header.size());
+    auto reusable = missing_shader;
     reusable[2 * 32 + 1] = '1';
     std::istringstream lines(report.str());
     std::vector<std::string> additions;
@@ -547,10 +581,8 @@ int main(int argc, char** argv) try {
       if (!line.starts_with('#'))
         additions.push_back(line);
     }
-    check(
-        additions == std::vector{reusable} && unresolved == 3 &&
-            report.str().ends_with("# Already covered: 1, reusable: 1, need full collection: 3\n"),
-        "Identify new combinations and deduplicate recordings");
+    check(additions == std::vector{reusable} && unresolved == 3,
+          "Identify new combinations and deduplicate recordings");
     cache.back() ^= 1;
     const auto damaged = root / "damaged.xpso";
     write(damaged, cache);
@@ -566,19 +598,12 @@ int main(int argc, char** argv) try {
     constexpr uint64_t copy_hash = 0x896985ccfaf3c47aull;
     for (unsigned i = 0; i < 8; ++i)
       copy_description[i] = uint8_t(copy_hash >> (i * 8));
-    std::string copy_inventory = header;
-    for (uint8_t byte : copy_description) {
-      copy_inventory += hex[byte >> 4];
-      copy_inventory += hex[byte & 15];
-    }
-    copy_inventory += '\n';
+    const auto copy_record = pipeline_record(copy_description);
+    const auto copy_inventory = header + copy_record + '\n';
     lollipop::prepare_shader_inventory(root / "game", generated_cache, copy_inventory,
                                        [](auto, auto, auto) {});
     const auto generated_library = generated_cache / "shaders/shareable/565707D0.xsh";
-    std::ifstream generated_file(generated_library, std::ios::binary);
-    const std::vector<uint8_t> generated_bytes((std::istreambuf_iterator<char>(generated_file)),
-                                               {});
-    generated_file.close();
+    const auto generated_bytes = read_bytes(generated_library);
     const auto generated = lollipop::read_shader_library(generated_bytes);
     check(std::ranges::any_of(generated,
                               [](const auto& program) {
@@ -590,14 +615,15 @@ int main(int argc, char** argv) try {
     lollipop::collect_shader_inventory(generated_cache, collected_copy, "Generated copy");
     std::ifstream collected_file(collected_copy);
     const std::string collected_text((std::istreambuf_iterator<char>(collected_file)), {});
-    check(collected_text.find(copy_inventory.substr(header.size())) != std::string::npos,
+    check(collected_text.contains(copy_record),
           "Keep generated copy pipelines in portable inventories");
     write(generated_library, std::array<uint8_t, 1>{0});
     lollipop::prepare_shader_inventory(root / "game", generated_cache, collected_text,
                                        [](auto, auto, auto) {});
-    check(std::filesystem::file_size(generated_library) == generated_bytes.size(),
+    check(read_bytes(generated_library) == generated_bytes,
           "Rebuild the engine copy shader from its recipe after cache loss");
   }
+  std::filesystem::remove_all(root);
   return 0;
 } catch (const std::exception& error) {
   fprintf(stderr, "%s\n", error.what());

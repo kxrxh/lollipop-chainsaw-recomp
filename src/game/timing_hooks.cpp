@@ -25,33 +25,27 @@ std::atomic<int> frame_rate{60};
 thread_local bool engine_tick_thread = false;
 thread_local double tick_delta = 0;
 
-void apply_frame_rate(int fps) {
-  frame_rate.store(fps, std::memory_order_relaxed);
-  const auto source = lollipop::settings::GetFlagSource("video_mode_refresh_rate");
-  if (source == lollipop::settings::Source::kDefault ||
-      source == lollipop::settings::Source::kRuntime)
-    lollipop::settings::SetFlagByName("video_mode_refresh_rate", std::to_string(std::max(60, fps)));
-}
 } // namespace
 
 bool lollipop::is_engine_tick_thread() { return engine_tick_thread; }
 double lollipop::engine_tick_delta() { return tick_delta; }
 
 void lollipop::configure_frame_rate() {
-  using lollipop::settings::Source;
-  const auto source = lollipop::settings::GetFlagSource("lollipop_fps");
-  const auto legacy = lollipop::settings::GetFlagSource("lollipop_60fps");
+  using settings::Source;
+  auto* fps = static_cast<rex::Setting<int32_t>*>(settings::GetFlagInfo("lollipop_fps"));
+  const auto source = fps->GetLayer();
+  const auto legacy = settings::GetFlagSource("lollipop_60fps");
   if (source == Source::kDefault ||
-      (legacy == Source::kCommandLine && source != Source::kCommandLine) ||
-      (legacy == Source::kEnvironment && source != Source::kCommandLine &&
-       source != Source::kEnvironment))
-    lollipop::settings::SetFlagByName(
-        "lollipop_fps", lollipop::settings::Query<bool>("lollipop_60fps") ? "60" : "30");
+      (settings::is_launch_override(legacy) && (legacy > source || source == Source::kRuntime))) {
+    // Keep a legacy launch override temporary even when the profile specifies an FPS cap.
+    rex::SettingsBatch batch;
+    if (source == Source::kRuntime)
+      (void)fps->Reset();
+    (void)fps->Set(legacy, settings::Query<bool>("lollipop_60fps") ? 60 : 30);
+  }
   static const auto watching =
-      static_cast<rex::Setting<int32_t>*>(lollipop::settings::GetFlagInfo("lollipop_fps"))
-          ->OnChange([](int32_t fps) { apply_frame_rate(fps); });
+      fps->Bind([](int32_t value) { frame_rate.store(value, std::memory_order_relaxed); });
   (void)watching;
-  apply_frame_rate(lollipop::settings::Query<int32_t>("lollipop_fps"));
 }
 
 void lollipop::set_settings_pause(bool paused) {

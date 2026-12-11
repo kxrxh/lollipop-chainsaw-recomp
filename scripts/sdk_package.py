@@ -5,6 +5,7 @@ import json
 from .build_tools import ROOT, sha256
 
 SDK = json.loads((ROOT / "patches/sdk.json").read_text(encoding="utf-8"))
+SDK_VERSION = SDK["version"]
 SDK_COMMIT = SDK["commit"]
 SDK_PATCHES = SDK["patches"]
 RUNTIME = SDK["windows"]["runtime"]

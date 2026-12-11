@@ -97,55 +97,16 @@ index 2efe2717..ab42b8c6 100644
 +
 +} // namespace rex::filesystem
 diff --git a/src/gpu/xenos/d3d12/pipeline_cache.cpp b/src/gpu/xenos/d3d12/pipeline_cache.cpp
-index c65641d..1465531 100644
 --- a/src/gpu/xenos/d3d12/pipeline_cache.cpp
 +++ b/src/gpu/xenos/d3d12/pipeline_cache.cpp
-@@ -29,30 +29,31 @@
-
- #include <format>
-
--#include <rex/assert.h>
--#include <rex/chrono.h>
--#include <rex/platform/perf.h>
- #include "gpu/xenos/d3d12/command_processor.h"
- #include "gpu/xenos/d3d12/pipeline_cache.h"
- #include "gpu/xenos/d3d12/render_target_cache.h"
-+#include "gpu/xenos/draw_state.h"
- #include "gpu/xenos/format/dxbc.h"
--#include "gpu/xenos/pipeline_priority.h"
-+#include "gpu/xenos/host/d3d12/d3d12_objects.h"
- #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
--#include <rex/xenos/register.h>
--#include "gpu/xenos/draw_state.h"
--#include <rex/xenos/format.h>
--#include <rex/xenos/packet.h>
--#include <rex/xenos/state.h>
-+#include "gpu/xenos/pipeline_priority.h"
-+#include <rex/assert.h>
-+#include <rex/bit.h>
-+#include <rex/chrono.h>
+@@ -45,6 +45,7 @@
+ #include <rex/xenos/format.h>
+ #include <rex/xenos/packet.h>
+ #include <rex/xenos/state.h>
 +#include <rex/gpu/graphics_system.h>
  #include <rex/hash.h>
  #include <rex/logging/log_category.h>
--#include <rex/platform/file.h>
- #include <rex/math.h>
--#include <rex/bit.h>
--#include <rex/string/text.h>
--#include <rex/platform/thread.h>
-+#include <rex/platform/file.h>
-+#include <rex/platform/perf.h>
- #include <rex/platform/sync.h>
-+#include <rex/platform/thread.h>
-+#include <rex/string/text.h>
- #include <rex/types.h>
--#include "gpu/xenos/host/d3d12/d3d12_objects.h"
-+#include <rex/xenos/format.h>
-+#include <rex/xenos/packet.h>
-+#include <rex/xenos/register.h>
-+#include <rex/xenos/state.h>
-
- namespace rex::gpu::d3d12 {
-
+ #include <rex/platform/file.h>
 @@ -304,6 +305,10 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
      logical_processor_count = 6;
    }
@@ -285,27 +246,6 @@ index c65641d..1465531 100644
 
    storage_.write_flush_shaders = false;
    storage_.write_flush_pipelines = false;
-@@ -689,7 +724,8 @@ void PipelineCache::EndSubmission() {
-     storage_.shader_file_flush_needed = false;
-     storage_.pipeline_file_flush_needed = false;
-   }
--  if (!creation_threads_.empty()) {
-+  if (!creation_threads_.empty() &&
-+      !command_processor_.GetXenosSettings().async_shader_compilation.Get()) {
-     CreateQueuedPipelinesOnProcessorThread();
-     bool await_creation_completion_event;
-     {
-@@ -2801,8 +2837,9 @@ bool PipelineCache::PrepareRuntimeDescriptionForQueuedCreation(
-     if (!translation->IsTranslated()) {
-       std::lock_guard<std::mutex> lock(translation_request_lock_);
-       if (!translation->IsTranslated()) {
-+        thread_local rex::string::StringBuffer worker_disasm_buffer;
-         translation->GetShader().AnalyzeUcode(
--            ucode_disasm_buffer_, command_processor_.GetXenosSettings().dump_shaders.Get());
-+            worker_disasm_buffer, command_processor_.GetXenosSettings().dump_shaders.Get());
-         if (!TranslateAnalyzedShader(*shader_translator_, *translation, dxbc_converter_, dxc_utils_,
-                                      dxc_compiler_)) {
-           REXGPU_FAIL(false, "Failed to translate queued {} shader", shader_type);
 @@ -2877,13 +2914,15 @@ void PipelineCache::CreationThread(size_t thread_index) {
      }
 
@@ -352,15 +292,16 @@ index c65641d..1465531 100644
 +
  }  // namespace rex::gpu::d3d12
 diff --git a/src/gpu/xenos/d3d12/pipeline_cache.h b/src/gpu/xenos/d3d12/pipeline_cache.h
-index a9ad98bb..f365bcdd 100644
 --- a/src/gpu/xenos/d3d12/pipeline_cache.h
 +++ b/src/gpu/xenos/d3d12/pipeline_cache.h
-@@ -242,6 +242,9 @@ class PipelineCache {
-     static constexpr u32 kVersion = 0x20210425;
+@@ -244,6 +244,11 @@ class PipelineCache {
+     static constexpr u32 kVersion = 0x20261207;
    });
 
 +  static_assert(sizeof(ShaderStoredHeader) == 12);
 +  static_assert(sizeof(PipelineDescription) == 64);
++  static_assert(PipelineDescription::kVersion == 0x20261207);
++  static_assert(DXBCShaderTranslator::Modification::kVersion == 0x20261207);
 +
    REX_PACKED_STRUCT(PipelineStoredDescription, {
      u64 description_hash;

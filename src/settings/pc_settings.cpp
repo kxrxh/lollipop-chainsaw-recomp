@@ -6,8 +6,8 @@
 #include <charconv>
 #include <fstream>
 #include <iomanip>
+#include <optional>
 #include <ranges>
-#include <set>
 #include <sstream>
 
 #include "settings/runtime_settings.h"
@@ -67,7 +67,7 @@ std::span<const pc_setting> pc_settings() {
        {{"true", "Original proportions"}, {"false", "Stretch to window"}}},
       {"resolution_scale",
        "Render resolution",
-       "Applies immediately. Higher GPU usage.",
+       "Higher resolutions increase GPU usage.",
        "2",
        1,
        {{"1", "1280 x 720"}, {"2", "2560 x 1440"}, {"3", "3840 x 2160"}}},
@@ -147,7 +147,7 @@ std::span<const pc_setting> pc_settings() {
        4,
        {},
        0.0f,
-       1.0f,
+       0.99f,
        0.01f},
       {"right_stick_deadzone_percentage",
        "Camera deadzone",
@@ -156,7 +156,7 @@ std::span<const pc_setting> pc_settings() {
        4,
        {},
        0.0f,
-       1.0f,
+       0.99f,
        0.01f},
       {"lollipop_music_volume", "Music volume", "Music loudness.", "10", 2, {}, 0, 10, 1},
       {"lollipop_sfx_volume",
@@ -210,9 +210,9 @@ pc_values read_pc_settings() {
   return values;
 }
 
-bool validate_pc_settings(const pc_values& values) {
-  if (values.size() != pc_settings().size() + 1)
-    return false;
+namespace {
+bool validate_fields(const pc_values& values) {
+  size_t checked = 0;
   std::istringstream rules(profile_rules);
   std::string line;
   while (std::getline(rules, line)) {
@@ -222,7 +222,8 @@ bool validate_pc_settings(const pc_values& values) {
       return false;
     const auto it = values.find(name);
     if (it == values.end())
-      return false;
+      continue;
+    ++checked;
     const auto& text = it->second;
     if (kind == "bool") {
       if (text != "true" && text != "false")
@@ -238,19 +239,68 @@ bool validate_pc_settings(const pc_values& values) {
         return error == std::errc{} && end == text.data() + text.size() && (rule >> low >> high) &&
                number >= low && number <= high;
       };
-      if (kind == "int" ? !within_range(0) : kind != "float" || !within_range(0.0f))
+      if (kind == "int" ? !within_range(0) : kind != "float" || !within_range(0.0))
         return false;
     }
   }
-  return true;
+  return checked == values.size();
 }
 
-bool save_pc_settings(const std::filesystem::path& path, const pc_values& values,
-                      std::string& error) {
-  if (!validate_pc_settings(values)) {
-    error = "Invalid settings. Nothing was saved.";
-    return false;
+// Parse only file entries. Runtime overrides can have wider ranges than the menu.
+std::optional<pc_values> parse_profile(std::istream& file) {
+  pc_values values;
+  std::string line;
+  while (std::getline(file, line)) {
+    std::istringstream words(line);
+    words >> std::ws;
+    if (words.eof() || words.peek() == '#')
+      continue;
+    std::string name, value;
+    char equals = 0;
+    if (!(words >> name >> equals >> std::quoted(value)) || equals != '=' ||
+        !(words >> std::ws).eof())
+      return std::nullopt;
+    if (name == "lollipop_60fps") {
+      if (value != "true" && value != "false")
+        return std::nullopt;
+      name = "lollipop_fps";
+      value = value == "true" ? "60" : "30";
+    }
+    if (name == "lollipop_fps" && (value == "90" || value == "120"))
+      value = "60";
+    if (name == "left_stick_deadzone_percentage" || name == "right_stick_deadzone_percentage") {
+      double deadzone{};
+      const auto [end, error] =
+          std::from_chars(value.data(), value.data() + value.size(), deadzone);
+      if (error == std::errc{} && end == value.data() + value.size() && deadzone > 0.99 &&
+          deadzone <= 1.0)
+        value = "0.99";
+    }
+    if (!values.emplace(name, value).second)
+      return std::nullopt;
   }
+  if (auto old = values.extract("lollipop_gpu_backend");
+      old && old.mapped() != "any" && old.mapped() != "d3d12" && old.mapped() != "vulkan")
+    return std::nullopt;
+  if (!file.eof() || file.bad() || !validate_fields(values))
+    return std::nullopt;
+  return values;
+}
+
+pc_values profile_edits(pc_values values) {
+  // Leave the underlying file value alone until the user actually edits the override.
+  std::erase_if(values, [](const auto& entry) {
+    const auto& [name, value] = entry;
+    const auto* flag = settings::GetFlagInfo(name);
+    if (!flag)
+      return false;
+    const auto current = flag->GetEntry();
+    return settings::is_launch_override(current.layer) && current.text == value;
+  });
+  return values;
+}
+
+bool write_profile(const std::filesystem::path& path, const pc_values& values, std::string& error) {
   try {
     std::ostringstream file;
     file.exceptions(std::ios::failbit | std::ios::badbit);
@@ -269,8 +319,77 @@ bool save_pc_settings(const std::filesystem::path& path, const pc_values& values
   }
 }
 
+} // namespace
+
+bool validate_pc_edits(const pc_values& values) {
+  if (values.size() != pc_settings().size() + 1 || !validate_fields(profile_edits(values)))
+    return false;
+  auto writable = [](std::string_view name, std::string_view value) {
+    const auto* flag = settings::GetFlagInfo(name);
+    return flag && !flag->IsFrozen() && flag->Check(value).has_value();
+  };
+  for (const auto& [name, value] : values) {
+    if (settings::GetFlagByName(name) == value)
+      continue;
+    if (!writable(name, value) ||
+        (name == "resolution_scale" && !writable("resolution_scale_y", value)))
+      return false;
+  }
+  return true;
+}
+
+bool requires_restart(std::string_view name, std::string_view driver) {
+  if (name == "resolution_scale")
+    return driver != "d3d12";
+  const auto* flag = settings::GetFlagInfo(name);
+  return flag && flag->GetConstraints().mode == rex::SettingMode::kRequiresRestart;
+}
+
+bool save_pc_settings(const std::filesystem::path& path, const pc_values& values,
+                      std::string& error) {
+  auto edits = profile_edits(values);
+  if (values.size() != pc_settings().size() + 1 || !validate_fields(edits)) {
+    error = "Invalid settings. Nothing was saved.";
+    return false;
+  }
+  if (edits.size() != values.size()) {
+    std::ifstream file(path);
+    if (file) {
+      auto previous = parse_profile(file);
+      if (!previous) {
+        error = "Could not read the previous settings.";
+        return false;
+      }
+      edits.merge(*previous);
+    } else if (std::error_code ec; std::filesystem::exists(path, ec) || ec) {
+      error = "Could not read the previous settings.";
+      return false;
+    }
+  }
+  return write_profile(path, edits, error);
+}
+
+bool restore_resolution_scale(const std::filesystem::path& path, std::string_view rejected,
+                              std::string_view restored) {
+  std::ifstream file(path);
+  if (!file)
+    return false;
+  auto profile = parse_profile(file);
+  file.close();
+  if (!profile)
+    return false;
+  // A later edit must win over the delayed driver notification.
+  auto scale = profile->find("resolution_scale");
+  if (scale == profile->end() || scale->second != rejected)
+    return true;
+  scale->second = restored;
+  std::string error;
+  return validate_fields(*profile) && write_profile(path, *profile, error);
+}
+
 void configure_pc_settings(const std::filesystem::path& path) {
   using settings::Source;
+  rex::SettingsBatch batch;
   auto set_from_layer = [](std::string_view name, std::string_view value, Source layer) {
     (void)REX_SETTINGS().SetText(layer, settings::setting_name(name), value);
   };
@@ -282,58 +401,11 @@ void configure_pc_settings(const std::filesystem::path& path) {
   }
   std::ifstream file(path);
   if (file) {
-    auto values = read_pc_settings();
-    if (values["window_width"] == "0")
-      values["window_width"] = "2560";
-    if (values["window_height"] == "0")
-      values["window_height"] = "1440";
-    std::string line;
-    std::set<std::string> provided;
-    bool valid = true;
-    while (std::getline(file, line)) {
-      std::istringstream words(line);
-      words >> std::ws;
-      if (words.eof() || words.peek() == '#')
-        continue;
-      std::string name, value;
-      char equals = 0;
-      if (!(words >> name >> equals >> std::quoted(value)) || equals != '=' ||
-          !(words >> std::ws).eof()) {
-        valid = false;
-        break;
-      }
-      if (name == "lollipop_60fps") {
-        if (value != "true" && value != "false") {
-          valid = false;
-          break;
-        }
-        name = "lollipop_fps";
-        value = value == "true" ? "60" : "30";
-      }
-      if (name == "lollipop_fps" && (value == "90" || value == "120"))
-        value = "60";
-      // Ignore the retired renderer setting without discarding other saved options.
-      if (name == "lollipop_gpu_backend") {
-        if ((value != "any" && value != "d3d12" && value != "vulkan") ||
-            !provided.insert(name).second) {
-          valid = false;
-          break;
-        }
-        continue;
-      }
-      if (!values.contains(name) || !provided.insert(name).second) {
-        valid = false;
-        break;
-      }
-      values[name] = value;
-    }
-    if (valid && file.eof() && validate_pc_settings(values)) {
-      for (const auto& name : provided) {
-        if (!values.contains(name))
-          continue;
-        set_from_layer(name, values.at(name), Source::kFile);
+    if (auto profile = parse_profile(file)) {
+      for (const auto& [name, value] : *profile) {
+        set_from_layer(name, value, Source::kFile);
         if (name == "resolution_scale")
-          set_from_layer("resolution_scale_y", values.at(name), Source::kFile);
+          set_from_layer("resolution_scale_y", value, Source::kFile);
       }
     } else {
       REXLOG_WARN("Ignoring invalid PC settings profile: {}", path.string());

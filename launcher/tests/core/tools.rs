@@ -144,8 +144,7 @@ fn cached_tool_links_are_rejected_before_execution_or_download() {
     );
 }
 
-#[test]
-fn resumable_download_checks_range_and_keeps_verified_bytes() {
+fn range_server(replies: &'static [(u64, &str)]) -> (String, std::thread::JoinHandle<()>) {
     use std::{
         io::{BufRead, BufReader},
         net::TcpListener,
@@ -153,32 +152,85 @@ fn resumable_download_checks_range_and_keeps_verified_bytes() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let server = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        stream
-            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-            .unwrap();
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        let mut headers = String::new();
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            if line == "\r\n" {
-                break;
-            }
-            headers.push_str(&line);
+        for (start, response) in replies {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let headers = BufReader::new(&stream)
+                .lines()
+                .map(Result::unwrap)
+                .take_while(|line| !line.is_empty())
+                .collect::<Vec<_>>();
+            assert!(
+                headers
+                    .iter()
+                    .any(|line| line.eq_ignore_ascii_case(&format!("range: bytes={start}-")))
+            );
+            stream.write_all(response.as_bytes()).unwrap();
         }
-        assert!(headers.to_ascii_lowercase().contains("range: bytes=4-"));
-        stream.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 4\r\nContent-Range: bytes 4-7/8\r\nConnection: close\r\n\r\nefgh").unwrap();
     });
+    (format!("http://{address}/asset"), server)
+}
+
+#[test]
+fn resumable_download_requests_each_segment_until_the_full_size_is_reached() {
+    let (url, server) = range_server(&[
+        (
+            3,
+            "HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\nContent-Range: bytes 3-5/9\r\nConnection: close\r\n\r\ndef",
+        ),
+        (
+            6,
+            "HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\nContent-Range: bytes 6-8/9\r\nConnection: close\r\n\r\nghi",
+        ),
+    ]);
     let temp = temp_dir();
     let file = temp.path().join("download");
-    fs::write(&file, "abcd").unwrap();
+    fs::write(&file, "abc").unwrap();
+    let progress = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let reports = progress.clone();
+    let tools = lollipop_launcher::tools::Tools::new(
+        std::sync::Arc::new(move |report| reports.lock().unwrap().push(report.percent)),
+        &temp.path().join("log"),
+    )
+    .unwrap();
+    tools.download(&url, &file, "fixture").unwrap();
+    assert_eq!(fs::read_to_string(file).unwrap(), "abcdefghi");
+    server.join().unwrap();
+    assert_eq!(
+        progress
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|&&p| p == 100)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn resume_truncates_on_a_full_response_and_preserves_partial_data_on_error() {
+    let temp = temp_dir();
+    let file = temp.path().join("download");
     let tools =
         lollipop_launcher::tools::Tools::new(std::sync::Arc::new(|_| {}), &temp.path().join("log"))
             .unwrap();
-    tools
-        .download(&format!("http://{address}/asset"), &file, "fixture")
-        .unwrap();
+    fs::write(&file, "old").unwrap();
+    let (url, server) = range_server(&[(
+        3,
+        "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc",
+    )]);
+    tools.download(&url, &file, "fixture").unwrap();
     server.join().unwrap();
-    assert_eq!(fs::read_to_string(file).unwrap(), "abcdefgh");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "abc");
+
+    let (url, server) = range_server(&[(
+        3,
+        "HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\nContent-Range: bytes 3-5/9\r\nConnection: close\r\n\r\nde",
+    )]);
+    assert!(tools.download(&url, &file, "fixture").is_err());
+    server.join().unwrap();
+    let partial = fs::read_to_string(file).unwrap();
+    assert!(partial.starts_with("abc") && "abcde".starts_with(&partial));
 }

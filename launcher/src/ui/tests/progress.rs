@@ -29,18 +29,12 @@ fn large_failure_log_renders_a_preview_and_returns_to_setup() {
         .window()
         .set_size(slint::LogicalSize::new(900.0, 640.0));
     controller.window.show().unwrap();
-    let start = Instant::now();
     fail(
         &controller.window,
         &mut controller.state.borrow_mut(),
         "Setup failed",
     );
     controller.window.window().take_snapshot().unwrap();
-    eprintln!(
-        "Large log preview: {} bytes rendered in {:?}",
-        controller.window.get_log_text().len(),
-        start.elapsed()
-    );
     assert!(controller.window.get_log_text().ends_with("FINAL ERROR"));
     assert!(controller.window.get_log_text().lines().count() <= 200);
     assert_eq!(

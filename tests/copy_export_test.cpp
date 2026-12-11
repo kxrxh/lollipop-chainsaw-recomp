@@ -54,7 +54,6 @@ int main() {
   words[std::to_underlying(Register::VGT_INDX_OFFSET)] = 65;
   if (matches(64))
     return 5;
-  words[std::to_underlying(Register::VGT_INDX_OFFSET)] = 0;
 
   // A streaming draw writes 4 KiB even when its export stream covers 16 MiB.
   const auto stream = words[c + 27];
@@ -85,7 +84,6 @@ int main() {
            {c + 27, 1},
            {c + 7 * 4, 0x3f800000},
            {c + 255 * 4 + 3, 0x00800000},
-           {std::to_underlying(Register::VGT_INDX_OFFSET), 1},
            {std::to_underlying(Register::VGT_MIN_VTX_INDX), 1},
            {std::to_underlying(Register::VGT_MAX_VTX_INDX), 0xffffff}}) {
     words[index] ^= mask;

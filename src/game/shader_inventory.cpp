@@ -27,7 +27,7 @@ constexpr size_t max_file_size = 512 * 1024 * 1024;
 constexpr std::array<uint8_t, 8> shader_header{'X', 'E', 'S', 'H', 0x20, 0x20, 0x12, 0x19};
 constexpr std::array<uint8_t, 8> vulkan_shader_header{'X', 'E', 'S', 'H', 0x20, 0x26, 0x10, 0x17};
 constexpr std::array<uint8_t, 12> pipeline_header{'X', 'E', 'P',  'S',  'D',  'X',
-                                                  'R', 'O', 0x20, 0x26, 0x02, 0x26};
+                                                  'R', 'O', 0x20, 0x26, 0x12, 0x07};
 using descriptions = std::map<uint64_t, std::array<uint8_t, description_size>>;
 constexpr uint64_t loading_copy_hash = 0x896985ccfaf3c47aull;
 
@@ -196,7 +196,7 @@ std::string encode_description(const std::array<uint8_t, description_size>& desc
 descriptions parse_inventory(std::string_view text) {
   std::istringstream file{std::string(text)};
   std::string line;
-  if (!read_line(file, line) || line != "lollipop-pipelines-v1 d3d12-rov 20260226")
+  if (!read_line(file, line) || line != pipeline_inventory_header)
     throw std::runtime_error("Unsupported pipeline inventory");
   descriptions result;
   while (read_line(file, line)) {
@@ -218,8 +218,16 @@ descriptions parse_inventory(std::string_view text) {
   }
   return result;
 }
-void apply_executable(std::string_view text, std::span<const uint8_t> image,
-                      std::map<uint64_t, shader_program>& programs) {
+
+struct executable_location {
+  size_t offset;
+  size_t size;
+  unsigned flags;
+};
+using executable_locations = std::map<uint64_t, executable_location>;
+
+executable_locations read_locations(std::string_view text) {
+  executable_locations locations;
   std::istringstream file{std::string(text)};
   std::string line;
   while (read_line(file, line)) {
@@ -227,25 +235,79 @@ void apply_executable(std::string_view text, std::span<const uint8_t> image,
       continue;
     std::istringstream fields(line);
     std::string tag;
-    uint64_t hash = 0, offset = 0, size = 0;
-    unsigned flags = 0;
-    fields >> tag >> std::hex >> hash >> offset >> size >> flags;
-    // The bundled executable shader records move together in the Japanese image.
-    if (offset == 0x7c554 || offset == 0x7c920 || offset == 0x7c9b0)
-      offset = guest_address(uint32_t(offset), uint32_t(offset + 0x100));
-    if (!fields || !(fields >> std::ws).eof() || flags > 3 || !size || size % 4 ||
-        offset > image.size() || size > image.size() - offset)
+    uint64_t hash = 0;
+    executable_location location{};
+    fields >> tag >> std::hex >> hash >> location.offset >> location.size >> location.flags;
+    if (!fields || !(fields >> std::ws).eof() || location.flags > 3 || location.size % 4 ||
+        !rex::xenos::ucode::IsValidShaderSize(location.size / 4) ||
+        !locations.emplace(hash, location).second)
       throw std::runtime_error("Invalid executable shader location");
-    const auto source = image.subspan(size_t(offset), size_t(size));
-    std::vector<uint8_t> code(source.begin(), source.end());
-    if (flags & 2)
+  }
+  return locations;
+}
+
+std::string encode_locations(const executable_locations& locations) {
+  std::ostringstream records;
+  for (const auto& [hash, location] : locations)
+    records << "executable " << std::hex << hash << ' ' << location.offset << ' ' << location.size
+            << ' ' << location.flags << '\n';
+  return std::move(records).str();
+}
+
+shader_program executable_shader(uint64_t hash, executable_location location,
+                                 std::span<const uint8_t> image) {
+  auto [offset, size, flags] = location;
+  // The bundled executable shader records move together in the Japanese image.
+  if (offset == 0x7c554 || offset == 0x7c920 || offset == 0x7c9b0)
+    offset = guest_address(uint32_t(offset), uint32_t(offset + 0x100));
+  if (offset > image.size() || size > image.size() - offset)
+    throw std::runtime_error("Invalid executable shader location");
+  const auto source = image.subspan(offset, size);
+  std::vector<uint8_t> code(source.begin(), source.end());
+  if (flags & 2)
+    for (size_t i = 0; i < code.size(); i += 4)
+      std::reverse(code.begin() + i, code.begin() + i + 4);
+  if (rex::HashXXH3(code) != hash)
+    throw std::runtime_error("Executable shader does not match the supported disc");
+  return {hash, bool(flags & 1), std::move(code)};
+}
+
+void merge_recorded_shaders(const std::filesystem::path& library,
+                            std::span<const uint8_t> executable,
+                            std::map<uint64_t, shader_program>& programs,
+                            executable_locations& locations, const shader_progress& progress) {
+  if (!std::filesystem::is_regular_file(library))
+    return;
+  auto merged = programs;
+  try {
+    add_programs(merged, read_shader_library(read_file(library)));
+  } catch (const std::runtime_error&) {
+    progress("Rebuilding recorded shader cache", 0, 0);
+    return;
+  }
+  // Only runtime additions need an image search. Bundled variants and automatic
+  // predictions are already reproducible, even when a prior run wrote them to XSH.
+  for (const auto& [hash, program] : merged) {
+    if (executable.empty() || programs.contains(hash))
+      continue;
+    auto found = std::ranges::search(executable, program.code);
+    bool swapped = false;
+    if (found.empty()) {
+      auto code = program.code;
       for (size_t i = 0; i < code.size(); i += 4)
         std::reverse(code.begin() + i, code.begin() + i + 4);
-    if (rex::HashXXH3(code) != hash)
-      throw std::runtime_error("Executable shader does not match the supported disc");
-    add_programs(programs, {{hash, bool(flags & 1), std::move(code)}});
+      found = std::ranges::search(executable, code);
+      swapped = true;
+    }
+    if (found.empty())
+      continue;
+    const auto offset = size_t(found.begin() - executable.begin());
+    locations[hash] = {offset, program.code.size(),
+                       unsigned(program.vertex) | (unsigned(swapped) << 1)};
   }
+  programs = std::move(merged);
 }
+
 void apply_variants(std::string_view text, std::map<uint64_t, shader_program>& programs) {
   std::istringstream file{std::string(text)};
   std::string line;
@@ -654,7 +716,8 @@ uint32_t prepare_shader_inventory(const std::filesystem::path& game,
   const auto library = cache / "shaders/disc-library.xsh";
   const auto identity = cache / "shaders/disc-library.id";
   std::vector<std::filesystem::path> files;
-  std::string fingerprint = "lollipop-disc-shaders-v2\n";
+  std::string fingerprint =
+      "lollipop-disc-shaders-v3\n" + std::to_string(rex::HashXXH3(executable)) + '\n';
   for (const auto& entry : std::filesystem::recursive_directory_iterator(game / "AshGame")) {
     if (!entry.is_regular_file() || (entry.path().extension() != ".xxx" &&
                                      entry.path().filename() != "GlobalShaderCache-Xbox360.bin"))
@@ -695,62 +758,44 @@ uint32_t prepare_shader_inventory(const std::filesystem::path& game,
     }
     if (programs.empty())
       throw std::runtime_error("No supported shaders were found on this disc");
+    // Only cache programs that a fresh installation can find without location records.
+    add_programs(programs, scan_shader_containers(executable));
     publish_file(library, serialize_programs(programs));
     publish_file(identity, {reinterpret_cast<const uint8_t*>(stamp.data()), stamp.size()});
   }
-  const size_t disc_programs = programs.size();
-  add_programs(programs, scan_shader_containers(executable));
-  apply_executable(inventory, executable, programs);
-  auto disc = programs;
-  const auto runtime_library = directory / "565707D0.xsh";
-  if (std::filesystem::is_regular_file(runtime_library)) {
+  const auto locations_path = cache / "shaders/executable-inventory.txt";
+  auto locations = read_locations(inventory);
+  for (const auto& [hash, location] : locations)
+    add_programs(programs, {executable_shader(hash, location, executable)});
+  std::string cached_locations;
+  if (previous == stamp && std::filesystem::is_regular_file(locations_path)) {
     try {
-      add_programs(programs, read_shader_library(read_file(runtime_library)));
+      const auto bytes = read_file(locations_path);
+      cached_locations.assign(bytes.begin(), bytes.end());
+      for (const auto& [hash, location] : read_locations(cached_locations)) {
+        if (programs.contains(hash))
+          continue;
+        add_programs(programs, {executable_shader(hash, location, executable)});
+        locations.emplace(hash, location);
+      }
     } catch (const std::runtime_error&) {
-      programs = disc;
-      progress("Rebuilding recorded shader cache", 0, 0);
+      progress("Rebuilding executable shader locations", 0, 0);
     }
   }
-  std::ostringstream locations;
-  {
-    std::istringstream records{std::string(inventory)};
-    std::string line;
-    while (read_line(records, line))
-      if (line.starts_with("executable "))
-        locations << line << '\n';
-  }
-  for (const auto& [hash, program] : programs) {
-    if (disc.contains(hash) || executable.empty())
-      continue;
-    auto found = std::ranges::search(executable, program.code);
-    bool swapped = false;
-    if (found.empty()) {
-      auto code = program.code;
-      for (size_t i = 0; i < code.size(); i += 4)
-        std::reverse(code.begin() + i, code.begin() + i + 4);
-      found = std::ranges::search(executable, code);
-      swapped = true;
-    }
-    if (found.empty())
-      continue;
-    const auto offset = found.begin() - executable.begin();
-    locations << "executable " << std::hex << hash << ' ' << offset << ' ' << program.code.size()
-              << ' ' << (unsigned(program.vertex) | (unsigned(swapped) << 1)) << '\n';
-    disc.emplace(hash, program);
-  }
-  if (disc.size() != disc_programs)
-    publish_file(library, serialize_programs(disc));
-  const auto executable_locations = locations.str();
-  if (!executable_locations.empty())
-    publish_file(cache / "shaders/executable-inventory.txt",
-                 {reinterpret_cast<const uint8_t*>(executable_locations.data()),
-                  executable_locations.size()});
+  const auto runtime_library = directory / "565707D0.xsh";
+  const auto merge_recordings = [&] {
+    merge_recorded_shaders(runtime_library, executable, programs, locations, progress);
+    const auto text = encode_locations(locations);
+    if (previous != stamp || text != cached_locations)
+      publish_file(locations_path, {reinterpret_cast<const uint8_t*>(text.data()), text.size()});
+  };
   auto pipelines = parse_inventory(inventory);
   if (std::ranges::any_of(
           pipelines, [](const auto& entry) { return le64(entry.second, 0) == loading_copy_hash; }))
     add_programs(programs, {make_loading_copy_shader()});
   apply_variants(inventory, programs);
   if (!d3d12_pipelines) {
+    merge_recordings();
     publish_file(runtime_library, serialize_programs(programs, vulkan_shader_header));
     progress("Loaded game shaders", uint32_t(programs.size()), uint32_t(programs.size()));
     return uint32_t(programs.size());
@@ -801,7 +846,7 @@ uint32_t prepare_shader_inventory(const std::filesystem::path& game,
   }
   if (!predictions_ready) {
     std::ostringstream report;
-    predicted = predict(files, inventory, disc, progress, report);
+    predicted = predict(files, inventory, programs, progress, report);
     publish_file(predicted_library, serialize_programs(predicted.programs));
     std::vector<uint8_t> data(pipeline_header.begin(), pipeline_header.end());
     for (const auto& [hash, description] : predicted.pipelines) {
@@ -819,6 +864,7 @@ uint32_t prepare_shader_inventory(const std::filesystem::path& game,
   for (auto& [hash, program] : predicted.programs)
     inferred.push_back(std::move(program));
   add_programs(programs, std::move(inferred));
+  merge_recordings();
   pipelines.merge(predicted.pipelines);
   const auto invalid_pipeline = [&](const auto& entry) {
     return !valid_stages(programs, entry.second);
@@ -872,8 +918,8 @@ void collect_shader_inventory(const std::filesystem::path& cache,
   auto observed = disc;
   add_programs(observed, read_shader_library(read_file(cache / "shaders/shareable/565707D0.xsh")));
   apply_variants(previous_text, observed);
-  std::string text =
-      "lollipop-pipelines-v1 d3d12-rov 20260226\n# Coverage: " + std::string(coverage) + '\n';
+  std::string text(pipeline_inventory_header);
+  text += "\n# Coverage: " + std::string(coverage) + '\n';
   {
     std::istringstream previous(previous_text);
     std::string line;
@@ -881,10 +927,18 @@ void collect_shader_inventory(const std::filesystem::path& cache,
       if (line.starts_with("# Coverage: ") && line != "# Coverage: " + std::string(coverage))
         text += line + '\n';
   }
-  const auto executable_locations = cache / "shaders/executable-inventory.txt";
-  if (std::filesystem::is_regular_file(executable_locations)) {
-    const auto bytes = read_file(executable_locations);
-    text.append(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+  const auto locations_path = cache / "shaders/executable-inventory.txt";
+  if (std::filesystem::is_regular_file(locations_path)) {
+    const auto bytes = read_file(locations_path);
+    const auto locations = read_locations(std::string(bytes.begin(), bytes.end()));
+    for (const auto& [hash, location] : locations) {
+      const auto it = observed.find(hash);
+      if (it == observed.end() || it->second.code.size() != location.size ||
+          it->second.vertex != bool(location.flags & 1))
+        throw std::runtime_error("Executable shader record does not match the recorded program");
+      disc.emplace(hash, it->second);
+    }
+    text += encode_locations(locations);
   }
   std::map<uint64_t, bool> needed;
   for (const auto& [hash, description] : pipelines)

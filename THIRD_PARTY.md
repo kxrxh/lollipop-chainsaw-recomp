@@ -11,13 +11,14 @@ redistributions must retain the copyright notice, license terms and disclaimer.
 | Component | Use | License / notice |
 | --- | --- | --- |
 | [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) | Recompilation, runtime and Xenos graphics | [BSD notice](patches/LICENSE.rexglue) |
-| [Vulkan Headers](https://github.com/KhronosGroup/Vulkan-Headers/tree/409c16be502e39fe70dd6fe2d9ad4842ef2c9a53) | SDK Vulkan backend | [Upstream notices](https://github.com/KhronosGroup/Vulkan-Headers/tree/409c16be502e39fe70dd6fe2d9ad4842ef2c9a53/LICENSES) |
-| [Vulkan Memory Allocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator/tree/1d8f600fd424278486eade7ed3e877c99f0846b1) | SDK Vulkan backend | [MIT license](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator/blob/1d8f600fd424278486eade7ed3e877c99f0846b1/LICENSE.txt) |
+| [ReXGlue command-line tool](https://github.com/rexglue/rexglue-sdk/tree/v0.14.0/src/rexglue) | Code generation with the GNU binutils PowerPC disassembler | [Tool notice](https://github.com/rexglue/rexglue-sdk/blob/v0.14.0/src/rexglue/NOTICE), [GPL 2.0 or later](https://github.com/rexglue/rexglue-sdk/blob/v0.14.0/docs/licenses/disasm/COPYING) |
+| [Vulkan Headers](https://github.com/KhronosGroup/Vulkan-Headers/tree/9fbc2a782ee3f8a4db64e7d991e23da75e893f44) | SDK Vulkan backend | [Upstream notices](https://github.com/KhronosGroup/Vulkan-Headers/tree/9fbc2a782ee3f8a4db64e7d991e23da75e893f44/LICENSES) |
+| [Vulkan Memory Allocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator/tree/0f1a757da579831283413295cc7f3b47eb521c77) | SDK Vulkan backend | [MIT license](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator/blob/0f1a757da579831283413295cc7f3b47eb521c77/LICENSE.txt) |
 | [TLSF](https://github.com/mattconte/tlsf) | Guest memory allocator | [BSD notice in tlsf.h](https://github.com/mattconte/tlsf/blob/deff9ab509341f264addbd3c8ada533678591905/tlsf.h) |
 | [Xenia](https://github.com/xenia-project/xenia) | ReXGlue foundations | Included in the ReXGlue notice |
 | [libmspack](https://github.com/kyz/libmspack) | LZX decoding, with a separate XMem padding mode in the SDK patch | [LGPL 2.1 notice](patches/LICENSE.libmspack) |
 | [PM.RAZOR / SSX-RexGlue](https://github.com/pmrazor/SSX-RexGlue) | Adapted texture-copy bounds and scaled-wrapper fixes | [BSD notice](patches/SSX-RexGlue-LICENSE.txt) |
-| [LLVM 20.1.8](https://github.com/llvm/llvm-project/releases/tag/llvmorg-20.1.8) | Bundled minimal C++ toolchain | [LLVM notice](launcher/assets/LICENSE.LLVM), [Clang notice](launcher/assets/LICENSE.Clang), [LLD notice](launcher/assets/LICENSE.LLD) |
+| [LLVM 22.1.8](https://github.com/llvm/llvm-project/releases/tag/llvmorg-22.1.8) | Bundled minimal C++ toolchain | [LLVM notice](launcher/assets/LICENSE.LLVM), [Clang notice](launcher/assets/LICENSE.Clang), [LLD notice](launcher/assets/LICENSE.LLD) |
 | [extract-xiso](https://github.com/XboxDev/extract-xiso) | Disc extraction | [Upstream license](https://github.com/XboxDev/extract-xiso/blob/master/LICENSE.TXT) |
 | [Python](https://www.python.org/) | Build, packaging and development scripts | [Upstream license](https://docs.python.org/3/license.html) |
 | [Fluent System Icons](https://github.com/microsoft/fluentui-system-icons/tree/a3de63245b4fa49c30e20d9838593a105affe774) | Launcher navigation and window icons | [MIT license](launcher/assets/LICENSE.Fluent), [notices](launcher/assets/NOTICES.Fluent) |

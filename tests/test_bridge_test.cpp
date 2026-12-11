@@ -8,14 +8,6 @@
 #include <thread>
 
 #include "input_fixture.h"
-#include "settings/runtime_settings.h"
-
-class bridge_settings final : public rex::SettingOwner {
-public:
-  bridge_settings() : SettingOwner("test") {}
-  REX_SETTING(bool, bridge_test_flag, true, "Test hot setting");
-  REX_SETTING(rex::i32, bridge_test_restart, 1, "Test restart setting", rex::kRestart);
-};
 
 using lollipop::execute_test_command;
 using lollipop::test_controls;
@@ -91,9 +83,6 @@ int main() {
   if (!check_game_bridge())
     return 27;
   input_fixture app("lollipop-test-bridge");
-  bridge_settings settings;
-  if (!REX_SETTINGS().Register(settings))
-    return 100;
   auto controls = std::make_shared<test_controls>();
   const auto run = [&](const std::string& s) { return execute_test_command(*controls, s); };
   for (const auto* command : {"mouse_motion", "mouse_motion 1", "mouse_motion nan 0",
@@ -104,13 +93,14 @@ int main() {
   if (run("mouse_motion 0.5 -100") != "ok motion" || !controls->mouse_motion ||
       *controls->mouse_motion != std::array{0.5f, -100.0f})
     return 42;
-  controls->mouse_motion.reset();
   for (const auto* command :
        {"achievement_unlock", "achievement_unlock 0", "achievement_unlock text",
-        "achievement_unlock 1 extra", "achievement_unlock 4294967296", "achievement_unlock 1"}) {
-    if (!run(command).starts_with("error"))
+        "achievement_unlock 1 extra", "achievement_unlock 4294967296"}) {
+    if (!run(command).starts_with("error achievement_unlock"))
       return 40;
   }
+  if (run("achievement_unlock 1") != "error no running title")
+    return 43;
   if (!run("game_settings_state").starts_with("ok loading ") ||
       !run("game_settings_state extra").starts_with("error"))
     return 24;
@@ -133,15 +123,17 @@ int main() {
     return 23;
   if (run("ui_key space 1") != "ok key" || run("ui_key space 0") != "ok key")
     return 29;
-  if (run("set test.bridge_test_flag false") != "ok false" ||
-      run("get test.bridge_test_flag") != "ok false")
+  if (run("set lollipop.film_grain false") != "ok false" ||
+      run("get lollipop_film_grain") != "ok false")
     return 1;
+  if (!run("set lollipop.language JPN").starts_with("error setting requires restart"))
+    return 100;
   for (const auto* invalid :
-       {"get missing", "set test.bridge_test_restart 2", "input 4096 0 0 0 0 10001",
-        "input 4096 32768 0 0 0 100", "input 4096 0 0 0 0 -1", "input garbage",
-        "input 0 0 0 0 0 1 extra", "input 0 0 0 0 0 1 255", "input 0 0 0 0 0 1 -1 0",
-        "input 0 0 0 0 0 1 256 0", "input 0 0 0 0 0 1 0 -1", "input 0 0 0 0 0 1 0 256",
-        "input 0 0 0 0 0 1 0 0 extra", "ui_mouse -1 0 1", "ui_mouse 1 1 2"}) {
+       {"get missing", "input 4096 0 0 0 0 10001", "input 4096 32768 0 0 0 100",
+        "input 4096 0 0 0 0 -1", "input garbage", "input 0 0 0 0 0 1 extra",
+        "input 0 0 0 0 0 1 255", "input 0 0 0 0 0 1 -1 0", "input 0 0 0 0 0 1 256 0",
+        "input 0 0 0 0 0 1 0 -1", "input 0 0 0 0 0 1 0 256", "input 0 0 0 0 0 1 0 0 extra",
+        "ui_mouse -1 0 1", "ui_mouse 1 1 2"}) {
     if (!run(invalid).starts_with("error"))
       return 2;
   }
@@ -166,17 +158,14 @@ int main() {
   if (run("ui_mouse 1046 733 1") != "ok mouse" ||
       controls->mouse_event != std::optional{std::array{1046, 733, 1}})
     return 6;
-  rex::hid::PadState state{};
   if (run("input 4096 12345 -23456 20000 0 1000 255 128") != "ok input")
     return 3;
-  state = controls->read_pad(true);
+  auto state = controls->read_pad(true);
   if (state.buttons != 4096 || state.thumb_lx != 12345 || state.thumb_ly != -23456 ||
-      state.left_trigger != 255 || state.right_trigger != 128)
+      state.thumb_rx != 20000 || state.left_trigger != 255 || state.right_trigger != 128)
     return 4;
-  {
-    std::lock_guard lock(controls->mutex);
-    controls->release_at = std::chrono::steady_clock::time_point{} + std::chrono::milliseconds(1);
-  }
+  // A zero-duration input must already have expired when the guest polls it.
+  run("input 4096 12345 -23456 20000 0 0 255 128");
   state = controls->read_pad(true);
   if (state.buttons != 0 || state.thumb_lx != 0 || state.left_trigger != 0 ||
       state.right_trigger != 0)
@@ -215,34 +204,31 @@ int main() {
   state = input.GetState(0).value().state;
   if (state.buttons != 0)
     return 14;
-  {
-    std::lock_guard lock(controls->mutex);
-    controls->release_at = std::chrono::steady_clock::time_point{} + std::chrono::milliseconds(1);
-  }
-  state = input.GetState(0).value().state;
+  run("input 16 0 0 0 0 0");
+  (void)input.GetState(0);
   run("input 16 0 0 0 0 5000");
   state = input.GetState(0).value().state;
   if (state.buttons != 16)
     return 15;
   run("input_device gamepad");
   run("input 4096 0 0 0 0 5000");
-  state = input.GetState(0).value().state;
+  (void)input.GetState(0);
   if (input.IsKeyboardActive())
     return 20;
   run("input_device keyboard");
   run("input 16384 0 0 0 0 5000");
-  state = input.GetState(0).value().state;
+  (void)input.GetState(0);
   if (!input.IsKeyboardActive())
     return 21;
   run("input_device gamepad");
   run("input 8192 0 0 0 0 5000");
-  state = input.GetState(0).value().state;
+  (void)input.GetState(0);
   if (input.IsKeyboardActive())
     return 22;
   run("input 0 0 0 0 0 0");
   run("input_device keyboard");
   run("input 0 0 0 7000 0 5000");
-  state = input.GetState(0).value().state;
+  (void)input.GetState(0);
   if (!input.IsKeyboardActive())
     return 23;
   run("input_device gamepad");

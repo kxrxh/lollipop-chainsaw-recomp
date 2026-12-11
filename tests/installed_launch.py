@@ -22,10 +22,10 @@ def probe(executable, root, expected, extra=()):
     log = root / "probe.log"
     log.unlink(missing_ok=True)
     result = subprocess.run(
-        [executable, "--lollipop_precompile_only=true", "--ui.driver=none",
+        [executable, "--lollipop.precompile_only=true", "--ui.driver=none",
          "--hid.drivers=none", "--apu.driver=none", "--gpu.driver=null",
-         f"--user_data_root={root / 'user'}",
-         f"--cache_root={root / 'cache'}", f"--log_file={log}", *extra],
+         f"--app.user_root={root / 'user'}",
+         f"--app.cache_root={root / 'cache'}", f"--log.file_name={log}", *extra],
         cwd=root.parent, capture_output=True, timeout=30)
     output = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
     if result.returncode == 0 or expected not in output:
@@ -37,8 +37,8 @@ def probe_tools(executable, codegen, root):
     package = root / "package"
     package.mkdir(parents=True)
     inventory, recording, manifest = (root / name for name in ("inventory.txt", "recording.xpso", "manifest.toml"))
-    inventory.write_text("lollipop-pipelines-v1 d3d12-rov 20260226\n", encoding="utf-8")
-    recording.write_bytes(b"XEPSDXRO\x20\x26\x02\x26")
+    inventory.write_text("lollipop-pipelines-v1 d3d12-rov 20261207\n", encoding="utf-8")
+    recording.write_bytes(b"XEPSDXRO\x20\x26\x12\x07")
     manifest.write_text("", encoding="utf-8")
     for source, arguments, code, expected in [
         (executable.with_name("lollipop_shader_tool" + executable.suffix),
@@ -54,32 +54,31 @@ def probe_tools(executable, codegen, root):
         output = (result.stdout + result.stderr).decode("utf-8", errors="replace")
         if result.returncode != code or expected not in output:
             raise RuntimeError(f"Unicode path failed for {source.name} ({result.returncode}):\n{output}")
+        if source.stem == "lollipop_dlc_tool":
+            usage = subprocess.run([binary / source.name], cwd=root.parent,
+                                   capture_output=True, timeout=30)
+            if usage.returncode != 64 or b"Usage:" not in usage.stderr:
+                raise RuntimeError("The DLC tool did not report a command-line usage error.")
 
 
 def main(executable, codegen):
-    with tempfile.TemporaryDirectory(prefix="direct launch [é Ж 日本語 العربية 😀] ") as folder:
+    with tempfile.TemporaryDirectory(prefix="Мои игры ") as folder:
         sandbox = Path(folder)
-        runtime = sandbox / "runtime"
-        stage_runtime(executable, runtime)
         build = "win-amd64-release" if os.name == "nt" else "linux-amd64-release"
         for name, location, game in [
             ("installed", f"out/build/{build}", "game"),
-            ("manual build", "out/build/custom build", "game"),
-            ("portable", ".", "game"),
             ("extracted", ".", "."),
-            ("incomplete", ".", "game"),
             ("missing", ".", None),
         ]:
             root = sandbox / name
             binary = root / location
-            stage_runtime(runtime / executable.name, binary)
+            stage_runtime(executable, binary)
             if game is not None:
                 data = root / game
                 data.mkdir(parents=True, exist_ok=True)
                 (data / "default.xex").touch()
-                for directory in ("AshGame", "Engine"):
-                    if name != "incomplete" or directory == "AshGame":
-                        (data / directory).mkdir()
+                (data / "AshGame").mkdir()
+                (data / "Engine").mkdir()
             if name == "installed":
                 (root / "out/launcher").mkdir()
                 (root / "out/launcher/install.id").write_text("Lollipop Chainsaw Recomp v1")
@@ -88,6 +87,8 @@ def main(executable, codegen):
                 for option in ("game_data_root", "title.game_root"):
                     probe(binary / executable.name, root, "This game build does not match default.xex",
                           [f"--{option}={root / 'game'}"])
+                    probe(binary / executable.name, root, "This game build does not match default.xex",
+                          [f"--{option}={root / 'game/default.xex'}"])
                     probe(binary / executable.name, root, "does not exist",
                           [f"--{option}={root / 'override'}"])
                 (binary / "lollipop.toml").write_text(

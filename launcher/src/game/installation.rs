@@ -1,5 +1,5 @@
 use crate::{files, packages, platform, releases};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -24,13 +24,18 @@ pub fn build_state(destination: &Path) -> PathBuf {
 }
 pub fn ready(destination: &Path) -> bool {
     platform::GAME_AVAILABLE
-        && platform::build_directory(destination)
-            .join(platform::executable("lollipop"))
-            .is_file()
+        && playable_build(&platform::build_directory(destination))
         && destination.join("game/default.xex").is_file()
         && destination.join("game/AshGame").is_dir()
         && destination.join("game/Engine").is_dir()
         && !build_state(destination).join("setup.pending").exists()
+}
+fn playable_build(build: &Path) -> bool {
+    build.join(platform::executable("lollipop")).is_file()
+        && (!cfg!(target_os = "linux") || build.join("pipelines.txt").is_file())
+        && packages::RUNTIME
+            .iter()
+            .all(|name| build.join(name).is_file())
 }
 pub fn initialize(destination: &Path) -> Result<()> {
     files::no_links(destination)?;
@@ -97,10 +102,27 @@ pub fn stage(destination: &Path) -> PathBuf {
         "out/build/game-staging"
     })
 }
+fn clear_pending(state: &Path) -> Result<()> {
+    match fs::remove_file(state.join("setup.pending")) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => {
+            Err(e).context("Could not clear the setup marker. Close other programs and retry.")
+        }
+    }
+}
+
 pub fn recover(destination: &Path) -> Result<()> {
     let state = build_state(destination);
     let journal = state.join("publish.pending");
-    if !journal.is_file() {
+    let active = platform::build_directory(destination);
+    if !journal.try_exists()? {
+        // Staging never changes the active build. Only an update of a playable
+        // installation may be abandoned without completing publication.
+        let pending = state.join("setup.pending");
+        if pending.try_exists()? && fs::read(&pending)? == b"Updating" && playable_build(&active) {
+            clear_pending(&state)?;
+        }
         return Ok(());
     }
     let record = fs::read_to_string(&journal)?;
@@ -117,7 +139,6 @@ pub fn recover(destination: &Path) -> Result<()> {
         "The update recovery record is invalid. Keep your user folder; details are in the setup log."
     );
     let previous = state.join(id);
-    let active = platform::build_directory(destination);
     files::no_links(&previous)?;
     files::no_links(&active)?;
     let restored = previous.is_dir() && !active.is_dir();
@@ -127,7 +148,7 @@ pub fn recover(destination: &Path) -> Result<()> {
         }
         fs::rename(&previous, &active)?;
     }
-    let playable = active.join(platform::executable("lollipop")).is_file();
+    let playable = playable_build(&active);
     ensure!(
         !previous.is_dir() || playable,
         "The previous game build could not be recovered. Choose Repair game again."
@@ -135,7 +156,7 @@ pub fn recover(destination: &Path) -> Result<()> {
     let published =
         !restored && !stage(destination).exists() && (previous.is_dir() || previous_state == "new");
     if playable && (published || previous_state == "ready") {
-        let _ = fs::remove_file(state.join("setup.pending"));
+        clear_pending(&state)?;
     }
     fs::remove_file(journal)?;
     if previous.is_dir() {
@@ -144,14 +165,36 @@ pub fn recover(destination: &Path) -> Result<()> {
     Ok(())
 }
 pub(crate) fn build_complete(build: &Path) -> bool {
-    ["lollipop", "lollipop_shader_tool", "lollipop_dlc_tool"]
-        .iter()
-        .all(|name| build.join(platform::executable(name)).is_file())
-        && (!cfg!(target_os = "linux") || build.join("pipelines.txt").is_file())
-        && packages::RUNTIME
+    playable_build(build)
+        && ["lollipop_shader_tool", "lollipop_dlc_tool"]
             .iter()
-            .all(|name| build.join(name).is_file())
+            .all(|name| build.join(platform::executable(name)).is_file())
 }
+
+pub(super) fn check_version(destination: &Path, candidate: &Path) -> Result<()> {
+    if platform::managed() {
+        return Ok(());
+    }
+    // Older installations may not have a version file at all.
+    let active = platform::build_directory(destination).join("recomp-version.txt");
+    let installed = match fs::read_to_string(active) {
+        Ok(version) => version,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).context("Could not check the installed game version."),
+    };
+    let installed = installed.trim();
+    if let Ok(current) = semver::Version::parse(installed.strip_prefix('v').unwrap_or(installed)) {
+        let version = fs::read_to_string(candidate)?;
+        let version = version.trim();
+        let next = semver::Version::parse(version.strip_prefix('v').unwrap_or(version))?;
+        ensure!(
+            !next.cmp_precedence(&current).is_lt(),
+            "The installed game ({current}) is newer than the bundled version ({next}). Use a launcher for version {current} or newer to repair it."
+        );
+    }
+    Ok(())
+}
+
 pub fn publish(destination: &Path, had_playable: bool) -> Result<()> {
     let stage = stage(destination);
     let active = platform::build_directory(destination);
@@ -165,6 +208,7 @@ pub fn publish(destination: &Path, had_playable: bool) -> Result<()> {
             releases::GAME_VERSION.trim().as_bytes(),
         )?;
     }
+    check_version(destination, &stage.join("recomp-version.txt"))?;
     if active.is_dir() {
         for entry in fs::read_dir(&active)? {
             let entry = entry?;
@@ -210,6 +254,21 @@ pub fn install_launcher(executable: &Path, destination: &Path) -> Result<()> {
     let target = destination.join(platform::LAUNCHER_NAME);
     if platform::same_path(executable, &target) {
         return Ok(());
+    }
+    // The launcher may have updated independently of the installed game.
+    // On Linux, leave replacement of an existing launcher to Update launcher.
+    #[cfg(target_os = "linux")]
+    if target.is_file() {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    if let Ok([major, minor, patch, _]) = platform::binary_version(&target, true) {
+        let current = semver::Version::parse(releases::LAUNCHER_VERSION.trim())?;
+        if (major as u64, minor as u64, patch as u64)
+            > (current.major, current.minor, current.patch)
+        {
+            return Ok(());
+        }
     }
     files::atomic_write(&target, &fs::read(executable)?)?;
     #[cfg(unix)]

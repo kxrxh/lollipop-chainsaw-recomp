@@ -53,13 +53,11 @@ add_test(NAME lollipop_game_settings COMMAND lollipop_game_settings_test)
 
 add_executable(lollipop_settings_test tests/pc_settings_test.cpp src/settings/pc_settings.cpp src/ui/menu_text.cpp)
 target_link_libraries(lollipop_settings_test PRIVATE lollipop_host_sdk)
-add_test(NAME lollipop_pc_settings COMMAND lollipop_settings_test
-    "${CMAKE_CURRENT_BINARY_DIR}/settings-test/pc-settings.toml")
 if(WIN32)
     target_sources(lollipop_settings_test PRIVATE assets/windows.manifest)
-    add_test(NAME lollipop_unicode_settings COMMAND lollipop_settings_test
-        "${CMAKE_CURRENT_BINARY_DIR}/settings-test/é Ж 日本語 العربية 😀/pc-settings.toml")
 endif()
+add_test(NAME lollipop_pc_settings COMMAND lollipop_settings_test
+    "${CMAKE_CURRENT_BINARY_DIR}/settings-test/pc-settings.toml")
 
 add_executable(lollipop_languages_test tests/languages_test.cpp src/game/languages.cpp
     src/game/game_bridge.cpp)
@@ -74,16 +72,14 @@ add_test(NAME lollipop_settings_legacy_60fps COMMAND lollipop_settings_test
     "${CMAKE_CURRENT_BINARY_DIR}/settings-test/legacy-60fps.toml" --legacy-60)
 add_test(NAME lollipop_settings_fps_precedence COMMAND lollipop_settings_test
     "${CMAKE_CURRENT_BINARY_DIR}/settings-test/fps-precedence.toml" --fps-precedence)
-add_test(NAME lollipop_settings_retired_90fps COMMAND lollipop_settings_test
-    "${CMAKE_CURRENT_BINARY_DIR}/settings-test/retired-90fps.toml" --retired-90)
-add_test(NAME lollipop_settings_retired_120fps COMMAND lollipop_settings_test
-    "${CMAKE_CURRENT_BINARY_DIR}/settings-test/retired-120fps.toml" --retired-120)
+add_test(NAME lollipop_settings_retired_fps COMMAND lollipop_settings_test
+    "${CMAKE_CURRENT_BINARY_DIR}/settings-test/retired-fps.toml" --retired-fps)
 add_test(NAME lollipop_settings_duplicates COMMAND lollipop_settings_test
     "${CMAKE_CURRENT_BINARY_DIR}/settings-test/duplicate-settings.toml" --duplicate)
-add_test(NAME lollipop_settings_shader_default COMMAND lollipop_settings_test
-    "${CMAKE_CURRENT_BINARY_DIR}/settings-test/shader-default.toml" --shader-default)
-add_test(NAME lollipop_settings_shader_cli COMMAND lollipop_settings_test
-    "${CMAKE_CURRENT_BINARY_DIR}/settings-test/shader-cli.toml" --shader-cli)
+add_test(NAME lollipop_settings_overrides COMMAND lollipop_settings_test
+    "${CMAKE_CURRENT_BINARY_DIR}/settings-test/overrides.toml" --overrides)
+add_test(NAME lollipop_settings_shader COMMAND lollipop_settings_test
+    "${CMAKE_CURRENT_BINARY_DIR}/settings-test/shader.toml" --shader-settings)
 
 add_executable(lollipop_post_process_test tests/post_process_test.cpp src/game/post_process.cpp)
 target_link_libraries(lollipop_post_process_test PRIVATE lollipop_host_sdk)
@@ -100,7 +96,7 @@ target_include_directories(lollipop_keyboard_test PRIVATE assets)
 target_link_libraries(lollipop_keyboard_test PRIVATE lollipop_shader_support ${prompt_renderer})
 add_test(NAME lollipop_keyboard_controls COMMAND lollipop_keyboard_test
     "${LOLLIPOP_GAME_DIR}/AshGame/CookedXbox360/Startup.xxx"
-    "${CMAKE_CURRENT_BINARY_DIR}/keyboard-startup.xxx")
+    "${CMAKE_CURRENT_BINARY_DIR}/keyboard-test-assets")
 add_test(NAME lollipop_input_identity
     COMMAND "${CMAKE_COMMAND}"
         "-DGAME_XEX=${LOLLIPOP_GAME_DIR}/default.xex"
@@ -120,8 +116,6 @@ target_link_libraries(lollipop_timing_test PRIVATE lollipop_guest_hooks)
 add_test(NAME lollipop_timing_hooks COMMAND lollipop_timing_test "${CMAKE_CURRENT_BINARY_DIR}/tick-test.csv")
 add_test(NAME lollipop_timing_legacy_cli COMMAND lollipop_timing_test --legacy-cli)
 add_test(NAME lollipop_timing_fps_cli COMMAND lollipop_timing_test --fps-cli)
-add_test(NAME lollipop_timing_reject_90fps COMMAND lollipop_timing_test --reject-90)
-add_test(NAME lollipop_timing_reject_120fps COMMAND lollipop_timing_test --reject-120)
 
 add_executable(lollipop_combat_timing_test tests/combat_timing_test.cpp)
 target_link_libraries(lollipop_combat_timing_test PRIVATE lollipop_guest_hooks)
@@ -131,6 +125,8 @@ add_executable(lollipop_input_test tests/input_concurrency_test.cpp)
 target_link_libraries(lollipop_input_test PRIVATE lollipop_host_sdk)
 add_test(NAME lollipop_concurrent_input COMMAND lollipop_input_test)
 set_tests_properties(lollipop_concurrent_input PROPERTIES TIMEOUT 30)
+add_test(NAME lollipop_sdl_input COMMAND lollipop_input_test --sdl)
+set_tests_properties(lollipop_sdl_input PROPERTIES TIMEOUT 10)
 
 add_executable(lollipop_exit_flow_test tests/exit_flow_test.cpp src/ui/exit_flow.cpp)
 target_link_libraries(lollipop_exit_flow_test PRIVATE lollipop_host_sdk)

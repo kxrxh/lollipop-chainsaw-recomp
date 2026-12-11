@@ -3,6 +3,7 @@
 from pathlib import Path
 import shutil
 import subprocess
+import time
 import uuid
 from .build_tools import ROOT, executable, run, sha256
 
@@ -48,7 +49,17 @@ def import_game(source, destination, extractor=None):
         else:
             run([extractor, "-x", "-s", "-d", stage, source])
         validate_game(stage)
-        stage.rename(destination)
+        # A Windows reader can briefly block renaming a freshly copied tree.
+        for attempt in range(6):
+            if destination.exists():
+                raise RuntimeError("The game directory already exists. It will not be overwritten.")
+            try:
+                stage.rename(destination)
+                break
+            except PermissionError as error:
+                if getattr(error, "winerror", None) not in (5, 32, 33) or attempt == 5:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
     except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
         raise RuntimeError(f"Import failed. Original input is unchanged; partial files remain at {stage}. {error}") from error
     return destination

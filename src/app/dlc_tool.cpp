@@ -1,29 +1,39 @@
 #include "game/dlc_package.h"
 
+#include <exception>
 #include <iostream>
-#include <stdexcept>
-#include <string_view>
+#include <span>
+#include <string>
 
 #include <rex/app/app.h>
+#include <rex/exit_code.h>
 #include <rex/string/text.h>
 
 namespace {
 class dlc_reader final : public rex::app::App {
 public:
-  explicit dlc_reader(const std::filesystem::path& staging) : App("lollipop-dlc") {
-    const std::string args[] = {"--ui.driver=none",
-                                "--gpu.driver=none",
-                                "--apu.driver=none",
-                                "--hid.drivers=none",
-                                "--app.root=" + rex::string::PathToUTF8(staging.parent_path()),
-                                "--config_file=" +
-                                    rex::string::PathToUTF8(staging.parent_path() / "reader.toml")};
-    if (auto initialized = Init(rex::CLIArgList::Parse(args)); !initialized) {
-      Shutdown();
-      throw std::runtime_error(initialized.error().GetDescription());
+  explicit dlc_reader(const std::filesystem::path& staging)
+      : App("lollipop-dlc"), staging_(staging) {}
+
+private:
+  std::span<const rex::CLIAction> GetActions() const override {
+    static constexpr rex::CLIAction actions[] = {
+        REX_CLI_TOOL_ACTION(prepare, "Prepare a costume package for the launcher.")};
+    return actions;
+  }
+
+  rex::Result<rex::i32> OnToolAction(const rex::CLIActionHit& hit) override {
+    if (!hit.option.value || hit.option.value->empty())
+      return static_cast<rex::i32>(rex::ExitCode::kUsage);
+    try {
+      lollipop::prepare_dlc_package(rex::string::to_path(*hit.option.value), staging_);
+      return 0;
+    } catch (const std::exception& error) {
+      return rex::Err<rex::i32>(rex::ErrorCategory::kRuntime, error.what());
     }
   }
-  ~dlc_reader() override { Shutdown(); }
+
+  std::filesystem::path staging_;
 };
 } // namespace
 
@@ -32,11 +42,18 @@ int wmain(int argc, wchar_t** argv) try {
 #else
 int main(int argc, char** argv) try {
 #endif
-  if (argc != 4 || std::filesystem::path(argv[1]) != "prepare")
-    throw std::runtime_error("Usage: lollipop_dlc_tool prepare <package> <new staging folder>");
-  dlc_reader reader(argv[3]);
-  lollipop::prepare_dlc_package(argv[2], argv[3]);
-  return 0;
+  if (argc != 4 || std::filesystem::path(argv[1]) != "prepare") {
+    std::cerr << "Usage: lollipop_dlc_tool prepare <package> <new staging folder>\n";
+    return static_cast<int>(rex::ExitCode::kUsage);
+  }
+  const std::filesystem::path staging(argv[3]);
+  dlc_reader reader(staging);
+  const auto root = staging.parent_path();
+  const std::string args[] = {"--prepare=" + rex::string::PathToUTF8(argv[2]),
+                              "--app.root=" + rex::string::PathToUTF8(root),
+                              "--app.config_file=" + rex::string::PathToUTF8(root / "reader.toml")};
+  (void)reader.Init(rex::CLIArgList::Parse(args));
+  return reader.Shutdown();
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';
   return 1;

@@ -28,25 +28,25 @@ def package(llvm, output):
         if not (llvm / "bin" / name).is_file():
             raise RuntimeError(f"LLVM package is missing bin/{name}")
     version = run([llvm / "bin/clang++.exe", "--version"], capture=True).stdout
-    if not re.search(r"clang version 20\.1\.8\b", version) or "Target: x86_64-pc-windows-msvc" not in version:
-        raise RuntimeError("Package LLVM 20.1.8 for Windows x64, matching the SDK compiler.")
-    include = llvm / "lib/clang/20/include"
+    if not re.search(r"clang version 22\.1\.8\b", version) or "Target: x86_64-pc-windows-msvc" not in version:
+        raise RuntimeError("Package LLVM 22.1.8 for Windows x64, matching the SDK compiler.")
+    include = llvm / "lib/clang/22/include"
     if not (include / "stddef.h").is_file():
         raise RuntimeError("LLVM builtin headers are missing.")
     files = [(llvm / "bin" / name, "bin/" + name) for name in BINARIES]
     files.extend((path, path.relative_to(llvm).as_posix()) for path in regular_files(include))
-    builtins = llvm / "lib/clang/20/lib/windows/clang_rt.builtins-x86_64.lib"
+    builtins = llvm / "lib/clang/22/lib/windows/clang_rt.builtins-x86_64.lib"
     if builtins.is_file():
         files.append((builtins, builtins.relative_to(llvm).as_posix()))
     for part, digest in LICENSE_HASHES.items():
         path = ROOT / f"launcher/assets/LICENSE.{part}"
         if sha256(path) != digest:
-            raise RuntimeError(f"The pinned LLVM 20.1.8 notice changed: {part}")
+            raise RuntimeError(f"The pinned LLVM 22.1.8 notice changed: {part}")
         files.append((path, f"licenses/LICENSE.{part}"))
-    sources = ["LLVM 20.1.8; Windows x64; player-side C++ compiler",
-               "Upstream: https://github.com/llvm/llvm-project/releases/tag/llvmorg-20.1.8",
-               "Official archive: clang+llvm-20.1.8-x86_64-pc-windows-msvc.tar.xz",
-               "Official archive SHA-256: f229769f11d6a6edc8ada599c0cda964b7dee6ab1a08c6cf9dd7f513e85b107f",
+    sources = ["LLVM 22.1.8; Windows x64; player-side C++ compiler",
+               "Upstream: https://github.com/llvm/llvm-project/releases/tag/llvmorg-22.1.8",
+               "Official archive: clang+llvm-22.1.8-x86_64-pc-windows-msvc.tar.xz",
+               "Official archive SHA-256: d96c2cc1736f4eb7fa43cb9bbdf56d93551a9ae0a9aadb9c99c3c3b2b712a234",
                "Profile: clang, clang++, lld-link, llvm-ar, llvm-lib, llvm-ranlib, builtin headers and x64 builtins.",
                "", "Input binary SHA-256:"]
     hashes = {"bin/" + name: sha256(llvm / "bin" / name) for name in BINARIES}

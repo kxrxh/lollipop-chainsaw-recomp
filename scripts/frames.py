@@ -68,7 +68,8 @@ def measure(path, after_frame=0, last_frames=600, start_host_us=None, end_host_u
     result = {"TotalFrames": total, "Samples": len(times), "MeanMs": round(mean, 3),
               "EffectiveFPS": round(1000 / mean, 2), "TargetFPS": target_fps,
               "OverBudgetPercent": round(100 * sum(t > 1000 / target_fps for t in times) / len(times), 2) if target_fps else None,
-              **{f"P{p}Ms": times[min(len(times) - 1, int(len(times) * p / 100))] for p in (50, 95, 99)},
+              # Nearest rank is one-based. Convert to an index after rounding up.
+              **{f"P{p}Ms": times[(len(times) * p - 1) // 100] for p in (50, 95, 99)},
               "MaxMs": times[-1], **{f"Over{ms}Ms": sum(t > ms for t in times) for ms in (20, 25, 50)},
               "MeanDrawCalls": round(statistics.mean(values("draw_calls")), 1),
               "GPUWaits": sum(values("command_buffer_stalls")),
@@ -86,6 +87,7 @@ def measure(path, after_frame=0, last_frames=600, start_host_us=None, end_host_u
               "CopyExports": optional("copy_export_draws", sum),
               "CpuMirroredCopyExports": optional("copy_export_cpu_mirrors", sum),
               "MemexportReadbacks": optional("memexport_readbacks", sum),
+              "MemexportReadbackFailures": optional("memexport_readback_failures", sum),
               "MemexportReadbackMiB": optional("memexport_readback_bytes", sum, 1024 * 1024, 3)}
     return result
 

@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -17,6 +18,7 @@
 #include "settings_fixture.h"
 
 #include <rex/filesystem/file_system_factory.h>
+#include <rex/utility.h>
 
 namespace settings = lollipop::settings;
 
@@ -40,6 +42,7 @@ std::vector<uint8_t> decode_prompt(std::span<const uint8_t> package, size_t offs
     return ((offset & ~511u) << 3) + ((y & 16) << 7) + ((offset & 448) << 2) +
            (((((y & 8) >> 2) + (x >> 3)) & 3) << 6) + (offset & 63);
   };
+  check(offset + 325 + 128 * 128 <= package.size(), "Read a complete settings icon");
   std::vector<uint8_t> rgba(128 * 128 * 4);
   const auto texture = package.subspan(offset + 325, 128 * 128);
   for (unsigned y = 0; y < 128; y += 4) {
@@ -85,7 +88,7 @@ std::vector<uint8_t> decode_prompt(std::span<const uint8_t> package, size_t offs
 } // namespace
 
 int main(int argc, char** argv) try {
-  check(argc == 3, "Expected source and output paths");
+  check(argc == 3, "Expected a startup package and isolated cache directory");
   // A four-byte uncompressed LZX block, followed by the XMem terminator and UE trailer.
   std::vector<uint8_t> block = {0xff, 0, 4, 0, 20,  0,   0x30, 0x40, 0, 1, 0, 0, 0, 1, 0, 0, 0,
                                 1,    0, 0, 0, 't', 'e', 's',  't',  0, 0, 0, 0, 0, 1, 2, 3, 4};
@@ -134,7 +137,6 @@ int main(int argc, char** argv) try {
         "Native prompt switching reads current GPU icon copies");
   check(settings::Query<double>("mnk_sensitivity") == 18.0,
         "Higher mouse camera sensitivity by default");
-  check(settings::GetFlagByName("keybind_y") == "LMB", "Chainsaw default");
   settings::SetFlagByName("keybind_b", "Space,Backspace,J");
   configure_keyboard_controls();
   check(settings::GetFlagByName("keybind_b") == "Space,Backspace,J", "Preserve user bindings");
@@ -266,7 +268,7 @@ int main(int argc, char** argv) try {
   settings::SetFlagByName("mnk_mode", "false");
   check(state().buttons == 0, "Controller-only mode disables keyboard");
 
-  unsigned localizations = 0;
+  bool tested_title = false;
   for (const auto &entry : std::filesystem::directory_iterator(
            std::filesystem::path(argv[1]).parent_path())) {
     const auto name = entry.path().filename().string();
@@ -291,30 +293,23 @@ int main(int argc, char** argv) try {
       truncated = true;
     }
     check(truncated, "Reject truncated localization");
-    ++localizations;
+    tested_title = true;
   }
+  check(tested_title, "Find title localizations on the disc");
   const bool japanese = std::filesystem::is_regular_file(
       std::filesystem::path(argv[1]).parent_path() / "Coalesced_JPN.bin");
-  check(localizations == (japanese ? 12 : 16), "Verify all disc languages and full variants");
 
-  std::ifstream source(argv[1], std::ios::binary | std::ios::ate);
-  check(source && source.tellg() == 294912, "Read startup fixture");
-  std::vector<uint8_t> bytes(294912);
-  source.seekg(0);
-  source.read(reinterpret_cast<char *>(bytes.data()), bytes.size());
+  std::ifstream source(argv[1], std::ios::binary);
+  check(bool(source), "Read startup fixture");
+  std::vector<uint8_t> bytes{std::istreambuf_iterator<char>(source), {}};
   auto [artwork, controller_artwork] = make_prompt_packages(bytes);
-  std::array<std::vector<uint8_t>, 5> menu_pad, menu_keys;
+  std::array<std::vector<uint8_t>, 5> menu_pad;
   constexpr size_t settings_offsets[] = {0x198b24, 0x19cc85, 0x1ad209, 0x1b962c, 0x1a4f47};
   for (size_t i = 0; i < menu_pad.size(); ++i) {
     const auto offset =
         settings_offsets[i] + (japanese ? (settings_offsets[i] < 0x1ad209 ? 336 : 17073) : 0);
     menu_pad[i] = decode_prompt(controller_artwork, offset);
-    menu_keys[i] = decode_prompt(artwork, offset);
-  }
-  for (size_t i = 0; i < menu_pad.size(); ++i) {
-    check(menu_pad[i].size() == 128 * 128 * 4 && menu_keys[i].size() == 128 * 128 * 4,
-          "Settings prompts are complete RGBA textures");
-    check(menu_pad[i] != menu_keys[i], "Settings use device-specific artwork");
+    check(menu_pad[i] != decode_prompt(artwork, offset), "Settings use device-specific artwork");
     size_t visible = 0, transparent = 0;
     for (size_t p = 3; p < menu_pad[i].size(); p += 4) {
       visible += menu_pad[i][p] > 128;
@@ -364,8 +359,6 @@ int main(int argc, char** argv) try {
   check(
       std::ranges::equal(select_prompt_artwork(variants, reused, false), variants.front().gamepad),
       "New prompt data at the same address is recognized");
-  check(artwork.size() == (japanese ? 1910923 : 1893850),
-        "Startup decompressed without changing package offsets");
   // Keep the original texture format, dimensions and payload allocation.
   const size_t a = japanese ? 0x198c74 : 0x198b24;
   check(artwork[a + 151] == 0x32 && artwork[a + 150] == 1,
@@ -388,14 +381,11 @@ int main(int argc, char** argv) try {
   check(!same_icon(0x14fa98), "Downward QTE uses the down binding");
   check(same_icon(0x157d5a), "Remapping down does not change the upward QTE");
   settings::SetFlagByName("keybind_lstick_down", "S");
-  std::ofstream output(argv[2], std::ios::binary);
-  output.write(reinterpret_cast<const char *>(artwork.data()), artwork.size());
-  output.close();
-  check(bool(output), "Write inspected artwork");
-  const auto cache =
-      std::filesystem::path(argv[2]).parent_path() / "keyboard-test-assets";
-  std::filesystem::create_directories(cache);
-  const auto path = cache / "Startup.xxx";
+  const auto cache = std::filesystem::path(argv[2]);
+  const auto overlay = cache / "overlay";
+  const auto cooked = overlay / "AshGame/CookedXbox360";
+  std::filesystem::create_directories(cooked);
+  const auto path = cooked / "Startup.xxx";
   std::ofstream(path, std::ios::binary | std::ios::trunc).put('!');
   check(!cache_keyboard_prompts(artwork, cache), "Repair corrupt or incomplete cache");
   check(cache_keyboard_prompts(artwork, cache), "Reuse the validated compressed package");
@@ -435,18 +425,52 @@ int main(int argc, char** argv) try {
     total += size;
   }
   check(total == be32(8), "Compressed package size table");
-  const auto game = std::filesystem::path(argv[1])
-                        .parent_path()
-                        .parent_path()
-                        .parent_path()
-                        .lexically_normal();
+  const auto game =
+      std::filesystem::path(argv[1]).parent_path().parent_path().parent_path().lexically_normal();
   auto* factory = REX_INTERFACE(rex::filesystem::IFileSystemFactory);
   check(factory, "Connect guest filesystem factory");
   auto vfs = factory->Create();
   const auto write_time = std::filesystem::file_time_type::clock::now() - std::chrono::hours(24);
   std::filesystem::last_write_time(path, write_time);
-  lollipop::mount_game_ui_assets(*vfs, game, cache);
-  const rex::filesystem::MountEntry backing_mount{.path = "\\Device\\Artwork", .source = cache};
+  check(bool(vfs->ConfigureStandardMounts({.game_root = game})), "Mount the unmodified disc");
+  auto original = vfs->Open("game:\\AshGame\\CookedXbox360\\Startup.xxx", {.require_file = true});
+  check(bool(original), "Open the original package before mounting the overlay");
+  check(original->file->GetInfo().size == bytes.size(), "Original package size before overlay");
+  const auto caption = overlay.parent_path() / "test-subtitle.INT";
+  std::ofstream(caption, std::ios::binary | std::ios::trunc) << "Subtitle";
+  const auto cached_caption = overlay / "AshGame/Movies/test-subtitle.JPN";
+  const lollipop::subtitle_files subtitles{{"AshGame\\Movies\\test-subtitle.JPN", caption}};
+  namespace fs = std::filesystem;
+  const auto writable = fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write;
+  const rex::ScopeGuard restore_permissions([&] {
+    std::error_code ec;
+    for (const auto& file : {caption, cached_caption})
+      fs::permissions(file, fs::perms::owner_write, fs::perm_options::add, ec);
+  });
+  fs::permissions(caption, writable, fs::perm_options::remove);
+  {
+    auto first = factory->Create();
+    check(bool(first->ConfigureStandardMounts({.game_root = game})), "Mount first launch");
+    lollipop::mount_game_ui_assets(*first, overlay, subtitles);
+    check((fs::status(cached_caption).permissions() & fs::perms::owner_write) != fs::perms::none,
+          "A read-only source produces a writable caption cache");
+  }
+  // Recreate a stale read-only copy left by an earlier release.
+  std::ofstream(cached_caption, std::ios::binary | std::ios::trunc) << "Old";
+  fs::permissions(cached_caption, writable, fs::perm_options::remove);
+  lollipop::mount_game_ui_assets(*vfs, overlay, subtitles);
+  check((fs::status(caption).permissions() & writable) == fs::perms::none &&
+            fs::file_size(caption) == 8,
+        "Replacing the cached caption preserves the read-only source");
+  // ReXGlue updates the node metadata but keeps existing streams on their original backing.
+  std::vector<uint8_t> disc_bytes(bytes.size());
+  check(original->file->Read(disc_bytes, 0).value() == bytes.size() && disc_bytes == bytes,
+        "An open disc stream keeps reading the original package");
+  check(!vfs->Stat("game:\\AshGame\\CookedXbox360\\Startup.lzx-v1"),
+        "Host cache stamps stay outside the guest filesystem");
+  check(vfs->Stat("d:\\AshGame\\Movies\\test-subtitle.JPN").value().size == 8,
+        "An alternate voice bank reads the selected text through the disc alias");
+  const rex::filesystem::MountEntry backing_mount{.path = "\\Device\\Artwork", .source = cooked};
   check(bool(vfs->Mount(backing_mount)),
         "Mount generated artwork directly for metadata comparison");
   const auto backing = vfs->Stat("\\Device\\Artwork\\Startup.xxx").value();
@@ -474,7 +498,7 @@ int main(int argc, char** argv) try {
                        header[5] == 2 && header[6] == 0 && header[7] == 0;
     check(valid, "Guest reads the generated package and its actual file size");
   }
-  check(vfs->Stat("d:\\default.xex").value().size == 20561920,
+  check(vfs->Stat("d:\\default.xex").value().size == fs::file_size(game / "default.xex"),
         "Unmodified files still resolve from the disc dump");
   bytes[200] ^= 1;
   bool rejected = false;

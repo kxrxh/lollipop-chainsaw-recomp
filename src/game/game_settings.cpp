@@ -43,7 +43,14 @@ constexpr const char* getters[] = {"ASHUS_GetGameBGMVolume",    "ASHUS_GetGameSE
 
 bool game_settings_ready() { return ready.load(); }
 void game_settings_loaded() { loaded.store(true); }
-void save_game_settings() { save_pending.store(true); }
+void save_game_settings(const pc_values& previous, const pc_values& edited) {
+  for (const auto* name : flags) {
+    if (const auto it = edited.find(name); it != edited.end() && it->second != previous.at(name)) {
+      save_pending.store(true);
+      return;
+    }
+  }
+}
 void track_game_options(uint32_t player) {
   close_options.store(false);
   legacy_movie.store(player);
@@ -180,6 +187,8 @@ void update_game_settings(game_bridge& guest) {
   values[4] = guest.invoke(object, functions[3], 1) != 0;
   values[5] = guest.invoke(object, functions[4]) != 0;
   values[6] = guest.invoke(object, functions[5]) != 0;
+  // Only the engine tick thread reads the native preferences hidden by launch overrides.
+  static auto native = values;
   if (!ready.load()) {
     for (size_t i = 0; i < values.size(); ++i)
       if (lollipop::settings::GetFlagSource(flags[i]) == lollipop::settings::Source::kDefault)
@@ -195,10 +204,12 @@ void update_game_settings(game_bridge& guest) {
   }
   // Leave any commit made during this snapshot pending for the next tick.
   const bool save = save_pending.exchange(false);
-  std::array<int, 7> wanted{};
-  for (size_t i = 0; i < wanted.size(); ++i) {
-    const auto value = lollipop::settings::GetFlagByName(flags[i]);
-    wanted[i] = i < 2 ? std::stoi(value) : value == "true";
+  std::array<int, 7> live{}, wanted{};
+  for (size_t i = 0; i < live.size(); ++i) {
+    const auto* flag = settings::GetFlagInfo(flags[i]);
+    const auto current = flag ? flag->GetEntry() : rex::SettingEntry{};
+    live[i] = i < 2 ? std::stoi(current.text) : current.text == "true";
+    wanted[i] = save && settings::is_launch_override(current.layer) ? native[i] : live[i];
   }
   constexpr const char* setters[] = {"ASHUS_SetGameBGMVolume",    "ASHUS_SetGameSeVolume",
                                      "ASHUS_SetSubTitleDisp",     "ASHUS_SetOptionMenuCameraMode",
@@ -223,23 +234,30 @@ void update_game_settings(game_bridge& guest) {
     else
       applied &= guest.invoke_bools(object, function, path, "bVibfunction", a != 0);
   };
-  for (size_t i = 0; i < 2; ++i)
-    if (values[i] != wanted[i])
-      set(i, std::bit_cast<uint32_t>(float(wanted[i])));
-  if (values[2] != wanted[2])
-    set(2, wanted[2]);
-  if (values[3] != wanted[3] || values[4] != wanted[4])
-    set(3, wanted[3], wanted[4]);
-  if (values[5] != wanted[5])
-    set(4, wanted[5]);
-  if (values[6] != wanted[6])
-    set(5, wanted[6]);
+  auto apply = [&](const auto& from, const auto& to) {
+    for (size_t i = 0; i < 2; ++i)
+      if (from[i] != to[i])
+        set(i, std::bit_cast<uint32_t>(float(to[i])));
+    if (from[2] != to[2])
+      set(2, to[2]);
+    if (from[3] != to[3] || from[4] != to[4])
+      set(3, to[3], to[4]);
+    if (from[5] != to[5])
+      set(4, to[5]);
+    if (from[6] != to[6])
+      set(5, to[6]);
+  };
+  apply(values, wanted);
   if (save) {
     const auto close = applied ? guest.find("AshGame.ASH_GFxOptionMenu.OnClose") : 0;
-    if (close)
+    if (close) {
       guest.invoke(object, close);
-    else
+      native = wanted;
+    } else {
       save_pending.store(true);
+    }
+    // OnClose saves all options together. Reapply temporary overrides immediately.
+    apply(wanted, live);
   }
 }
 

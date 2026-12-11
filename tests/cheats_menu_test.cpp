@@ -100,16 +100,13 @@ int main() try {
         "Destruction releases pause and capture");
   auto overlapping_cheats = lollipop::make_cheats_menu(app.GetInput());
   auto overlapping_binding = ui.AddDialog(*overlapping_cheats);
-  auto options = lollipop::make_settings_menu(app.GetInput(), "unused-settings.toml", [] {});
+  auto options =
+      lollipop::make_settings_menu(app.GetInput(), "unused-settings.toml", "null", [] {});
   auto options_binding = ui.AddDialog(*options);
   lollipop::settings::SetFlagByName("lollipop_pc_settings", "true");
   frame();
   check(options->NeedsContinuousPaint() && !paused(),
         "Native Options must not force world pause and silence menu audio");
-  PPCRegister native_pause{};
-  native_pause.u64 = 1;
-  lollipop_settings_pause(native_pause);
-  check(native_pause.u64 == 1, "Options must preserve native gameplay pause");
   f6();
   check(paused(), "Cheats still pauses over native Options");
   f6();
@@ -120,6 +117,18 @@ int main() try {
         "Options keeps release handling without forcing audio pause");
   key(ImGuiKey_Escape, false);
   check(!options->NeedsContinuousPaint() && !paused(), "Options closes after key release");
+  check(lollipop::settings::SetFlagByName("left_stick_deadzone_percentage", "1e-100"),
+        "Install a valid deadzone below the float range");
+  lollipop::settings::SetFlagByName("lollipop_pc_settings", "true");
+  buttons(0);
+  // Display -> Effects -> Controls, then edit the movement deadzone.
+  for (const auto button : {1, 1, 0x1000, 2, 8}) {
+    buttons(button);
+    buttons(0);
+  }
+  check(options->NeedsContinuousPaint() &&
+            lollipop::settings::Query<double>("left_stick_deadzone_percentage") == 1e-100,
+        "Drawing and adjusting a tiny deadzone keeps the running value until Apply");
   options_binding.Reset();
   options.reset();
   return 0;

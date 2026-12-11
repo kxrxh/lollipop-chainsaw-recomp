@@ -6,6 +6,11 @@
 namespace lollipop::settings {
 using Source = rex::SettingLayer;
 
+constexpr bool is_launch_override(Source source) {
+  return source == Source::kCommandLine || source == Source::kEnvironment ||
+         source == Source::kLock;
+}
+
 // Old command-line and profile names remain part of the game's public interface.
 void register_settings();
 std::string setting_name(std::string_view name);

@@ -9,6 +9,9 @@
 #include <vector>
 
 namespace lollipop {
+inline constexpr std::string_view pipeline_inventory_header =
+    "lollipop-pipelines-v1 d3d12-rov 20261207";
+
 struct shader_program {
   uint64_t hash = 0;
   bool vertex = false;

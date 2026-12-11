@@ -20,7 +20,8 @@ int main(int argc, char** argv) try {
                     std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
   const auto cooked = root / "AshGame/CookedXbox360";
   std::filesystem::create_directories(cooked);
-  for (const auto* file : {"Coalesced_INT.bin", "Coalesced_RUS.bin", "voiceresource_LOC_INT.xxx"})
+  for (const auto* file : {"Coalesced_INT.bin", "Coalesced_RUS.bin", "Coalesced_bad.bin",
+                           "voiceresource_LOC_INT.xxx", "voiceresource_LOC_RUS.xxx"})
     std::ofstream(cooked / file) << "fixture";
   check(lollipop::language_available(root, "lollipop_language", "RUS"), "Offer installed text");
   check(!lollipop::language_available(root, "lollipop_language", "JPN"), "Hide absent text");
@@ -34,8 +35,8 @@ int main(int argc, char** argv) try {
   check(lollipop::language_available(root, "lollipop_voice_language", "JPN"),
         "Japanese audio is independent of Japanese text availability");
   check(!lollipop::language_available(root, "lollipop_voice_language", "RUS"),
-        "Text localization does not imply a voice localization");
-  check(!lollipop::language_available(root, "lollipop_language", "../INT"), "Reject invalid codes");
+        "An unsupported voice bank stays unavailable even if a matching file exists");
+  check(!lollipop::language_available(root, "lollipop_language", "bad"), "Reject invalid codes");
   for (const auto* native : {"INT", "RUS"}) {
     check(lollipop::voice_language(native, "auto") == native, "Preserve native voice variants");
     check(lollipop::voice_language(native, "INT") == "INT", "Force English independently of text");

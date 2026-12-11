@@ -58,7 +58,7 @@ index 00000000..dee1bfe7
 +
 +} // namespace rex::gpu
 diff --git a/include/rex/gpu/graphics_system.h b/include/rex/gpu/graphics_system.h
-index 3fb2a45..b6b2a3c 100644
+index c65bed4f..53f5aa1e 100644
 --- a/include/rex/gpu/graphics_system.h
 +++ b/include/rex/gpu/graphics_system.h
 @@ -10,16 +10,44 @@
@@ -106,60 +106,42 @@ index 3fb2a45..b6b2a3c 100644
  struct FrameStats {
    f64 frame_time_ms = 0.0; /**< Average time between title frames over the last second. */
    f64 fps = 0.0;
-@@ -39,8 +67,8 @@ class REX_GPU_API GraphicsSettings final : public SettingOwner {
-   REX_SETTING(bool, vsync, true, "Wait for vertical blank when presenting");
-   REX_SETTING(f64, frame_limit, 0.0, "Most presents per second, 0 for no limit",
+@@ -43,8 +71,8 @@ class REX_GPU_API GraphicsSettings final : public SettingOwner {
+               "Guest vblank rate in Hz, 0 for the refresh rate of the title's video mode. Ignored "
+               "when vsync is off",
                Range{0.0, 1000.0});
--  REX_SETTING(i32, resolution_scale_x, 1, "Draw resolution scale X", Range{1, 8}, kRestart);
--  REX_SETTING(i32, resolution_scale_y, 1, "Draw resolution scale Y", Range{1, 8}, kRestart);
+-  REX_SETTING(i32, resolution_scale_x, 1, "Draw resolution scale X", Range{1, 8}, kRequiresRestart);
+-  REX_SETTING(i32, resolution_scale_y, 1, "Draw resolution scale Y", Range{1, 8}, kRequiresRestart);
 +  REX_SETTING(i32, resolution_scale_x, 1, "Draw resolution scale X", Range{1, 8});
 +  REX_SETTING(i32, resolution_scale_y, 1, "Draw resolution scale Y", Range{1, 8});
    REX_SETTING(i32, anisotropic_override, 3,
                "Anisotropic filtering, -1 for the title's choice, 0 for off, 1 to 5 for 1x to 16x",
                Range{-1, 5});
-@@ -51,21 +79,34 @@ class REX_GPU_API GraphicsSettings final : public SettingOwner {
+@@ -55,7 +83,7 @@ class REX_GPU_API GraphicsSettings final : public SettingOwner {
   * Vd calls and GPU register accesses to a Xenos driver. With no driver a project that presents
   * itself calls ReportFrame and UISystem::DrawOverlays from its own present.
   */
--REX_DECLARE_INTERFACE(IGraphicsSystem, 1)
--  virtual GraphicsSettings& GetSettings() = 0;
-+REX_DECLARE_INTERFACE(IGraphicsSystem, 2)
-+virtual GraphicsSettings& GetSettings() = 0;
-+
-+virtual bool HasDriver() const = 0;
-+
-+/** Returns the name of the selected driver, with any resolved to d3d12 or vulkan, or none. */
-+virtual std::string GetDriverName() const = 0;
-+
-+/**
-+ * Counts one title frame, for a project that presents with its own renderer. Any thread.
-+ */
-+virtual void ReportFrame() = 0;
-+
-+/** Returns the frame counters. Any thread. The result is a snapshot. */
-+virtual FrameStats GetFrameStats() const = 0;
+-REX_DECLARE_INTERFACE(IGraphicsSystem, 4)
++REX_DECLARE_INTERFACE(IGraphicsSystem, 5)
+   virtual GraphicsSettings& GetSettings() = 0;
 
--  virtual bool HasDriver() const = 0;
-+/** Configure cache initialization before attaching a title. */
-+virtual void SetShaderPrecompile(bool blocking, ShaderPrecompileCallback callback) = 0;
+   virtual bool HasDriver() const = 0;
+@@ -70,6 +98,18 @@ REX_DECLARE_INTERFACE(IGraphicsSystem, 4)
 
--  /** Returns the name of the selected driver, with any resolved to d3d12 or vulkan, or none. */
--  virtual std::string GetDriverName() const = 0;
-+/** Complete deferred shader storage initialization after attaching the title. */
-+[[nodiscard]] virtual Result<void> PrepareShaderStorage() = 0;
-
--  /**
--   * Counts one title frame, for a project that presents with its own renderer. Any thread.
--   */
--  virtual void ReportFrame() = 0;
-+/** Captures the latest title image before scaling, dithering, and host overlays. Call on the UI
-+ * thread. */
-+[[nodiscard]] virtual Result<GuestFrame> CaptureGuestFrame() = 0;
-
--  /** Returns the frame counters. Any thread. The result is a snapshot. */
--  virtual FrameStats GetFrameStats() const = 0;
-+/** Returns the dither configuration used by the presenter, if it has painted. */
-+virtual bool GetAppliedDither() const = 0;
+   /** Returns the frame counters. Any thread. The result is a snapshot. */
+   virtual FrameStats GetFrameStats() const = 0;
++
++  /** Configure cache initialization before attaching a title. */
++  virtual void SetShaderPrecompile(bool blocking, ShaderPrecompileCallback callback) = 0;
++
++  /** Complete deferred shader storage initialization after attaching the title. */
++  [[nodiscard]] virtual Result<void> PrepareShaderStorage() = 0;
++
++  /** Capture the latest title image before scaling, dithering and overlays on the UI thread. */
++  [[nodiscard]] virtual Result<GuestFrame> CaptureGuestFrame() = 0;
++
++  /** Return the dither configuration used by the presenter, if it has painted. */
++  virtual bool GetAppliedDither() const = 0;
  };
 
  }  // namespace rex::gpu
@@ -190,10 +172,10 @@ index e38eab6f..b34bae43 100644
    virtual u32 ReadRegister(u32 index) = 0;
 
 diff --git a/src/base/CMakeLists.txt b/src/base/CMakeLists.txt
-index ada2fcf4..10cbf747 100644
+index 91d0546c..b0490730 100644
 --- a/src/base/CMakeLists.txt
 +++ b/src/base/CMakeLists.txt
-@@ -182,6 +182,6 @@ endif ()
+@@ -193,6 +193,6 @@ target_compile_definitions(rexbase PUBLIC $<$<CONFIG:Debug>:REXGLUE_LOCK_RANK_CH
  if (REXGLUE_ENABLE_PERF_COUNTERS)
    target_sources(rexbase PRIVATE perf/counter.cpp)
    target_compile_definitions(
@@ -230,7 +212,7 @@ index 07b89de8..4382d90a 100644
      REXLOG_WARN("perf: failed to open CSV log at {}", path);
      return;
 diff --git a/src/gpu/graphics_system.cpp b/src/gpu/graphics_system.cpp
-index 5e9ea22..91194e2 100644
+index 5e9ea22a..91194e2c 100644
 --- a/src/gpu/graphics_system.cpp
 +++ b/src/gpu/graphics_system.cpp
 @@ -1,6 +1,7 @@
@@ -347,16 +329,13 @@ index e0c17a40..cbf9a139 100644
    std::unique_ptr<State> state_;
  };
 diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/command_processor.cpp
-index 4dd76dd5..2126ea57 100644
+index 34a7beec..9d458f8c 100644
 --- a/src/gpu/xenos/d3d12/command_processor.cpp
 +++ b/src/gpu/xenos/d3d12/command_processor.cpp
-@@ -9,12 +9,15 @@
-  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
-  */
+@@ -11,10 +11,13 @@
 
--#include <bit>
+ #include <bit>
  #include <algorithm>
-+#include <bit>
 +#include <chrono>
  #include <cstdarg>
  #include <cstring>
@@ -367,7 +346,7 @@ index 4dd76dd5..2126ea57 100644
 
  #include <rex/bit.h>
  #include <rex/math.h>
-@@ -137,12 +140,15 @@ void D3D12CommandProcessor::InvalidateGPUMemory() {
+@@ -138,12 +141,15 @@ void D3D12CommandProcessor::InvalidateGPUMemory() {
  void D3D12CommandProcessor::InitializeShaderStorage(const std::filesystem::path& cache_root,
                                                      u32 title_id, bool blocking) {
    CommandProcessor::InitializeShaderStorage(cache_root, title_id, blocking);
@@ -384,7 +363,7 @@ index 4dd76dd5..2126ea57 100644
      return CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(reader, packet, count);
    }
 
-@@ -856,6 +862,8 @@ bool D3D12CommandProcessor::SetupContext() {
+@@ -859,6 +865,8 @@ bool D3D12CommandProcessor::SetupContext() {
    bindless_resources_used_ = GetD3D12Settings().bindless.Get() &&
                               provider.GetResourceBindingTier() >= D3D12_RESOURCE_BINDING_TIER_2;
 
@@ -393,7 +372,7 @@ index 4dd76dd5..2126ea57 100644
    u32 draw_resolution_scale_x, draw_resolution_scale_y;
    bool draw_resolution_scale_not_clamped = TextureCache::GetConfigDrawResolutionScale(
        GetGraphicsDriver().GetResolutionScaleX(), GetGraphicsDriver().GetResolutionScaleY(),
-@@ -1478,36 +1486,7 @@ bool D3D12CommandProcessor::SetupContext() {
+@@ -1481,36 +1489,7 @@ bool D3D12CommandProcessor::SetupContext() {
              view_bindless_heap_cpu_start_,
              std::to_underlying(SystemBindlessView::kSharedMemoryR32G32B32A32UintUAV)),
          4);
@@ -431,7 +410,7 @@ index 4dd76dd5..2126ea57 100644
      WriteGammaRampSRV(false, provider.OffsetViewDescriptor(
                                   view_bindless_heap_cpu_start_,
                                   std::to_underlying(SystemBindlessView::kGammaRampTableSRV)));
-@@ -1523,6 +1502,119 @@ bool D3D12CommandProcessor::SetupContext() {
+@@ -1526,6 +1505,119 @@ bool D3D12CommandProcessor::SetupContext() {
    return true;
  }
 
@@ -551,7 +530,7 @@ index 4dd76dd5..2126ea57 100644
  void D3D12CommandProcessor::ShutdownContext() {
    window_title_state_.store(0, std::memory_order_release);
    AwaitAllQueueOperationsCompletion();
-@@ -1861,6 +1953,14 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+@@ -1864,6 +1956,14 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
    bool swap_source_scaled = frontbuffer_width_unscaled && frontbuffer_height_unscaled &&
                              (source_width_scaled != frontbuffer_width_unscaled ||
                               source_height_scaled != frontbuffer_height_unscaled);
@@ -566,7 +545,7 @@ index 4dd76dd5..2126ea57 100644
    if (texture_cache_->IsDrawResolutionScaled() && !swap_source_scaled) {
      static bool draw_scale_swap_unscaled_logged = false;
      if (!draw_scale_swap_unscaled_logged) {
-@@ -2127,6 +2227,7 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+@@ -2131,6 +2231,7 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
 
    // End the frame even without presenting, to prevent leaking per frame resources.
    EndSubmission(true);
@@ -574,7 +553,7 @@ index 4dd76dd5..2126ea57 100644
  }
 
  void D3D12CommandProcessor::OnPrimaryBufferEnd() {
-@@ -2202,10 +2303,24 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
+@@ -2206,10 +2307,23 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
    }
    bool memexport_used = memexport_used_vertex || memexport_used_pixel;
 
@@ -595,11 +574,10 @@ index 4dd76dd5..2126ea57 100644
 +    return true;
 +  }
 +
-+  // Process primitives.
    PrimitiveProcessor::ProcessingResult primitive_processing_result;
    if (!primitive_processor_->Process(primitive_processing_result)) {
      return false;
-@@ -2214,9 +2329,6 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
+@@ -2218,9 +2332,6 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
      return true;
    }
 
@@ -609,7 +587,7 @@ index 4dd76dd5..2126ea57 100644
    u32 ps_param_gen_pos = UINT32_MAX;
    u32 interpolator_mask = pixel_shader
                                ? (vertex_shader->GetWritesInterpolators() &
-@@ -2233,9 +2345,6 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
+@@ -2237,9 +2348,6 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
                  *pixel_shader, interpolator_mask, ps_param_gen_pos, normalized_depth_control)
            : DXBCShaderTranslator::Modification(0);
 
@@ -619,7 +597,7 @@ index 4dd76dd5..2126ea57 100644
    if (!render_target_cache_->Update(is_rasterization_done, normalized_depth_control,
                                      normalized_color_mask, *vertex_shader)) {
      return false;
-@@ -2465,6 +2574,19 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
+@@ -2469,6 +2577,18 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
    SetPrimitiveTopology(primitive_topology);
    // Must not call anything that may change the primitive topology from now on.
 
@@ -635,11 +613,10 @@ index 4dd76dd5..2126ea57 100644
 +      static_cast<unsigned long long>(pixel_shader ? pixel_shader->GetUcodeDataHash() : 0),
 +      primitive_processing_result.host_draw_vertex_count, unsigned(memexport_used));
 +
-+  // Draw.
    if (primitive_processing_result.index_buffer_type ==
        PrimitiveProcessor::ProcessedIndexBufferType::kNone) {
      if (memexport_used) {
-@@ -2539,24 +2661,56 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
+@@ -2543,9 +2663,40 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
      }
    }
 
@@ -681,11 +658,8 @@ index 4dd76dd5..2126ea57 100644
        for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
          shared_memory_->RangeWrittenByGPU(memexport_range.base_address_dwords << 2,
                                            memexport_range.size_bytes);
-       }
-     } else {
--      // Stream constants can be invalid or dynamic, so destinations may be unknown.
-+      // Stream constants can be invalid or dynamic, so exact destinations may
-+      // be unknown. Keep invalidation conservative in this case.
+@@ -2554,13 +2705,13 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
+       // Stream constants can be invalid or dynamic, so destinations may be unknown.
        shared_memory_->RangeWrittenByGPU(0, SharedMemory::kBufferSize);
      }
 -    if (IsReadbackMemexportEnabled() && !memexport_ranges_.empty()) {
@@ -701,7 +675,7 @@ index 4dd76dd5..2126ea57 100644
            IssueDrawMemexportReadbackFastPath(memexport_total_size);
          } else {
            IssueDrawMemexportReadbackFullPath(memexport_total_size);
-@@ -2589,7 +2743,16 @@ bool D3D12CommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size) {
+@@ -2593,7 +2744,16 @@ bool D3D12CommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size) {
      readback_buffer_offset += memexport_range.size_bytes;
    }
 
@@ -719,7 +693,7 @@ index 4dd76dd5..2126ea57 100644
      return true;
    }
 
-@@ -2607,6 +2770,8 @@ bool D3D12CommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size) {
+@@ -2611,6 +2771,8 @@ bool D3D12CommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size) {
              GetPhysicalForWrite(physical_memory_, memexport_range.base_address_dwords << 2,
                                  memexport_range.size_bytes)) {
        std::memcpy(memexport_destination, readback_bytes, memexport_range.size_bytes);
@@ -728,7 +702,7 @@ index 4dd76dd5..2126ea57 100644
      }
      readback_bytes += memexport_range.size_bytes;
    }
-@@ -2950,7 +3115,7 @@ bool D3D12CommandProcessor::IssueCopyReadbackResolvePath() {
+@@ -2954,7 +3116,7 @@ bool D3D12CommandProcessor::IssueCopyReadbackResolvePath() {
    return true;
  }
 
@@ -737,7 +711,7 @@ index 4dd76dd5..2126ea57 100644
    if (await_submission >= submission_current_) {
      if (submission_open_) {
        EndSubmission(false);
-@@ -2959,11 +3124,19 @@ void D3D12CommandProcessor::CheckSubmissionFence(u64 await_submission) {
+@@ -2963,11 +3125,19 @@ void D3D12CommandProcessor::CheckSubmissionFence(u64 await_submission) {
      if (queue_operations_done_since_submission_signal_) {
        UINT64 fence_value = ++queue_operations_since_submission_fence_last_;
        ID3D12CommandQueue* direct_queue = GetD3D12Provider().GetDirectQueue();
@@ -760,7 +734,7 @@ index 4dd76dd5..2126ea57 100644
          queue_operations_done_since_submission_signal_ = false;
        } else {
          REXGPU_ERROR(
-@@ -2981,7 +3154,16 @@ void D3D12CommandProcessor::CheckSubmissionFence(u64 await_submission) {
+@@ -2985,7 +3155,16 @@ void D3D12CommandProcessor::CheckSubmissionFence(u64 await_submission) {
      if (SUCCEEDED(
              submission_fence_->SetEventOnCompletion(await_submission, fence_completion_event_))) {
        REX_PERF_INC("command_buffer_stalls");
@@ -777,7 +751,7 @@ index 4dd76dd5..2126ea57 100644
        submission_completed_ = submission_fence_->GetCompletedValue();
      }
    }
-@@ -3031,6 +3213,11 @@ void D3D12CommandProcessor::CheckSubmissionFence(u64 await_submission) {
+@@ -3035,6 +3214,11 @@ void D3D12CommandProcessor::CheckSubmissionFence(u64 await_submission) {
 
    primitive_processor_->CompletedSubmissionUpdated();
 
@@ -789,7 +763,7 @@ index 4dd76dd5..2126ea57 100644
    texture_cache_->CompletedSubmissionUpdated(submission_completed_);
  }
 
-@@ -3083,6 +3270,39 @@ void D3D12CommandProcessor::LogDeviceRemovalDiagnostics(ID3D12Device* device, HR
+@@ -3087,6 +3271,39 @@ void D3D12CommandProcessor::LogDeviceRemovalDiagnostics(ID3D12Device* device, HR
      }
    }
 
@@ -829,7 +803,7 @@ index 4dd76dd5..2126ea57 100644
    D3D12_DRED_PAGE_FAULT_OUTPUT page_fault = {};
    if (SUCCEEDED(dred->GetPageFaultAllocationOutput(&page_fault)) && page_fault.PageFaultVA != 0) {
      REXGPU_ERROR("DRED page fault at VA 0x{:016X}", page_fault.PageFaultVA);
-@@ -3107,7 +3327,6 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
+@@ -3111,7 +3328,6 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
    HRESULT device_removed_reason = device->GetDeviceRemovedReason();
    if (FAILED(device_removed_reason)) {
      device_removed_ = true;
@@ -837,7 +811,7 @@ index 4dd76dd5..2126ea57 100644
      if (graphics_system_) {
        graphics_system_->OnHostGPULossFromAnyThread(device_removed_reason !=
                                                     DXGI_ERROR_DEVICE_REMOVED);
-@@ -3116,7 +3335,8 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
+@@ -3120,7 +3336,8 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
    }
 
    CheckSubmissionFence(is_opening_frame ? closed_frame_submissions_[frame_current_ % kQueueFrames]
@@ -847,17 +821,7 @@ index 4dd76dd5..2126ea57 100644
    if (is_opening_frame) {
      frame_completed_ = std::max(frame_current_, static_cast<u64>(kQueueFrames)) - kQueueFrames;
      for (u64 frame = frame_completed_ + 1; frame < frame_current_; ++frame) {
-@@ -3311,7 +3531,8 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
- }
-
- bool D3D12CommandProcessor::CanEndSubmissionImmediately() const {
--  return !submission_open_ || !pipeline_cache_->IsCreatingPipelines();
-+  return !submission_open_ || GetXenosSettings().async_shader_compilation.Get() ||
-+         !pipeline_cache_->IsCreatingPipelines();
- }
-
- void D3D12CommandProcessor::ClearCommandAllocatorCache() {
-@@ -4645,7 +4866,7 @@ bool D3D12CommandProcessor::EndGuestOcclusionQuery(xenos::DepthSampleCounts* sam
+@@ -4677,7 +4894,7 @@ bool D3D12CommandProcessor::EndGuestOcclusionQuery(xenos::DepthSampleCounts* sam
    }
 
    u64 query_submission = submission_current_ ? submission_current_ - 1 : 0;
@@ -867,7 +831,7 @@ index 4dd76dd5..2126ea57 100644
      return false;
    }
 diff --git a/src/gpu/xenos/d3d12/command_processor.h b/src/gpu/xenos/d3d12/command_processor.h
-index e979b9d4..ae3f4ba5 100644
+index e0b3f560..fa86440c 100644
 --- a/src/gpu/xenos/d3d12/command_processor.h
 +++ b/src/gpu/xenos/d3d12/command_processor.h
 @@ -54,6 +54,7 @@ class D3D12CommandProcessor : public CommandProcessor {
@@ -878,55 +842,19 @@ index e979b9d4..ae3f4ba5 100644
 
    void InitializeShaderStorage(const std::filesystem::path& cache_root, u32 title_id,
                                 bool blocking) override;
-@@ -216,27 +217,33 @@ class D3D12CommandProcessor : public CommandProcessor {
+@@ -216,6 +217,12 @@ class D3D12CommandProcessor : public CommandProcessor {
    std::string GetWindowTitleText() const;
 
   protected:
--  bool SetupContext() override;
--  void ShutdownContext() override;
-+   void UpdateDrawResolutionScale();
-+   void WriteBindlessEDRAMDescriptors(const D3D12Provider& provider);
-+   std::array<u32, 2> draw_resolution_scale_config_{};
-+   std::filesystem::path shader_storage_root_;
-+   u32 shader_storage_title_ = 0;
-
--  void WriteRegister(u32 index, u32 value) override;
--  void WriteRegistersFromMem(u32 start_index, u32* base, u32 num_registers) override;
--  bool ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* reader, u32 packet,
--                                          u32 count) override;
-+   bool SetupContext() override;
-+   void ShutdownContext() override;
-
--  void OnGammaRamp256EntryTableValueWritten() override;
--  void OnGammaRampPWLValueWritten() override;
-+   void WriteRegister(u32 index, u32 value) override;
-+   void WriteRegistersFromMem(u32 start_index, u32* base, u32 num_registers) override;
-+   bool ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* reader, u32 packet,
-+                                           u32 count) override;
-
--  void IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width, u32 frontbuffer_height) override;
-+   void OnGammaRamp256EntryTableValueWritten() override;
-+   void OnGammaRampPWLValueWritten() override;
-
--  void OnPrimaryBufferEnd() override;
-+   void IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width, u32 frontbuffer_height) override;
-
--  Shader* LoadShader(xenos::ShaderType shader_type, u32 guest_address, const u32* host_address,
--                     u32 dword_count) override;
-+   void OnPrimaryBufferEnd() override;
-
--  bool IssueDraw(xenos::PrimitiveType primitive_type, u32 index_count, IndexBuffer* index_buffer,
--                 bool major_mode_explicit) override;
--  bool IssueCopy() override;
-+   Shader* LoadShader(xenos::ShaderType shader_type, u32 guest_address, const u32* host_address,
-+                      u32 dword_count) override;
++  void UpdateDrawResolutionScale();
++  void WriteBindlessEDRAMDescriptors(const D3D12Provider& provider);
++  std::array<u32, 2> draw_resolution_scale_config_{};
++  std::filesystem::path shader_storage_root_;
++  u32 shader_storage_title_ = 0;
 +
-+   bool IssueDraw(xenos::PrimitiveType primitive_type, u32 index_count, IndexBuffer* index_buffer,
-+                  bool major_mode_explicit) override;
-+   bool IssueCopy() override;
+   bool SetupContext() override;
+   void ShutdownContext() override;
 
-  private:
-   static constexpr u32 kQueueFrames = 3;
 @@ -319,7 +326,7 @@ class D3D12CommandProcessor : public CommandProcessor {
     * @param await_submission The submission to wait for, 0 to check the status, or
     * submission_current_ to wait for all queue operations.
@@ -961,26 +889,17 @@ index ded11d7b..4717a493 100644
    return std::make_unique<D3D12CommandProcessor>(this, title_info_, *physical_memory_,
                                                   *write_watch_, *guest_interrupts_);
 diff --git a/src/gpu/xenos/d3d12/d3d12_xenos_graphics_driver.h b/src/gpu/xenos/d3d12/d3d12_xenos_graphics_driver.h
-index 3ee18d5d..f3c420b4 100644
+index 3ee18d5d..c9a03f0c 100644
 --- a/src/gpu/xenos/d3d12/d3d12_xenos_graphics_driver.h
 +++ b/src/gpu/xenos/d3d12/d3d12_xenos_graphics_driver.h
-@@ -34,11 +34,12 @@ class D3D12XenosGraphicsDriver : public XenosGraphicsDriverBase {
+@@ -34,6 +34,7 @@ class D3D12XenosGraphicsDriver : public XenosGraphicsDriverBase {
    std::string_view GetName() const override { return "d3d12"; }
 
   protected:
--  void CreateProvider(bool with_presentation) override;
--  std::unique_ptr<CommandProcessor> CreateCommandProcessor() override;
-+   void LogDeviceLoss() override;
-+   void CreateProvider(bool with_presentation) override;
-+   std::unique_ptr<CommandProcessor> CreateCommandProcessor() override;
++  void LogDeviceLoss() override;
+   void CreateProvider(bool with_presentation) override;
+   std::unique_ptr<CommandProcessor> CreateCommandProcessor() override;
 
--  D3D12Settings d3d12_settings_;
--  ISettingsRegistry* d3d12_registry_ = nullptr;
-+   D3D12Settings d3d12_settings_;
-+   ISettingsRegistry* d3d12_registry_ = nullptr;
- };
-
- }  // namespace rex::gpu::d3d12
 diff --git a/src/gpu/xenos/d3d12/texture_cache.cpp b/src/gpu/xenos/d3d12/texture_cache.cpp
 index c0da0ccb..b3f65dfa 100644
 --- a/src/gpu/xenos/d3d12/texture_cache.cpp
@@ -1146,38 +1065,19 @@ index 5d8983cd..829c1a91 100644
    gpu::Surface::TypeFlags types = 0;
  #if WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP | WINAPI_PARTITION_GAMES)
 diff --git a/src/gpu/xenos/host/d3d12/d3d12_presenter.h b/src/gpu/xenos/host/d3d12/d3d12_presenter.h
-index f6953799..c746dcdd 100644
+index f6953799..38bf6982 100644
 --- a/src/gpu/xenos/host/d3d12/d3d12_presenter.h
 +++ b/src/gpu/xenos/host/d3d12/d3d12_presenter.h
-@@ -49,19 +49,18 @@ class D3D12Presenter final : public Presenter {
-   struct Key {};
+@@ -50,8 +50,7 @@ class D3D12Presenter final : public Presenter {
 
   public:
--  explicit D3D12Presenter(Key, HostGPULossCallback host_gpu_loss_callback,
+   explicit D3D12Presenter(Key, HostGPULossCallback host_gpu_loss_callback,
 -                          const XenosGraphicsDriverBase& driver, const D3D12Provider& provider)
 -      : Presenter(std::move(host_gpu_loss_callback), driver), provider_(provider) {}
-+   explicit D3D12Presenter(Key, HostGPULossCallback host_gpu_loss_callback,
-+                           const XenosGraphicsDriverBase& driver, const D3D12Provider& provider);
++                          const XenosGraphicsDriverBase& driver, const D3D12Provider& provider);
 
--  static constexpr DXGI_FORMAT kGuestOutputFormat = DXGI_FORMAT_R10G10B10A2_UNORM;
--  static constexpr D3D12_RESOURCE_STATES kGuestOutputInternalState =
--      D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-+   static constexpr DXGI_FORMAT kGuestOutputFormat = DXGI_FORMAT_R10G10B10A2_UNORM;
-+   static constexpr D3D12_RESOURCE_STATES kGuestOutputInternalState =
-+       D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-
--  /** Format used internally by Windows composition. */
--  static constexpr DXGI_FORMAT kSwapChainFormat = DXGI_FORMAT_B8G8R8A8_UNORM;
-+   /** Format used internally by Windows composition. */
-+   static constexpr DXGI_FORMAT kSwapChainFormat = DXGI_FORMAT_B8G8R8A8_UNORM;
-
--  /** Refresh context whose callback must use the main direct queue of the provider. */
--  class D3D12GuestOutputRefreshContext final : public GuestOutputRefreshContext {
-+   /** Refresh context whose callback must use the main direct queue of the provider. */
-+   class D3D12GuestOutputRefreshContext final : public GuestOutputRefreshContext {
-    public:
-     D3D12GuestOutputRefreshContext(bool& is_8bpc_out_ref, ID3D12Resource* resource)
-         : GuestOutputRefreshContext(is_8bpc_out_ref), resource_(resource) {}
+   static constexpr DXGI_FORMAT kGuestOutputFormat = DXGI_FORMAT_R10G10B10A2_UNORM;
+   static constexpr D3D12_RESOURCE_STATES kGuestOutputInternalState =
 @@ -90,6 +89,7 @@ class D3D12Presenter final : public Presenter {
    }
 
@@ -1186,48 +1086,18 @@ index f6953799..c746dcdd 100644
 
    const D3D12Provider& GetProvider() const { return provider_; }
 
-@@ -113,21 +113,24 @@ class D3D12Presenter final : public Presenter {
+@@ -113,6 +113,9 @@ class D3D12Presenter final : public Presenter {
    PaintResult DriverPaintAndPresent(bool execute_ui_drawers) override;
 
   private:
--  struct GuestOutputPaintRectangleConstants {
--    union {
--      struct {
--        f32 x;
--        f32 y;
--      };
--      f32 offset[2];
--    };
--    union {
--      struct {
--        f32 width;
--        f32 height;
--      };
--      f32 size[2];
--    };
-+   struct GuestOutputCapture;
-+   std::unique_ptr<GuestOutputCapture> pending_capture_;
++  struct GuestOutputCapture;
++  std::unique_ptr<GuestOutputCapture> pending_capture_;
 +
-+   struct GuestOutputPaintRectangleConstants {
-+     union {
-+       struct {
-+         f32 x;
-+         f32 y;
-+       };
-+       f32 offset[2];
-+     };
-+     union {
-+       struct {
-+         f32 width;
-+         f32 height;
-+       };
-+       f32 size[2];
-+     };
-   };
-
-   enum class GuestOutputPaintRootParameter : u8 {
+   struct GuestOutputPaintRectangleConstants {
+     union {
+       struct {
 diff --git a/src/gpu/xenos/host/d3d12/d3d12_provider.cpp b/src/gpu/xenos/host/d3d12/d3d12_provider.cpp
-index d834fe72..5d8b8931 100644
+index 1c071265..a5301d0f 100644
 --- a/src/gpu/xenos/host/d3d12/d3d12_provider.cpp
 +++ b/src/gpu/xenos/host/d3d12/d3d12_provider.cpp
 @@ -206,6 +206,11 @@ bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
@@ -1243,7 +1113,7 @@ index d834fe72..5d8b8931 100644
        } else {
          REXUI_WARN(
 diff --git a/src/gpu/xenos/host/d3d12/d3d12_settings.h b/src/gpu/xenos/host/d3d12/d3d12_settings.h
-index a8d3aeae..88e87182 100644
+index 2a5c4190..2c1a1f5f 100644
 --- a/src/gpu/xenos/host/d3d12/d3d12_settings.h
 +++ b/src/gpu/xenos/host/d3d12/d3d12_settings.h
 @@ -28,6 +28,8 @@ class D3D12Settings : public SettingOwner {
@@ -1251,8 +1121,8 @@ index a8d3aeae..88e87182 100644
                "Insert debug markers into GPU command streams for tools like PIX and RenderDoc. "
                "Turns on when RenderDoc is detected");
 +  REX_SETTING(bool, pipeline_collection, false,
-+              "Diagnostic pipeline collection without color/depth draws", kStartupOnly);
-   REX_SETTING(bool, bindless, true, "Use bindless resources where available", kRestart);
++              "Diagnostic pipeline collection without color/depth draws", kInitOnly);
+   REX_SETTING(bool, bindless, true, "Use bindless resources where available", kRequiresRestart);
    REX_SETTING(bool, readback_memexport, false,
                "Read data written by memory export in shaders on the CPU");
 diff --git a/src/gpu/xenos/host/d3d12/d3d12_submission_tracker.cpp b/src/gpu/xenos/host/d3d12/d3d12_submission_tracker.cpp
@@ -1295,7 +1165,7 @@ index 08de7d04..31b4acc5 100644
 
    /**
 diff --git a/src/gpu/xenos/host/presenter.cpp b/src/gpu/xenos/host/presenter.cpp
-index 939c8fdd..efeb4ea9 100644
+index 7d3addde..fdf9a80c 100644
 --- a/src/gpu/xenos/host/presenter.cpp
 +++ b/src/gpu/xenos/host/presenter.cpp
 @@ -12,6 +12,7 @@
@@ -1324,7 +1194,7 @@ index 939c8fdd..efeb4ea9 100644
      *paint_config_out = guest_output_paint_config_;
    }
 
-@@ -838,6 +845,7 @@ void Presenter::WaitForUITickFromUIThread() {
+@@ -774,6 +781,7 @@ void Presenter::WaitForUITickFromUIThread() {
    }
    std::unique_lock<std::mutex> dxgi_ui_tick_lock(dxgi_ui_tick_mutex_);
    u64 last_vblank_before_wait = dxgi_ui_tick_last_vblank_;
@@ -1332,7 +1202,7 @@ index 939c8fdd..efeb4ea9 100644
    while (true) {
      if (dxgi_ui_tick_force_requested_) {
        dxgi_ui_tick_force_requested_ = false;
-@@ -851,7 +859,11 @@ void Presenter::WaitForUITickFromUIThread() {
+@@ -787,7 +795,11 @@ void Presenter::WaitForUITickFromUIThread() {
            std::min(last_vblank_before_wait + static_cast<u64>(1), dxgi_ui_tick_last_vblank_);
        return;
      }
@@ -1345,7 +1215,7 @@ index 939c8fdd..efeb4ea9 100644
    }
  #endif  // REX_PLATFORM_WIN32
  }
-@@ -860,6 +872,7 @@ void Presenter::ForceUIThreadPaintTick() {
+@@ -796,6 +808,7 @@ void Presenter::ForceUIThreadPaintTick() {
  #if REX_PLATFORM_WIN32
    std::scoped_lock<std::mutex> dxgi_ui_tick_lock(dxgi_ui_tick_mutex_);
    dxgi_ui_tick_force_requested_ = true;
@@ -1353,7 +1223,7 @@ index 939c8fdd..efeb4ea9 100644
  #endif  // REX_PLATFORM_WIN32
  }
 
-@@ -897,7 +910,7 @@ void Presenter::DXGIUITickThread() {
+@@ -833,7 +846,7 @@ void Presenter::DXGIUITickThread() {
      {
        Microsoft::WRL::ComPtr<IDXGIOutput> dxgi_output = dxgi_ui_tick_output_;
        dxgi_ui_tick_lock.unlock();
@@ -1363,7 +1233,7 @@ index 939c8fdd..efeb4ea9 100644
      dxgi_ui_tick_lock.lock();
      if (wait_succeeded) {
 diff --git a/src/gpu/xenos/host/presenter.h b/src/gpu/xenos/host/presenter.h
-index b7474260..b5c16308 100644
+index b7474260..6abfb1c9 100644
 --- a/src/gpu/xenos/host/presenter.h
 +++ b/src/gpu/xenos/host/presenter.h
 @@ -11,6 +11,8 @@
@@ -1388,10 +1258,10 @@ index b7474260..b5c16308 100644
    class GuestOutputPaintConfig {
     public:
      bool GetAllowOverscanCutoff() const { return allow_overscan_cutoff_; }
-@@ -314,6 +322,14 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
-    * @param paint_config_out Receives a copy of the paint configuration.
-    * @return The consumer lock, with an inactive image reported as UINT32_MAX.
+@@ -301,6 +309,14 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
     */
+   virtual void DriverDisconnectPaintingFromSurface() = 0;
+
 +  // The guest frontbuffer stores R10G10B10A2. Match its unorm to RGBA8 without dithering.
 +  static void ConvertGuestPixel(u32 rgb10, u8* rgba) {
 +    for (u32 channel = 0; channel < 3; ++channel) {
@@ -1400,9 +1270,9 @@ index b7474260..b5c16308 100644
 +    rgba[3] = 255;
 +  }
 +
-   [[nodiscard]] std::unique_lock<std::mutex> ConsumeGuestOutput(
-       u32& mailbox_index_or_max_if_inactive_out, GuestOutputProperties* properties_out,
-       GuestOutputPaintConfig* paint_config_out);
+   /**
+    * Acquires the ready guest output image for a consumer.
+    *
 @@ -566,7 +582,7 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
    /** UI thread only. Start of the previous paint, which spaces overlay only paints. */
    std::chrono::steady_clock::time_point last_ui_thread_paint_start_;
@@ -1413,10 +1283,10 @@ index b7474260..b5c16308 100644
    GuestOutputPaintConfig guest_output_paint_config_;
 
 diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
-index 5645de16..191848c7 100644
+index eab58871..66dbeaa0 100644
 --- a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
 +++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
-@@ -110,7 +110,43 @@ bool VulkanPresenter::PaintContext::Submission::Initialize() {
+@@ -101,7 +101,43 @@ bool VulkanPresenter::PaintContext::Submission::Initialize() {
    return true;
  }
 
@@ -1460,7 +1330,7 @@ index 5645de16..191848c7 100644
    paint_context_.DestroySwapchainAndVulkanSurface();
 
    ui_submission_tracker_.Shutdown();
-@@ -147,6 +183,134 @@ VulkanPresenter::~VulkanPresenter() {
+@@ -138,6 +174,134 @@ VulkanPresenter::~VulkanPresenter() {
                                  guest_output_paint_image_descriptor_set_layout_);
  }
 
@@ -1596,15 +1466,13 @@ index 5645de16..191848c7 100644
      const VulkanInstance::Extensions& instance_extensions) {
    if (!instance_extensions.ext_KHR_surface) {
 diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.h b/src/gpu/xenos/host/vulkan/vulkan_presenter.h
-index 1b438d57..cf829901 100644
+index b12a6454..bcfc55c4 100644
 --- a/src/gpu/xenos/host/vulkan/vulkan_presenter.h
 +++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.h
-@@ -65,33 +65,23 @@ class VulkanPresenter final : public Presenter {
-   struct Key {};
-
+@@ -67,17 +67,7 @@ class VulkanPresenter final : public Presenter {
   public:
--  explicit VulkanPresenter(Key, HostGPULossCallback host_gpu_loss_callback,
--                           const XenosGraphicsDriverBase& driver, const VulkanSettings& settings,
+   explicit VulkanPresenter(Key, HostGPULossCallback host_gpu_loss_callback,
+                            const XenosGraphicsDriverBase& driver, const VulkanSettings& settings,
 -                           const VulkanDevice* vulkan_device, const UISamplerSet* ui_samplers)
 -      : Presenter(std::move(host_gpu_loss_callback), driver),
 -        settings_(settings),
@@ -1616,42 +1484,12 @@ index 1b438d57..cf829901 100644
 -    REX_ASSERT(vulkan_device != nullptr);
 -    REX_ASSERT(ui_samplers != nullptr);
 -  }
--
--  /** Maximum number of guest output image versions alive at once. */
--  static constexpr size_t kMaxActiveGuestOutputImageVersions = kGuestOutputMailboxSize;
--
--  static constexpr VkFormat kGuestOutputFormat = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
--  /** Stage, access and layout in which the refresher acquires and releases the guest output. */
--  static constexpr VkPipelineStageFlagBits kGuestOutputInternalStageMask =
--      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
--  static constexpr VkAccessFlags kGuestOutputInternalAccessMask = VK_ACCESS_SHADER_READ_BIT;
--  static constexpr VkImageLayout kGuestOutputInternalLayout =
--      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
--
--  /** The refresher callback must use the graphics and compute queue 0 of the device. */
--  class VulkanGuestOutputRefreshContext final : public GuestOutputRefreshContext {
-+   explicit VulkanPresenter(Key, HostGPULossCallback host_gpu_loss_callback,
-+                            const XenosGraphicsDriverBase& driver, const VulkanSettings& settings,
-+                            const VulkanDevice* vulkan_device, const UISamplerSet* ui_samplers);
-+
-+   /** Maximum number of guest output image versions alive at once. */
-+   static constexpr size_t kMaxActiveGuestOutputImageVersions = kGuestOutputMailboxSize;
-+
-+   static constexpr VkFormat kGuestOutputFormat = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
-+   /** Stage, access and layout in which the refresher acquires and releases the guest output. */
-+   static constexpr VkPipelineStageFlagBits kGuestOutputInternalStageMask =
-+       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-+   static constexpr VkAccessFlags kGuestOutputInternalAccessMask = VK_ACCESS_SHADER_READ_BIT;
-+   static constexpr VkImageLayout kGuestOutputInternalLayout =
-+       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-+
-+   /** The refresher callback must use the graphics and compute queue 0 of the device. */
-+   class VulkanGuestOutputRefreshContext final : public GuestOutputRefreshContext {
-    public:
-     VulkanGuestOutputRefreshContext(bool& is_8bpc_out, VkImage image, VkImageView image_view,
-                                     u64 image_version, bool image_ever_written_previously)
++                           const VulkanDevice* vulkan_device, const UISamplerSet* ui_samplers);
+
+   /** Maximum number of guest output image versions alive at once. */
+   static constexpr size_t kMaxActiveGuestOutputImageVersions = kGuestOutputMailboxSize;
 @@ -136,6 +126,7 @@ class VulkanPresenter final : public Presenter {
-    * vkQueuePresentKHR waits on.
+    * presentation semaphores.
     */
    ~VulkanPresenter();
 +  [[nodiscard]] Result<GuestFrame> CaptureGuestFrame() override;
@@ -1669,7 +1507,7 @@ index 1b438d57..cf829901 100644
    VulkanSubmissionTracker guest_output_image_refresher_submission_tracker_;
 
 diff --git a/src/gpu/xenos/pipeline/texture/cache.cpp b/src/gpu/xenos/pipeline/texture/cache.cpp
-index 1afb4bc7..f6a49c72 100644
+index d4fc73fd..ff29e1bf 100644
 --- a/src/gpu/xenos/pipeline/texture/cache.cpp
 +++ b/src/gpu/xenos/pipeline/texture/cache.cpp
 @@ -24,6 +24,8 @@
@@ -1689,7 +1527,7 @@ index 1afb4bc7..f6a49c72 100644
      }
    }
    if (destroyed_any) {
-@@ -261,6 +264,30 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_l
+@@ -261,6 +264,32 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_l
  void TextureCache::RequestTextures(u32 used_texture_mask) {
    const auto& regs = GetRegisterFile();
 
@@ -1699,7 +1537,9 @@ index 1afb4bc7..f6a49c72 100644
 +    replacement_mask &= ~(UINT32_C(1) << replacement_index);
 +    const auto fetch = regs.GetTextureFetch(replacement_index);
 +    if (fetch.type != xenos::FetchConstantType::kTexture ||
-+        fetch.format != xenos::TextureFormat::k_DXT4_5 || !fetch.tiled) continue;
++        fetch.format != xenos::TextureFormat::k_DXT4_5 || !fetch.tiled) {
++      continue;
++    }
 +    TextureKey key;
 +    GetTextureKeyFromFetchConstant(fetch, key, nullptr);
 +    if (key.is_valid && key.base_page && key.tiled &&
@@ -1720,58 +1560,20 @@ index 1afb4bc7..f6a49c72 100644
    if (texture_became_outdated_.exchange(false, std::memory_order_acquire)) {
      ResetTextureBindings();
    }
-@@ -451,11 +478,14 @@ TextureCache::Texture::Texture(TextureCache& texture_cache, const TextureKey& ke
- }
-
- TextureCache::Texture::~Texture() {
-+  // CPU invalidation callbacks can clear and recycle these watch handles.
-+  auto& memory = GetTextureCache().GetSharedMemory();
-+  auto global_lock = memory.AcquireLock();
-   if (mips_watch_handle_) {
--    GetTextureCache().GetSharedMemory().UnwatchMemoryRange(mips_watch_handle_);
-+    memory.UnwatchMemoryRange(global_lock, mips_watch_handle_);
-   }
-   if (base_watch_handle_) {
--    GetTextureCache().GetSharedMemory().UnwatchMemoryRange(base_watch_handle_);
-+    memory.UnwatchMemoryRange(global_lock, base_watch_handle_);
-   }
-
-   if (in_usage_list_) {
-@@ -689,6 +719,10 @@ void TextureCache::GetTextureKeyFromFetchConstant(const xenos::TextureFetch& fet
-     case xenos::FetchConstantType::kTexture:
-       break;
-     case xenos::FetchConstantType::kInvalidTexture:
-+      // An unbound texture has no backing pages and already has an invalid key.
-+      if (!fetch.base_address && !fetch.mip_address) {
-+        return;
-+      }
-       if (settings_.allow_invalid_fetch_constants.Get()) {
-         break;
-       }
-@@ -785,6 +819,8 @@ void TextureCache::ResetTextureBindings(bool from_destructor) {
+@@ -837,6 +866,8 @@ void TextureCache::ResetTextureBindings(bool from_destructor) {
 
  void TextureCache::UpdateTexturesTotalHostMemoryUsage(u64 add, u64 subtract) {
    textures_total_host_memory_usage_ = textures_total_host_memory_usage_ - subtract + add;
 +  REX_PERF_SET("texture_cache_memory_mb",
-+                   (textures_total_host_memory_usage_ + ((UINT32_C(1) << 20) - 1)) >> 20);
++               (textures_total_host_memory_usage_ + ((UINT32_C(1) << 20) - 1)) >> 20);
    REX_PROFILE_PLOT(
        "gpu/texture_cache/total_host_memory_usage_mb",
        static_cast<u32>((textures_total_host_memory_usage_ + ((UINT32_C(1) << 20) - 1)) >> 20));
 diff --git a/src/gpu/xenos/shared_memory.cpp b/src/gpu/xenos/shared_memory.cpp
-index 7db4abed..467ec297 100644
+index 05ec0ffd..f8273433 100644
 --- a/src/gpu/xenos/shared_memory.cpp
 +++ b/src/gpu/xenos/shared_memory.cpp
-@@ -206,8 +206,7 @@ SharedMemory::WatchHandle SharedMemory::WatchMemoryRange(const ScopeGuard&, u32
-   return reinterpret_cast<WatchHandle>(range);
- }
-
--void SharedMemory::UnwatchMemoryRange(WatchHandle handle) {
--  auto lock = AcquireLock();
-+void SharedMemory::UnwatchMemoryRange(const ScopeGuard&, WatchHandle handle) {
-   UnlinkWatchRange(reinterpret_cast<WatchRange*>(handle));
- }
-
-@@ -242,6 +241,43 @@ void SharedMemory::FireWatchesLocked(u32 page_first, u32 page_last, bool invalid
+@@ -241,6 +241,44 @@ void SharedMemory::FireWatchesLocked(u32 page_first, u32 page_last, bool invalid
    }
  }
 
@@ -1795,11 +1597,12 @@ index 7db4abed..467ec297 100644
 +    return false;
 +  }
 +  auto lock = AcquireLock();
-+  for (uint32_t page = source >> page_size_log2_; page <= (source + length - 1) >> page_size_log2_;
++  if (!IsRangeValid(lock, source, length)) {
++    return false;
++  }
++  for (u32 page = source >> page_size_log2_; page <= (source + length - 1) >> page_size_log2_;
 +       ++page) {
-+    const auto mask = uint64_t(1) << (page & 63);
-+    if (!(system_page_flags_valid_[page >> 6] & mask) ||
-+        (system_page_flags_valid_and_gpu_written_[page >> 6] & mask)) {
++    if (system_page_flags_valid_and_gpu_written_[page >> 6] & (u64{1} << (page & 63))) {
 +      return false;
 +    }
 +  }
@@ -1816,31 +1619,20 @@ index 7db4abed..467ec297 100644
    if (length == 0 || start >= kBufferSize) {
      return;
 diff --git a/src/gpu/xenos/shared_memory.h b/src/gpu/xenos/shared_memory.h
-index 7ff20e23..f94026eb 100644
+index a6ea2531..df3d3f73 100644
 --- a/src/gpu/xenos/shared_memory.h
 +++ b/src/gpu/xenos/shared_memory.h
-@@ -76,8 +76,10 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
-    * Takes the memory watch lock that guards page validity, watches and the texture state that
-    * watch callbacks update.
-    */
-+
-   ScopeGuard AcquireLock() const { return write_watch_.LockWriteWatches(); }
--  void UnwatchMemoryRange(WatchHandle handle);
-+  void UnwatchMemoryRange(const ScopeGuard& lock, WatchHandle handle);
-+  IPhysicalMemory& GetMemory() const { return physical_memory_; }
-
-   /**
-    * Uploads new data for ranges that changed and makes the host GPU memory backing them resident.
-@@ -104,6 +106,8 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
+@@ -111,6 +111,9 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
     * loaded into the parts of touched pages that the writes leave intact.
     */
    void RangeWrittenByGPU(u32 start, u32 length);
-+  void MarkReadbackPagesCpuBacked(uint32_t start, uint32_t length);
-+  bool TryMirrorCpuBackedCopy(uint32_t source, uint32_t destination, uint32_t length);
++  void MarkReadbackPagesCpuBacked(u32 start, u32 length);
++  bool TryMirrorCpuBackedCopy(u32 source, u32 destination, u32 length);
++  IPhysicalMemory& GetMemory() const { return physical_memory_; }
 
-  protected:
-   SharedMemory(IPhysicalMemory& memory, IPhysicalWriteWatch& watch);
-@@ -117,8 +121,6 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
+   /**
+    * Returns true when every page of the range holds the current guest data, uploaded or written by
+@@ -135,8 +138,6 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
    static constexpr u32 kHostGPUMemoryOptimalSparseAllocationLog2 = 22;
    static_assert(kHostGPUMemoryOptimalSparseAllocationLog2 <= kBufferSizeLog2);
 
@@ -1881,38 +1673,10 @@ index 1a15fc3d..5cfd43da 100644
      if (auto counter = platform::RegisterCounter(name); !counter) {
        REXGPU_WARN("{}", counter.error().message);
 diff --git a/src/gpu/xenos/xenos_graphics_driver_base.cpp b/src/gpu/xenos/xenos_graphics_driver_base.cpp
-index 6fe403e1..f39f995d 100644
+index 0a70a47c..da60c77d 100644
 --- a/src/gpu/xenos/xenos_graphics_driver_base.cpp
 +++ b/src/gpu/xenos/xenos_graphics_driver_base.cpp
-@@ -157,14 +157,24 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
-   auto thread = guest_interrupts_->StartHostThread("GPU VSync", [this](const std::stop_token&) {
-     f64 refresh_rate_hz = std::max(1.0, static_cast<f64>(title_info_.video_mode.refresh_rate));
-     u64 guest_tick_frequency = Clock::GetGuestTickFrequency();
--    u64 vsync_interval_ticks =
--        std::max(static_cast<u64>(1),
--                 static_cast<u64>(static_cast<f64>(guest_tick_frequency) / refresh_rate_hz));
-+    const auto refresh_setting = settings_->Find("ui.video_mode_refresh_rate");
-+    const auto* live_refresh =
-+        refresh_setting ? static_cast<const Setting<f64>*>(*refresh_setting) : nullptr;
-+    f64 previous_refresh_rate_hz = 0.0;
-     u64 no_vsync_interval_ticks = std::max(static_cast<u64>(1), guest_tick_frequency / 1000);
-     const f64 nanoseconds_per_tick = 1e9 / static_cast<f64>(guest_tick_frequency);
-     constexpr std::chrono::milliseconds kLongestSleep{50};
-     u64 last_frame_time = Clock::QueryGuestTickCount();
-     while (vsync_worker_running_) {
-+      if (live_refresh) {
-+        refresh_rate_hz = live_refresh->Get();
-+      }
-+      const u64 vsync_interval_ticks = std::max(
-+          u64{1}, static_cast<u64>(static_cast<f64>(guest_tick_frequency) / refresh_rate_hz));
-+      if (refresh_rate_hz != previous_refresh_rate_hz) {
-+        previous_refresh_rate_hz = refresh_rate_hz;
-+        REXGPU_INFO("Guest refresh rate applied live: {} Hz", refresh_rate_hz);
-+      }
-       u64 interval_ticks = IsVSyncEnabled() ? vsync_interval_ticks : no_vsync_interval_ticks;
-       DeliverVblanks(
-           Clock::QueryGuestTickCount(), last_frame_time, interval_ticks, kMaxVblankCatchUp,
-@@ -185,13 +195,35 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
+@@ -190,13 +190,35 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
    }
    vsync_worker_thread_ = std::move(*thread);
 
@@ -1950,7 +1714,7 @@ index 6fe403e1..f39f995d 100644
  void XenosGraphicsDriverBase::DetachTitle() {
    vsync_worker_running_ = false;
    vsync_worker_thread_ = ScopeGuard();
-@@ -222,6 +254,7 @@ void XenosGraphicsDriverBase::OnHostGPULossFromAnyThread([[maybe_unused]] bool i
+@@ -227,6 +249,7 @@ void XenosGraphicsDriverBase::OnHostGPULossFromAnyThread([[maybe_unused]] bool i
    if (host_gpu_loss_reported_.test_and_set(std::memory_order_relaxed)) {
      return;
    }
@@ -1959,7 +1723,7 @@ index 6fe403e1..f39f995d 100644
  }
 
 diff --git a/src/gpu/xenos/xenos_graphics_driver_base.h b/src/gpu/xenos/xenos_graphics_driver_base.h
-index 4892b3eb..500c3c4a 100644
+index 4892b3eb..04dea7a2 100644
 --- a/src/gpu/xenos/xenos_graphics_driver_base.h
 +++ b/src/gpu/xenos/xenos_graphics_driver_base.h
 @@ -74,6 +74,12 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
@@ -1975,15 +1739,6 @@ index 4892b3eb..500c3c4a 100644
 
    FrameStatus WaitForFrame(u32 timeout_ms) override;
    void ResizeSurface(u32 width, u32 height) override;
-@@ -95,7 +101,7 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
-    *
-    * @param is_responsible True when the caller is responsible for the recovery.
-    */
--  void OnHostGPULossFromAnyThread(bool is_responsible);
-+  virtual void OnHostGPULossFromAnyThread(bool is_responsible);
-
-   /** Reports a finished swap to WaitForFrame. Command processor thread only. */
-   void NotifySwap();
 @@ -157,6 +163,7 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
    virtual void CreateProvider(bool with_presentation) = 0;
 
@@ -2001,7 +1756,7 @@ index 4892b3eb..500c3c4a 100644
    std::mutex frame_mutex_;
    std::condition_variable frame_signal_;
 diff --git a/src/kernel/CMakeLists.txt b/src/kernel/CMakeLists.txt
-index 4388fd48..dec35fc1 100644
+index 40c74e7f..6cb64abd 100644
 --- a/src/kernel/CMakeLists.txt
 +++ b/src/kernel/CMakeLists.txt
 @@ -57,7 +57,7 @@ foreach (kernel_target rexkernel-objects rexkernel)
@@ -2017,7 +1772,7 @@ diff --git a/src/xam/CMakeLists.txt b/src/xam/CMakeLists.txt
 index 87ea8f45..7179360b 100644
 --- a/src/xam/CMakeLists.txt
 +++ b/src/xam/CMakeLists.txt
-@@ -80,7 +80,7 @@ foreach (xam_target rexxam-objects rexxam)
+@@ -80,6 +80,6 @@ foreach (xam_target rexxam-objects rexxam)
 
    if (REXGLUE_ENABLE_PERF_COUNTERS)
      target_compile_definitions(
@@ -2025,23 +1780,3 @@ index 87ea8f45..7179360b 100644
 +      ${xam_target} PUBLIC REXGLUE_ENABLE_PERF_COUNTERS
      )
    endif ()
-
-diff --git a/thirdparty/CMakeLists.txt b/thirdparty/CMakeLists.txt
-index 32d57aa..7d5e224 100644
---- a/thirdparty/CMakeLists.txt
-+++ b/thirdparty/CMakeLists.txt
-@@ -195,7 +195,13 @@ set(REXGLUE_VULKAN_COMPONENTS "")
- if (APPLE)
-   set(REXGLUE_VULKAN_COMPONENTS COMPONENTS MoltenVK)
- endif ()
--find_package(Vulkan ${REXGLUE_VULKAN_MIN_VERSION} REQUIRED ${REXGLUE_VULKAN_COMPONENTS} GLOBAL)
-+if (WIN32 AND Vulkan_INCLUDE_DIR)
-+  # The Windows backend loads vulkan-1.dll at runtime.
-+  add_library(Vulkan::Headers INTERFACE IMPORTED GLOBAL)
-+  set_target_properties(Vulkan::Headers PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${Vulkan_INCLUDE_DIR}")
-+else ()
-+  find_package(Vulkan ${REXGLUE_VULKAN_MIN_VERSION} REQUIRED ${REXGLUE_VULKAN_COMPONENTS} GLOBAL)
-+endif ()
-
- # VMA - header-only, from the Vulkan SDK and private to the Vulkan backend
- find_path(

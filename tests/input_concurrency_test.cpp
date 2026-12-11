@@ -1,8 +1,20 @@
 #include "input_fixture.h"
 
+#include <array>
 #include <iostream>
+#include <string_view>
 
-int main() try {
+int main(int argc, char** argv) try {
+  if (argc == 2 && std::string_view(argv[1]) == "--sdl") {
+    input_fixture app("lollipop-sdl-input-test", true, "sdl3");
+    // The guest must finish a pad read even while the UI thread is busy drawing a menu.
+    // No physical controller is needed to exercise device discovery.
+    std::jthread guest([&] { (void)app.GetInput().GetState(0); });
+    guest.join();
+    app.RunFrame();
+    (void)app.GetInput().GetStateForUI(0);
+    return 0;
+  }
   input_fixture app("lollipop-input-test");
   auto& input = app.GetInput();
   auto* observed = &app.pad();
@@ -33,63 +45,60 @@ int main() try {
   guest = input.GetState(0).value().state;
   if (guest.buttons != 0x1000)
     return 10;
-  // A physical release under capture must also clear only that trigger's mask.
+  // A physical release clears only that trigger's mask.
   observed->state.left_trigger = 0;
-  guest = input.GetState(0).value().state;
+  (void)input.GetState(0);
   observed->state.left_trigger = 255;
   guest = input.GetState(0).value().state;
   if (guest.buttons != 0x1000 || guest.left_trigger != 255 || guest.right_trigger != 0)
     return 11;
   observed->state = {};
-  guest = input.GetState(0).value().state;
+  (void)input.GetState(0);
   observed->state.buttons = 0x3010;
   observed->state.left_trigger = observed->state.right_trigger = 255;
   guest = input.GetState(0).value().state;
   if (guest.buttons != 0x3010 || guest.left_trigger != 255 || guest.right_trigger != 255)
     return 12;
   observed->state = {};
-  observed->state.buttons = 0x1000;
-  input.AcquireUIBlock();
-  input.ReleaseUIBlock();
-  observed->state = {};
-  if (input.GetState(0).value().state.buttons != 0)
+  auto& left = input.GetSettings().left_stick_deadzone;
+  auto& right = input.GetSettings().right_stick_deadzone;
+  if (!left.Set(0.25) || !right.Set(0.25))
     return 13;
-  (void)input.GetSettings().left_stick_deadzone.Set(0.25);
-  (void)input.GetSettings().right_stick_deadzone.Set(0.25);
-  for (int16_t x : {-1, 0, 1}) {
-    for (int16_t y : {-1, 0, 1}) {
-      for (int16_t magnitude : {4000, 6000, 20000}) {
-        observed->state.thumb_lx = observed->state.thumb_rx = x * magnitude;
-        observed->state.thumb_ly = observed->state.thumb_ry = y * magnitude;
-        guest = input.GetState(0).value().state;
-        ui = input.GetStateForUI(0).value();
-        const bool filtered = magnitude == 4000 || (magnitude == 6000 && (!x || !y));
-        const int expected_x = filtered ? 0 : x * magnitude;
-        const int expected_y = filtered ? 0 : y * magnitude;
-        for (const auto& state : {guest, ui}) {
-          if (state.thumb_lx != expected_x || state.thumb_rx != expected_x ||
-              state.thumb_ly != expected_y || state.thumb_ry != expected_y)
-            return 7;
-        }
-      }
+  // At 25% the radius is about 8192. Two 6000 components clear it together.
+  for (const auto& [x, y, expected_x, expected_y] :
+       {std::array{-6000, 0, 0, 0}, std::array{0, 6000, 0, 0}, std::array{-4000, -4000, 0, 0},
+        std::array{6000, -6000, 6000, -6000}, std::array{-20000, 20000, -20000, 20000}}) {
+    observed->state.thumb_lx = observed->state.thumb_rx = x;
+    observed->state.thumb_ly = observed->state.thumb_ry = y;
+    for (const auto& state : {input.GetState(0).value().state, input.GetStateForUI(0).value()}) {
+      if (state.thumb_lx != expected_x || state.thumb_rx != expected_x ||
+          state.thumb_ly != expected_y || state.thumb_ry != expected_y)
+        return 7;
     }
   }
-  observed->state.thumb_lx = -32768;
-  observed->state.thumb_ly = 32767;
-  observed->state.thumb_rx = 32767;
-  observed->state.thumb_ry = -32768;
-  (void)input.GetSettings().left_stick_deadzone.Set(1);
-  (void)input.GetSettings().right_stick_deadzone.Set(0);
+  // The maximum deadzone still passes a fully deflected stick in either direction.
+  if (left.Set(1.0) || right.Set(1.0) || !left.Set(0.99) || !right.Set(0.0))
+    return 14;
+  observed->state = {};
+  observed->state.thumb_lx = -32000;
+  observed->state.thumb_ry = 32000;
   guest = input.GetState(0).value().state;
-  if (guest.thumb_lx != 0 || guest.thumb_ly != 0 || guest.thumb_rx != 32767 ||
-      guest.thumb_ry != -32768)
+  if (guest.thumb_lx != 0 || guest.thumb_ry != 32000)
     return 5;
-  (void)input.GetSettings().left_stick_deadzone.Set(0);
-  (void)input.GetSettings().right_stick_deadzone.Set(1);
+  if (!left.Set(0.0) || !right.Set(0.99))
+    return 15;
   ui = input.GetStateForUI(0).value();
-  if (ui.thumb_lx != -32768 || ui.thumb_ly != 32767 || ui.thumb_rx != 0 || ui.thumb_ry != 0)
+  if (ui.thumb_lx != -32000 || ui.thumb_ry != 0)
     return 6;
-  (void)input.GetSettings().right_stick_deadzone.Set(0);
+  if (!left.Set(0.99))
+    return 16;
+  observed->state.thumb_lx = -32768;
+  observed->state.thumb_ry = 32767;
+  guest = input.GetState(0).value().state;
+  ui = input.GetStateForUI(0).value();
+  for (const auto& state : {guest, ui})
+    if (state.thumb_lx != -32768 || state.thumb_ry != 32767)
+      return 17;
   std::vector<std::jthread> threads;
   for (int thread = 0; thread < 4; ++thread) {
     threads.emplace_back([&input] {

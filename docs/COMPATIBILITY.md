@@ -66,6 +66,8 @@ The mouse controls the camera and blaster aim directly. Adjust sensitivity in
 | Cancel menus | Backspace or Space |
 
 Restart after rebinding keys. If a controller drifts, increase that stick's deadzone.
+Both sticks use a maximum deadzone of 99%. Older profiles with higher values load at
+99%, so full stick deflection can still register.
 
 ## Gameplay problems
 

@@ -1,4 +1,4 @@
-lollipop-pipelines-v1 d3d12-rov 20260226
+lollipop-pipelines-v1 d3d12-rov 20261207
 # Coverage: Stage 1 junkyard and additional Stage 2 to 6 combat, water, driving and chainsaw effects at 1440p.
 # Coverage: Zed's first and second Stage 1 boss QTEs at 1440p.
 # Coverage: Killabilly swallowing Juliet during the Stage 6 boss encounter at 1440p.

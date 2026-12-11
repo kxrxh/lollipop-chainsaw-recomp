@@ -18,7 +18,6 @@ constexpr binding bindings[] = {
     {"mnk_mouse_direct", "true"},
     {"mnk_mouse_deadzone", "0.2"},
     {"mnk_sensitivity", "18.0"},
-    {"mnk_gameplay_modifiers", "true"},
     {"keybind_a", "MMB,Return"},
     {"keybind_b", "Space,Backspace"},
     {"keybind_x", "RMB"},

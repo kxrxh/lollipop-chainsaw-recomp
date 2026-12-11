@@ -16,8 +16,6 @@ fn help_about_displays_the_slint_attribution_at_supported_window_sizes() {
         .unwrap()
         .invoke_accessible_default_action();
     assert!(window.get_help_open());
-    let screenshots = Path::new(env!("CARGO_MANIFEST_DIR")).join("../out/launcher/screenshots");
-    fs::create_dir_all(&screenshots).unwrap();
     for (width, height) in [(900.0, 640.0), (1200.0, 780.0), (1600.0, 1000.0)] {
         window
             .window()
@@ -38,10 +36,6 @@ fn help_about_displays_the_slint_attribution_at_supported_window_sizes() {
         assert!(position.x >= 0.0 && position.x + badge.size().width <= width);
         assert!(
             position.y >= 0.0 && position.y + badge.size().height < close.absolute_position().y
-        );
-        save(
-            &window,
-            &screenshots.join(format!("help-about-{}.png", width as i32)),
         );
     }
     i_slint_backend_testing::ElementHandle::find_by_accessible_label(&window, "Got it")
@@ -90,9 +84,6 @@ fn release_notes_open_in_a_modal_and_close_with_escape_after_tab() {
     .next()
     .unwrap();
     assert_eq!(check.accessible_enabled(), Some(false));
-    let screenshots = Path::new(env!("CARGO_MANIFEST_DIR")).join("../out/launcher/screenshots");
-    fs::create_dir_all(&screenshots).unwrap();
-    save(&window, &screenshots.join("release-notes-900.png"));
     for text in ["\t", "\u{1b}"] {
         window
             .window()

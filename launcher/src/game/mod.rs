@@ -45,6 +45,13 @@ pub enum Action {
     Play,
     Shaders,
 }
+
+pub(crate) const COPY_MARKER: &str = "out/launcher/recomplauncher-copy.txt";
+pub(crate) struct ImportSource<'a> {
+    pub path: &'a Path,
+    pub copy_id: Option<&'a str>,
+}
+
 pub fn run(
     kit: &Path,
     destination: &Path,
@@ -58,6 +65,10 @@ pub fn run(
         initialize(destination)?;
     }
     let lock = files::lock_installation(destination)?;
+    let source = source.map(|path| ImportSource {
+        path,
+        copy_id: None,
+    });
     run_locked(kit, destination, executable, source, action, report, &lock)
 }
 
@@ -65,12 +76,14 @@ pub(crate) fn run_locked(
     kit: &Path,
     destination: &Path,
     executable: &Path,
-    source: Option<&Path>,
+    source: Option<ImportSource<'_>>,
     action: Action,
     report: Reporter,
     _lock: &fs::File,
 ) -> Result<()> {
     platform::require_game_support()?;
+    let copy_id = source.as_ref().and_then(|input| input.copy_id);
+    let source = source.map(|input| input.path);
     let play = matches!(action, Action::Play | Action::Shaders);
     let repair = matches!(action, Action::Repair);
     if !play
@@ -90,19 +103,13 @@ pub(crate) fn run_locked(
                 || p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("iso"))),
             "Choose an Xbox 360 ISO or extracted game folder to install."
         );
-    } else {
-        ensure!(
-            ready(destination),
-            "This installation is incomplete. Run setup first."
-        );
     }
     let mut tools = Tools::new(report, &destination.join("out/launcher/latest.log"))?;
-    let mut had_playable = ready(destination);
+    let mut updating = false;
     let result = (|| -> Result<()> {
         platform::check_closed(destination, executable)?;
-        if repair {
+        if can_update(destination) {
             recover(destination)?;
-            had_playable = ready(destination);
         }
         let cache = destination.join(if platform::managed() {
             "cache/tools/packages"
@@ -110,6 +117,10 @@ pub(crate) fn run_locked(
             "out/tools/packages"
         });
         if play {
+            ensure!(
+                ready(destination),
+                "This installation is incomplete. Run setup first."
+            );
             let build = platform::build_directory(destination);
             if cfg!(windows) && !platform::runtime_available(&build) {
                 let system = std::env::var_os("SystemRoot")
@@ -137,8 +148,18 @@ pub(crate) fn run_locked(
         };
         #[cfg(feature = "main-source")]
         let kit = main_kit.as_path();
+        installation::check_version(destination, &kit.join("VERSION"))?;
+        let had_playable = ready(destination);
         let pending = build_state(destination).join("setup.pending");
-        files::atomic_write(&pending, if repair { b"Updating" } else { b"Installing" })?;
+        files::atomic_write(
+            &pending,
+            if had_playable {
+                b"Updating"
+            } else {
+                b"Installing"
+            },
+        )?;
+        updating = had_playable;
         tools.begin_step(
             InstallStep::GameTools,
             "Preparing game tools",
@@ -202,7 +223,7 @@ pub(crate) fn run_locked(
                     println!("wrong-input game {error}");
                 }
             })?;
-            fs::rename(import, &game)?;
+            publish_import(destination, &import, copy_id)?;
         }
         validate_game(&game)?;
         tools.begin_step(
@@ -220,28 +241,47 @@ pub(crate) fn run_locked(
         tools.report("Installing game files", "Saving the new build.", -1);
         #[cfg(windows)]
         packages::copy_runtime(&runtime, &stage(destination))?;
-        if !platform::managed() {
-            install_launcher(executable, destination)?;
-        }
-        finish_installation(&mut tools, destination, had_playable)
+        finish_installation(
+            &mut tools,
+            destination,
+            had_playable,
+            (!platform::managed()).then_some(executable),
+        )
     })();
     if let Err(error) = &result {
         tools.report("Needs attention", &format!("{error:#}"), -1);
-        if repair
-            && had_playable
-            && platform::build_directory(destination)
-                .join(platform::executable("lollipop"))
-                .is_file()
-            && !build_state(destination).join("publish.pending").is_file()
+        if updating
+            && !build_state(destination)
+                .join("publish.pending")
+                .try_exists()?
         {
-            let _ = fs::remove_file(build_state(destination).join("setup.pending"));
+            recover(destination).with_context(|| format!("{error:#}"))?;
         }
     }
     result
 }
 
-fn finish_installation(tools: &mut Tools, destination: &Path, had_playable: bool) -> Result<()> {
+fn publish_import(destination: &Path, import: &Path, copy_id: Option<&str>) -> Result<()> {
+    // A retry ignores the marker until game/ exists and needs it once the rename succeeds.
+    if let Some(copy_id) = copy_id {
+        files::atomic_write(&destination.join(COPY_MARKER), copy_id.as_bytes())?;
+    }
+    fs::rename(import, destination.join("game"))?;
+    Ok(())
+}
+
+fn finish_installation(
+    tools: &mut Tools,
+    destination: &Path,
+    had_playable: bool,
+    launcher: Option<&Path>,
+) -> Result<()> {
     publish(destination, had_playable)?;
+    if let Some(executable) = launcher {
+        install_launcher(executable, destination).context(
+            "The game is installed, but the launcher could not be copied. Close the other launcher and retry.",
+        )?;
+    }
     tools.begin_step(
         InstallStep::Shaders,
         "Preparing shaders",
@@ -260,6 +300,25 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     #[test]
+    fn failed_copy_marker_write_leaves_the_import_ready_to_retry() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let import = root.join("cache/disc-import");
+        let marker = root.join(COPY_MARKER);
+        fs::create_dir_all(&import).unwrap();
+        fs::write(import.join("default.xex"), "disc fixture").unwrap();
+        fs::create_dir_all(&marker).unwrap();
+        assert!(publish_import(root, &import, Some("disc hash")).is_err());
+        assert!(!root.join("game").exists());
+        assert!(import.join("default.xex").is_file());
+
+        fs::remove_dir(&marker).unwrap();
+        publish_import(root, &import, Some("disc hash")).unwrap();
+        assert_eq!(fs::read_to_string(marker).unwrap(), "disc hash");
+        assert!(root.join("game/default.xex").is_file());
+    }
+
+    #[test]
     #[ignore = "requires an isolated game/build fixture in LOLLIPOP_SHADER_INSTALL_TEST"]
     fn real_installation_prepares_shaders() {
         let destination = PathBuf::from(std::env::var_os("LOLLIPOP_SHADER_INSTALL_TEST").unwrap());
@@ -273,7 +332,7 @@ mod tests {
             &destination.join("out/launcher/prepare-test.log"),
         )
         .unwrap();
-        finish_installation(&mut tools, &destination, update).unwrap();
+        finish_installation(&mut tools, &destination, update, None).unwrap();
         assert!(ready(&destination));
         assert!(
             fs::read_to_string(destination.join("cache/shader-precompile-progress.txt"))
@@ -330,12 +389,12 @@ mod tests {
             )
             .unwrap();
             // The invalid executable stops at process creation, after publication.
-            let error = finish_installation(&mut tools, &destination, update).unwrap_err();
+            let error = finish_installation(&mut tools, &destination, update, None).unwrap_err();
             assert!(error.to_string().contains("game build is installed"));
             assert!(
                 fs::read_to_string(log)
                     .unwrap()
-                    .contains("--lollipop_precompile_only=true")
+                    .contains("--lollipop.precompile_only=true")
             );
             assert!(ready(&destination));
             assert_eq!(

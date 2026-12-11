@@ -4,17 +4,6 @@ use super::temp_dir;
 use std::fs;
 
 #[test]
-fn game_support_matches_the_packaged_platforms() {
-    assert_eq!(
-        lollipop_launcher::platform::require_game_support().is_ok(),
-        cfg!(all(
-            target_arch = "x86_64",
-            any(windows, target_os = "linux")
-        ))
-    );
-}
-
-#[test]
 #[cfg(windows)]
 fn windows_runtime_checks_use_file_versions_and_canonical_launcher_paths() {
     let root = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap());

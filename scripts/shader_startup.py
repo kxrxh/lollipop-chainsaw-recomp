@@ -5,6 +5,7 @@ import struct
 
 from .build_tools import WINDOWS
 from .game_session import GameSession, new_output, test_arguments
+from .run_game import launch_arguments
 from .test_control import read_text
 
 
@@ -33,19 +34,19 @@ def main(args):
     root = new_output(args.output_directory)
     for name in ("cold", "warm"):
         log, report, control = root / f"{name}.log", root / f"{name}-progress.txt", root / f"{name}-control"
-        arguments = [f"--game_data_root={args.game_directory.resolve()}", f"--user_data_root={root / 'user'}",
-                     f"--cache_root={root / 'cache'}", f"--log_file={log}",
-                     f"--lollipop_shader_progress={report}", f"--lollipop_test_directory={control}",
-                     "--store_shaders=true", "--window_hidden=true", "--fullscreen=false", "--audio_mute=true"]
+        arguments = launch_arguments(args.game_directory, root / "user", root / "cache", [
+            f"--log.file_name={log}", f"--lollipop.shader_progress={report}", f"--lollipop.test_directory={control}",
+            "--gpu.xenos.store_shaders=true", "--lollipop.window_hidden=true", "--ui.fullscreen=false", "--apu.mute=true",
+        ])
         if WINDOWS:
-            arguments += ["--gpu.driver=d3d12", "--render_target_path_d3d12=rov", "--d3d12_pipeline_creation_threads=4"]
+            arguments += ["--gpu.driver=d3d12"]
             arguments += ["--gpu.d3d12.debug=false", "--gpu.d3d12.debug_markers=false"]
             arguments.append("--gpu.d3d12.dred=" + ("true" if name == "cold" else "false"))
         else:
             arguments += ["--gpu.driver=vulkan"]
         if args.prepare_only:
             arguments += ["--ui.driver=none", "--apu.driver=none", "--hid.drivers=none",
-                          "--lollipop_precompile_only=true"]
+                          "--lollipop.precompile_only=true"]
         if args.bindless and not WINDOWS:
             raise ValueError("--bindless selects the D3D12 binding mode on Windows.")
         if args.bindless:

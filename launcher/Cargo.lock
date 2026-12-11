@@ -2779,7 +2779,6 @@ dependencies = [
  "flate2",
  "i-slint-backend-testing",
  "open",
- "png",
  "pulldown-cmark",
  "regex",
  "reqwest",

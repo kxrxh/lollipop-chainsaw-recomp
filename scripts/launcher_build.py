@@ -68,7 +68,7 @@ def main(args):
             if llvm is None:
                 compiler = shutil.which("clang++")
                 if compiler is None:
-                    raise RuntimeError("Supply --llvm-directory pointing to LLVM 20.1.8.")
+                    raise RuntimeError("Supply --llvm-directory pointing to LLVM 22.1.8.")
                 llvm = Path(compiler).parent
             pack_compiler.package(llvm, ROOT / "out/launcher/llvm.tar.gz")
         rust_notices.collect(ROOT / "out/launcher/NOTICES.Rust", target)

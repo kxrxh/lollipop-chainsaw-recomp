@@ -13,8 +13,7 @@ int main(int argc, char** argv) try {
     const std::vector<std::filesystem::path> recordings(argv + 3, argv + argc);
     lollipop::discover_shader_pipelines(argv[2], recordings, std::cout);
   } else if (argc == 4 && std::string_view(argv[1]) == "scan") {
-    lollipop::prepare_shader_inventory(argv[2], argv[3],
-                                       "lollipop-pipelines-v1 d3d12-rov 20260226\n",
+    lollipop::prepare_shader_inventory(argv[2], argv[3], lollipop::pipeline_inventory_header,
                                        [](auto stage, auto done, auto total) {
                                          std::cout << stage << ' ' << done << '/' << total << '\n';
                                        });

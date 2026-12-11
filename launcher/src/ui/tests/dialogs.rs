@@ -12,24 +12,34 @@ fn play_and_shader_actions_do_not_require_the_source_cache() {
     )
     .unwrap();
     let destination = temp.path().join("game installation");
+    game::initialize(&destination).unwrap();
     let build = platform::build_directory(&destination);
-    for folder in [
-        destination.join("game/AshGame"),
-        destination.join("game/Engine"),
-        build.clone(),
-    ] {
-        fs::create_dir_all(folder).unwrap();
+    for folder in ["game/AshGame", "game/Engine"] {
+        fs::create_dir_all(destination.join(folder)).unwrap();
     }
     fs::write(destination.join("game/default.xex"), b"disc fixture").unwrap();
-    fs::write(
-        build.join(platform::executable("lollipop")),
-        b"build fixture",
-    )
-    .unwrap();
+    write_game_build(&build);
     let blocked_cache = controller.state.borrow().data.join("source");
     fs::create_dir_all(blocked_cache.parent().unwrap()).unwrap();
     fs::write(&blocked_cache, b"unavailable source cache").unwrap();
     controller.state.borrow_mut().destination = Some(destination.clone());
+    let active_setup = files::lock_installation(&destination).unwrap();
+    let pending = game::build_state(&destination).join("setup.pending");
+    fs::create_dir_all(pending.parent().unwrap()).unwrap();
+    fs::write(&pending, "Updating").unwrap();
+    refresh_home(&controller.window, &mut controller.state.borrow_mut());
+    assert!(!controller.window.get_ready() && !controller.window.get_shaders_available());
+    assert!(pending.is_file());
+    drop(active_setup);
+
+    refresh_home(&controller.window, &mut controller.state.borrow_mut());
+    assert!(controller.window.get_ready() && controller.window.get_shaders_available());
+    assert!(!pending.exists());
+    let capability = build.join("shader-precompile-v1.ready");
+    fs::remove_file(&capability).unwrap();
+    refresh_home(&controller.window, &mut controller.state.borrow_mut());
+    assert!(controller.window.get_ready() && !controller.window.get_shaders_available());
+    fs::write(&capability, "").unwrap();
     let _lock = files::lock_installation(&destination).unwrap();
 
     for action in ["primary", "shaders"] {

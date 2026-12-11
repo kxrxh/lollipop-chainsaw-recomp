@@ -37,6 +37,10 @@ The Windows D3D12 settings check copies the supplied save directory and logs fra
 intervals in `d3d12/frames.csv`. Each 30 or 60 FPS change has half a second to
 settle, followed by a one-second measurement. The check requires at least 80%
 of the expected swaps and an effective frame rate within 15% of the cap.
+The test also simulates a D3D12 render-scale rollback after Apply and verifies
+that the saved profile follows the restored scale. Frame reports use nearest-rank
+percentiles. Memexport readbacks and bytes count completed synchronous transfers.
+The separate failure counter also covers delayed transfers.
 
 ```sh
 python tools.py test-shaders --game-directory game
@@ -56,13 +60,18 @@ The launcher and native loader validate saved values against
 and either `bool`, `choice` followed by accepted values, or `int` or `float`
 followed by inclusive bounds. Keep display labels in each UI. Run the native
 launcher profile test after changing the rules.
+The loader validates partial files independently of launch overrides. Saving
+unrelated changes preserves the preferences hidden by those overrides.
+RecompLauncher can list languages missing from a disc. Managed launches use an
+available text language and the default voice track when needed, without
+changing the profile. Shader preparation needs no language files.
 
 ## Control bridge
 
 Start a test session with isolated data, then wait for the title screen.
 
 ```sh
-python tools.py run --user-directory out/test-user --cache-directory out/test-cache -- --lollipop_test_directory=out/test-control
+python tools.py run --user-directory out/test-user --cache-directory out/test-cache -- --lollipop.test_directory=out/test-control
 ```
 
 Send commands from another terminal.
@@ -96,7 +105,7 @@ python tools.py run --user-directory out/test-user --cache-directory out/test-ca
 Review the output before updating `assets/shaders/pipelines.txt`. Verify changes
 with a fresh cache and normal rendering.
 
-For frame timing, launch with `--perf_log_csv=out/frames.csv`, then run
+For frame timing, launch with `--lollipop.perf_log_csv=out/frames.csv`, then run
 `python tools.py frames out/frames.csv --target-fps 60`.
 The CSV measures guest swap intervals. Keep loading and frame captures out of comparisons.
 On D3D12, `copy_export_draws` counts recognized memory-copy draws and

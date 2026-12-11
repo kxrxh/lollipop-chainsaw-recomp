@@ -7,10 +7,14 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 #include "settings/runtime_settings.h"
 #include <imgui_internal.h>
@@ -22,12 +26,19 @@ namespace {
 constexpr const char* pages[] = {"Display", "Graphics", "Audio", "Camera", "Controls", "Effects"};
 constexpr int page_count = std::size(pages);
 
+float menu_number(std::string_view text) {
+  // Profiles and the SDK accept doubles, including deadzones smaller than a float.
+  double number{};
+  std::from_chars(text.data(), text.data() + text.size(), number);
+  return static_cast<float>(number);
+}
+
 class settings_menu final : public rex::ui::DialogBase {
 public:
-  settings_menu(rex::hid::IInputSystem& input, std::filesystem::path config,
+  settings_menu(rex::hid::IInputSystem& input, std::filesystem::path config, std::string driver,
                 std::function<void()> quit)
-      : input_(input), config_(std::move(config)), launched_(read_pc_settings()),
-        exit_(input_, std::move(quit)) {}
+      : input_(input), config_(std::move(config)), driver_(std::move(driver)),
+        launched_(read_pc_settings()), exit_(input_, std::move(quit)) {}
 
   ~settings_menu() override {
     if ((visible_ || release_pending_))
@@ -76,10 +87,17 @@ private:
   }
 
   void revert() {
-    for (const auto* name : {"window_width", "window_height", "fullscreen"})
-      settings::SetFlagByName(name, saved_.at(name));
+    rex::SettingsBatch batch;
+    bool restored = true;
+    for (const auto& [flag, previous] : previous_display_) {
+      // The runtime layer used for preview would otherwise hide the old launch override.
+      if ((previous.layer != settings::Source::kRuntime && !flag->Reset()) ||
+          !flag->SetText(previous.layer, previous.text))
+        restored = false;
+    }
+    previous_display_.clear();
     preview_ = false;
-    status_ = "Display restored.";
+    status_ = restored ? "Display restored. Edits kept." : "Some changes could not be applied.";
   }
 
   void commit() {
@@ -89,20 +107,58 @@ private:
       status_ = "Save failed. Previous settings kept.";
       return;
     }
-    for (const auto& [name, value] : draft_)
-      if (settings::GetFlagByName(name) != value)
-        settings::SetFlagByName(name, value);
+    if (driver_ == "d3d12" && draft_.at("resolution_scale") != saved_.at("resolution_scale")) {
+      auto* counter = settings::GetFlagInfo("gpu.d3d12.resolution_scale_failures");
+      if (counter && counter->GetType() == rex::SettingType::kU32) {
+        scale_failures_ = static_cast<rex::Setting<uint32_t>*>(counter);
+        observed_failures_ = scale_failures_->Get();
+      }
+    }
+    bool rejected = false;
+    for (auto& [name, value] : draft_) {
+      // An unrelated edit must not resubmit a scale the driver just rejected.
+      if (name == "resolution_scale" && value == saved_.at(name))
+        continue;
+      if (settings::GetFlagByName(name) != value && !settings::SetFlagByName(name, value)) {
+        value = settings::GetFlagByName(name);
+        rejected = true;
+      }
+    }
+    save_game_settings(saved_, draft_);
     saved_ = draft_;
-    save_game_settings();
+    previous_display_.clear();
     preview_ = false;
-    status_ = restart_needed() ? "Saved. Restart required." : "Saved.";
+    if (rejected) {
+      status_ = save_pc_settings(config_, saved_, status_) ? "Some changes could not be applied."
+                                                           : "Could not save restored settings.";
+    } else {
+      status_ = restart_needed() ? "Saved. Restart required." : "Saved.";
+    }
+  }
+
+  void check_scale_rollback() {
+    if (!scale_failures_ || scale_failures_->Get() == observed_failures_)
+      return;
+    // The GPU publishes the counter after restoring both axes. File and menu
+    // updates stay on the UI thread, including when the menu has just closed.
+    observed_failures_ = scale_failures_->Get();
+    const auto restored = settings::GetFlagByName("resolution_scale");
+    auto& saved = saved_.at("resolution_scale");
+    if (restored == saved)
+      return;
+    scale_failures_ = nullptr;
+    status_ = restore_resolution_scale(config_, saved, restored)
+                  ? "Render resolution restored."
+                  : "Could not save restored settings.";
+    auto& draft = draft_.at("resolution_scale");
+    if (draft == saved)
+      draft = restored;
+    saved = restored;
   }
 
   bool restart_needed() const {
     for (const auto& [name, value] : saved_) {
-      const auto* flag = settings::GetFlagInfo(name);
-      if (flag && flag->GetConstraints().life == rex::SettingLife::kRestart &&
-          value != launched_.at(name))
+      if (value != launched_.at(name) && requires_restart(name, driver_))
         return true;
     }
     return false;
@@ -113,7 +169,7 @@ private:
       status_ = "Game settings are still loading.";
       return;
     }
-    if (!validate_pc_settings(draft_)) {
+    if (!validate_pc_edits(draft_)) {
       status_ = "Please choose valid settings before applying.";
       return;
     }
@@ -121,10 +177,20 @@ private:
     for (const auto* name : {"window_width", "window_height", "fullscreen"})
       display_changed |= draft_.at(name) != saved_.at(name);
     if (display_changed) {
+      rex::SettingsBatch batch;
       preview_ = true;
       deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(15);
-      for (const auto* name : {"window_width", "window_height", "fullscreen"})
-        settings::SetFlagByName(name, draft_.at(name));
+      for (const auto* name : {"window_width", "window_height", "fullscreen"}) {
+        if (saved_.at(name) == draft_.at(name))
+          continue;
+        auto* flag = settings::GetFlagInfo(name);
+        auto previous = flag->GetEntry();
+        if (!flag->SetText(settings::Source::kRuntime, draft_.at(name))) {
+          revert();
+          return;
+        }
+        previous_display_.emplace_back(flag, std::move(previous));
+      }
     } else {
       commit();
     }
@@ -134,8 +200,8 @@ private:
     status_.clear();
     auto& value = draft_.at(setting.name);
     if (setting.choices.empty()) {
-      const auto number =
-          std::clamp(std::stof(value) + direction * setting.step, setting.minimum, setting.maximum);
+      const auto number = std::clamp(menu_number(value) + direction * setting.step, setting.minimum,
+                                     setting.maximum);
       value = setting.step >= 1 ? std::to_string(int(number)) : std::to_string(number);
     } else {
       auto it =
@@ -149,6 +215,7 @@ private:
   }
 
   void draw(ImGuiIO& io) {
+    check_scale_rollback();
     // Display recovery must run even when another dialog owns input.
     if (preview_ && std::chrono::steady_clock::now() >= deadline_)
       revert();
@@ -306,9 +373,8 @@ private:
         continue;
       }
       const auto& setting = *rows[i];
-      const auto* flag = settings::GetFlagInfo(setting.name);
       std::string label = tr(setting.label);
-      if (flag && flag->GetConstraints().life == rex::SettingLife::kRestart)
+      if (requires_restart(setting.name, driver_))
         label += " <font size=\"14\" color=\"#d9c48a\">" + std::string(tr("Restart")) + "</font>";
       text("row" + suffix, label, active, language_ == "INT" ? 28 : 23);
       std::string value = draft_.at(setting.name);
@@ -317,7 +383,7 @@ private:
       if (found != setting.choices.end())
         value = tr(found->label);
       if (setting.choices.empty()) {
-        const float number = std::stof(value);
+        const float number = menu_number(value);
         char formatted[48];
         if (setting.step >= 1)
           std::snprintf(formatted, sizeof(formatted), "%.0f %%", number * 10);
@@ -342,8 +408,7 @@ private:
         caption = tr("Restart required to apply changes.");
       else if (help) {
         caption = tr(help->help);
-        const auto* flag = settings::GetFlagInfo(help->name);
-        if (flag && flag->GetConstraints().life == rex::SettingLife::kRestart)
+        if (requires_restart(help->name, driver_))
           caption += " " + std::string(tr("Restart required."));
       } else {
         constexpr const char* actions[] = {"Save changes.", "Restore this section's defaults.",
@@ -434,8 +499,12 @@ private:
 
   rex::hid::IInputSystem& input_;
   std::filesystem::path config_;
+  const std::string driver_;
+  const rex::Setting<uint32_t>* scale_failures_ = nullptr;
+  uint32_t observed_failures_ = 0;
   const std::string language_ = settings::GetFlagByName("lollipop_language");
   pc_values launched_, draft_, saved_;
+  std::vector<std::pair<rex::SettingBase*, rex::SettingEntry>> previous_display_;
   exit_flow exit_;
   bool visible_ = false, preview_ = false, discard_ = false, release_pending_ = false;
   bool modal_no_ = false;
@@ -450,7 +519,8 @@ private:
 
 std::unique_ptr<rex::ui::IDialog> make_settings_menu(rex::hid::IInputSystem& input,
                                                      const std::filesystem::path& config,
+                                                     std::string driver,
                                                      std::function<void()> quit) {
-  return std::make_unique<settings_menu>(input, config, std::move(quit));
+  return std::make_unique<settings_menu>(input, config, std::move(driver), std::move(quit));
 }
 } // namespace lollipop

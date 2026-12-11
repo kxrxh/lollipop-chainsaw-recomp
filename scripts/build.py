@@ -4,10 +4,12 @@ from pathlib import Path
 import sys
 from .build_tools import ROOT, configure_options, executable, get_build_tools, host_tag, run, write_manifest
 from .game import validate_game
+from .sdk_package import SDK_VERSION
 
 
 def default_sdk():
-    return ROOT / "out" / ("sdk-0.11.0" if host_tag().startswith("win-") else f"sdk-0.11.0-{host_tag()}")
+    suffix = "" if host_tag().startswith("win-") else f"-{host_tag()}"
+    return ROOT / "out" / f"sdk-{SDK_VERSION}{suffix}"
 
 
 def default_build():

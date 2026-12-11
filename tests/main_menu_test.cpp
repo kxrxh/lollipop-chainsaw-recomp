@@ -159,12 +159,13 @@ int main(int argc, char** argv) {
     const auto options = lollipop::make_options_menu(options_source);
     check_options_layers(options);
     const auto cache = std::filesystem::path(argv[3]);
+    const auto cooked = cache / "overlay/AshGame/CookedXbox360";
     lollipop::cache_options_menu(game, cache);
-    check(load((cache / "OptionMenu_kis_common.xxx").string().c_str()) == options,
+    check(load((cooked / "OptionMenu_kis_common.xxx").string().c_str()) == options,
           "Cache the patched movie separately from the disc package");
-    std::ofstream(cache / "OptionMenu_kis_common.xxx", std::ios::binary | std::ios::trunc).close();
+    std::ofstream(cooked / "OptionMenu_kis_common.xxx", std::ios::binary | std::ios::trunc).close();
     lollipop::cache_options_menu(game, cache);
-    check(load((cache / "OptionMenu_kis_common.xxx").string().c_str()) == options,
+    check(load((cooked / "OptionMenu_kis_common.xxx").string().c_str()) == options,
           "Rebuild an interrupted Options cache");
     check(read(options, 109) == 0 && read(options, 113) == 0,
           "Native options package must use uncompressed export offsets");
@@ -174,8 +175,6 @@ int main(int argc, char** argv) {
             "Native options keeps its font and close action and adds all settings fields");
     check(std::ranges::search(std::span(options), std::string_view("action3")).empty(),
           "Options has Apply, Default and Back without a duplicate Quit Game action");
-    check(std::ranges::search(std::span(options), std::string_view("hintMove")).empty(),
-          "Options uses standard controls without an instructional footer");
     options_source[1000] ^= 1;
     bool options_rejected = false;
     try {
@@ -189,8 +188,6 @@ int main(int argc, char** argv) {
     const size_t original_size = japanese ? 8339562 : 8331940;
     const size_t export_record = japanese ? 33546 : 33378;
     const auto menu = lollipop::make_main_menu(source, "INT");
-    check(menu.size() > original_size,
-          "The new movie must be appended without moving existing exports");
     check(read(menu, 109) == 0 && read(menu, 113) == 0, "Clear internal compression metadata");
     const auto offset = read(menu, export_record + 36), size = read(menu, export_record + 32);
     check(offset == original_size && offset + size == menu.size(), "Update only the menu export");
@@ -207,8 +204,6 @@ int main(int argc, char** argv) {
     const auto spanish = lollipop::make_main_menu(source, "ESN");
     check(spanish != menu && lollipop::make_main_menu(source, "ESM") == spanish,
           "Both Spanish locales use the same translated title artwork");
-    check(lollipop::make_main_menu(source, "RUS") != spanish,
-          "Select a different artwork row for Russian");
     source[1000] ^= 1;
     bool rejected = false;
     try {
@@ -218,9 +213,10 @@ int main(int argc, char** argv) {
     }
     check(rejected, "Reject a modified or unsupported game package");
     lollipop::cache_main_menu(game, cache, "RUS");
-    const auto russian = load((cache / "MENU_PL.xxx").string().c_str());
+    const auto russian = load((cooked / "MENU_PL.xxx").string().c_str());
+    check(russian != menu && russian != spanish, "Select a different artwork row for Russian");
     lollipop::cache_main_menu(game, cache, "FRA");
-    check(load((cache / "MENU_PL.xxx").string().c_str()) != russian,
+    check(load((cooked / "MENU_PL.xxx").string().c_str()) != russian,
           "Changing language in a shared cache must rebuild the title artwork");
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

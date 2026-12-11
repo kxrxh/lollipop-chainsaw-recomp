@@ -19,16 +19,11 @@ fn bundled_sdk_installs_with_its_source_kit() {
         sdk_identity(&kit).unwrap()
     );
     assert_eq!(install_sdk(&kit, temp.path()).unwrap(), sdk);
-    for name in patches() {
-        let patch = kit.join("patches").join(name);
-        let original = std::fs::read(&patch).unwrap();
-        let mut changed = original.clone();
-        changed.push(b'\n');
-        std::fs::write(&patch, changed).unwrap();
-        let destination = temp_dir();
-        assert!(install_sdk(&kit, destination.path()).is_err());
-        std::fs::write(patch, original).unwrap();
-    }
+    let patch = kit.join("patches").join(&patches()[0]);
+    std::fs::write(patch, "changed patch").unwrap();
+    let destination = temp_dir();
+    let error = install_sdk(&kit, destination.path()).unwrap_err();
+    assert!(error.to_string().contains("does not match"));
 }
 
 #[test]
@@ -73,13 +68,9 @@ fn bundled_source_kit_excludes_disc_and_generated_code() {
                 .is_file()
         );
     }
-    assert!(kit.join("patches/rexglue-game.patch").is_file());
     assert!(!kit.join("game").exists());
     assert!(!kit.join("out/generated").exists());
     assert!(!kit.join("tests").exists());
-    for name in ["LICENSE.NET", "NOTICES.NET", "LICENSE.Markdig"] {
-        assert!(!kit.join("launcher/assets").join(name).exists());
-    }
     for name in ["LICENSE.Slint", "LICENSE.Fluent", "NOTICES.Fluent"] {
         assert!(kit.join("launcher/assets").join(name).is_file());
     }

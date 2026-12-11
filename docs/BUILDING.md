@@ -5,9 +5,9 @@ the checkout, or pass the full path to `tools.py`. Use `python3` where needed.
 
 ## Requirements
 
-- Python 3.10+, Git, Rust 1.95+ with Cargo, and [LLVM 20.1.8](https://github.com/llvm/llvm-project/releases/tag/llvmorg-20.1.8).
-- Windows x64 requires Visual Studio 2022 Build Tools with x64 C++ tools, Windows SDK, CMake 3.25+ and Ninja. Use the MSVC Rust toolchain.
-- Native Linux requires x86-64, Vulkan drivers and the packages below.
+- Python 3.10+, Git, Rust 1.95+ with Cargo.
+- Windows x64 requires [LLVM 22.1.8](https://github.com/llvm/llvm-project/releases/tag/llvmorg-22.1.8), Visual Studio 2022 Build Tools with x64 C++ tools, Windows SDK, CMake 3.25+ and Ninja. Use the MSVC Rust toolchain.
+- Native Linux requires LLVM 20.1.8, x86-64, Vulkan drivers and the packages below.
 
 Pass `--llvm-directory <LLVM root or bin>` to `sdk`, `build` or `launcher` if LLVM
 is not on PATH. The Windows scripts load the Visual Studio environment.
@@ -15,7 +15,7 @@ is not on PATH. The Windows scripts load the Visual Studio environment.
 ## Linux build dependencies
 
 On Ubuntu 24.04, install LLVM 20.1.8 from the [LLVM repository](https://apt.llvm.org/)
-and the [SDK build dependencies](https://github.com/rexglue/rexglue-sdk/blob/v0.11.0/.github/actions/setup-toolchain/action.yml).
+and the [SDK build dependencies](https://github.com/rexglue/rexglue-sdk/blob/v0.14.0/.github/actions/setup-toolchain/action.yml).
 The game and launcher also need these packages.
 
 ```sh
@@ -62,8 +62,8 @@ The importer keeps the source and refuses to overwrite `game/`. The build comman
 selects the disc's manifest, generates C++, builds the game and runs CTest.
 The executable checks the disc hash at startup. If you switch editions, rebuild
 with the matching game directory before running the game.
-The SDK command fetches ReXGlue 0.11.0 at
-`a3e1d82678ca20d68d4837a8e9ee4652ff073745` and applies the ordered patches in
+The SDK command fetches ReXGlue 0.14.0 at
+`54dc932a01b044847f022810a6abbb9d4f8ca4d4` and applies the ordered patches in
 [`patches/sdk.json`](../patches/sdk.json). Repeating the command checks overlapping
 patches in a temporary copy and applies missing patches to the SDK checkout.
 Packaging and the launcher use the same manifest to check required runtime files.
@@ -79,7 +79,7 @@ python tools.py run --game-directory "path/to/disc folder" --build-directory out
 ```
 
 Use `--sdk-directory` for an existing patched SDK. Pass runtime flags after `--`,
-for example `python tools.py run -- --lollipop_fps=60`.
+for example `python tools.py run -- --lollipop.fps=60`.
 Run `python tools.py <command> --help` for all options.
 
 ## Build the launcher
@@ -105,6 +105,7 @@ Build its app bundle with `python tools.py launcher`, then `python tools.py pack
 | `user/` | Saves, save headers and `pc-settings.toml` |
 | `cache/` | Shaders and UI artwork |
 | `out/` | SDK, tools, generated code and builds |
+| `out/build/win/` | Intermediate Windows launcher compilation files |
 | `logs/lollipop.log` | Game log |
 | `out/launcher/latest.log` | Setup log |
 | `cache/shader-precompile.log` | Shader preparation log |
@@ -117,6 +118,7 @@ RecompLauncher keeps these paths inside its `recompdata/` folder.
 | --- | --- |
 | Unsupported disc | Check the identifiers and hash above. Re-extract incomplete copies. |
 | Missing compiler or SDK | Check Requirements, run `python tools.py sdk`, or supply the tool paths. |
+| Ninja response path too long on Windows | Use a shorter installation folder near the drive root. For manual builds, choose a short `--build-directory` under `out/`. |
 | Interrupted setup or failed download | Retry the same destination. Check disk space and the setup log. |
 | Rejected destination | Use an empty, writable folder for a new installation. Close other game and launcher processes. |
 | Old paths or repeated Ninja regeneration | Rerun `python tools.py build` and check for files dated in the future. |

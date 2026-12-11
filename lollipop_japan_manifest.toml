@@ -1,7 +1,7 @@
 # Xbox 360 Japan Premium Edition, media ID 3759EFF2, version 0.0.0.11.
 [project]
 name = "lollipop"
-sdk_version = "0.11.0"
+sdk_version = "0.14.0"
 game_root = "game"
 
 [entrypoint]

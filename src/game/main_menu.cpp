@@ -709,8 +709,7 @@ std::vector<uint8_t> make_options_menu(std::span<const uint8_t> source) {
 void cache_options_menu(const std::filesystem::path& game, const std::filesystem::path& cache) {
   const auto source = load(game / "AshGame/CookedXbox360/OptionMenu_kis_common.xxx");
   const auto patched = make_options_menu(source);
-  std::filesystem::create_directories(cache);
-  const auto target = cache / "OptionMenu_kis_common.xxx";
+  const auto target = ui_packages(cache) / "OptionMenu_kis_common.xxx";
   if (std::filesystem::is_regular_file(target)) {
     try {
       if (load(target) == patched)
@@ -769,7 +768,8 @@ void cache_main_menu(const std::filesystem::path& game, const std::filesystem::p
                      std::string_view language) {
   const auto source = load(game / "AshGame/CookedXbox360/MENU_PL.xxx");
   const auto source_hash = rex::HashXXH3(source);
-  const auto path = cache / "MENU_PL.xxx", stamp = cache / "MENU.native-v6";
+  const auto path = ui_packages(cache) / "MENU_PL.xxx";
+  const auto stamp = cache / "MENU.native-v6";
   uint64_t old_source{}, old_output{};
   std::string cached_language;
   if (std::ifstream(stamp) >> old_source >> cached_language >> old_output &&
@@ -783,7 +783,6 @@ void cache_main_menu(const std::filesystem::path& game, const std::filesystem::p
       // An unreadable or incomplete cache can be rebuilt from the disc.
     }
   }
-  std::filesystem::create_directories(cache);
   const auto patched = make_main_menu(source, language);
   publish_file(path, patched);
   const auto hashes = std::to_string(source_hash) + " " + std::string(language) + " " +

@@ -1,5 +1,6 @@
 #include "game/launcher_achievements.h"
 
+#include <algorithm>
 #include <array>
 #include <iostream>
 #include <rex/title.h>
@@ -95,10 +96,13 @@ int main() try {
   messages.clear();
   connected = true;
   bridge.start(catalog, true);
-  check(messages[3] == "debug", "Test bridge sessions cannot submit Ranked unlocks");
+  const auto earlier = std::ranges::find(messages, "earlier 34");
+  check(earlier != messages.end() && std::ranges::find(messages, "debug") < earlier,
+        "Test sessions leave Ranked mode before reporting unlocks");
+  messages.clear();
   bridge.unlock(1);
   bridge.update(true);
-  check(messages[messages.size() - 3] == "cheats" && messages[messages.size() - 2] == "native 1",
+  check(messages == std::vector<std::string>{"cheats", "native 1", "frame"},
         "A restarted session clears the reported IDs and cheat state");
   return 0;
 } catch (const std::exception& error) {

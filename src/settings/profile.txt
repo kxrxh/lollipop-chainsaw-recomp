@@ -17,8 +17,8 @@ lollipop_vignette bool
 mnk_mouse bool
 mnk_sensitivity float 0.01 50
 vibration bool
-left_stick_deadzone_percentage float 0 1
-right_stick_deadzone_percentage float 0 1
+left_stick_deadzone_percentage float 0 0.99
+right_stick_deadzone_percentage float 0 0.99
 lollipop_music_volume int 0 10
 lollipop_sfx_volume int 0 10
 lollipop_subtitles bool

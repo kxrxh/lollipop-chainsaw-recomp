@@ -17,6 +17,15 @@ pub struct Field {
 }
 include!("settings_fields.rs");
 
+pub(crate) fn available(root: Option<&Path>, field: &str, value: &str) -> bool {
+    let file = match field {
+        "lollipop_language" => format!("Coalesced_{value}.bin"),
+        "lollipop_voice_language" if value != "auto" => format!("voiceresource_LOC_{value}.xxx"),
+        _ => return true,
+    };
+    root.is_some_and(|p| p.join("game/AshGame/CookedXbox360").join(file).is_file())
+}
+
 #[derive(Clone, Default)]
 pub struct Settings {
     pub values: BTreeMap<String, String>,
@@ -66,6 +75,14 @@ fn assignment(line: &str) -> Result<Option<(String, String)>> {
     Ok(Some((name, value)))
 }
 
+fn legacy_deadzone(name: &str, value: &str) -> bool {
+    matches!(
+        name,
+        "left_stick_deadzone_percentage" | "right_stick_deadzone_percentage"
+    ) && !value.starts_with('+')
+        && value.parse::<f64>().is_ok_and(|n| n > 0.99 && n <= 1.0)
+}
+
 fn validate(name: &str, value: &str) -> Result<()> {
     const RULES: &str = include_str!("../../src/settings/profile.txt");
     let mut fields = RULES.lines().map(str::split_ascii_whitespace);
@@ -83,7 +100,7 @@ fn validate(name: &str, value: &str) -> Result<()> {
             }
             Some("float") => {
                 !value.starts_with('+')
-                    && value.parse::<f32>().is_ok_and(|n| {
+                    && value.parse::<f64>().is_ok_and(|n| {
                         let (lo, hi) = (row.next().unwrap(), row.next().unwrap());
                         (lo.parse().unwrap()..=hi.parse().unwrap()).contains(&n)
                     })
@@ -104,7 +121,10 @@ impl Settings {
     pub fn parse(text: &str) -> Result<Self> {
         let mut stored = BTreeMap::new();
         for line in text.lines() {
-            if let Some((name, value)) = assignment(line)? {
+            if let Some((name, mut value)) = assignment(line)? {
+                if legacy_deadzone(&name, &value) {
+                    value = "0.99".into();
+                }
                 validate(&name, &value)?;
                 ensure!(
                     stored.insert(name.clone(), value).is_none(),
@@ -200,9 +220,12 @@ impl Settings {
         let mut output = String::new();
         let mut written = BTreeSet::new();
         for line in original.split_inclusive('\n') {
-            if let Some((name, _)) = assignment(line)? {
+            if let Some((name, original_value)) = assignment(line)? {
                 if name == "lollipop_gpu_backend" {
                     continue;
+                }
+                if legacy_deadzone(&name, &original_value) {
+                    edited.insert(name.clone(), "0.99".into());
                 }
                 if let Some(value) = edited.get(&name) {
                     output.push_str(&format!("{name} = \"{value}\""));

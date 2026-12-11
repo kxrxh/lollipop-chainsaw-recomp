@@ -140,6 +140,7 @@ def get_build_tools(llvm_directory=None):
     clangxx = (folder / executable("clang++")) if folder else locate("clang++")
     clang = (folder / executable("clang")) if folder else locate("clang")
     version = run([clangxx, "--version"], env=environment, capture=True).stdout
-    if not re.search(r"clang version 20\.1\.8\b", version):
-        raise RuntimeError("This project requires LLVM 20.1.8.")
+    required = "22.1.8" if WINDOWS else "20.1.8"
+    if not re.search(rf"clang version {re.escape(required)}\b", version):
+        raise RuntimeError(f"This project requires LLVM {required}.")
     return BuildTools(locate("cmake"), locate("ctest"), locate("ninja"), clang, clangxx, environment)

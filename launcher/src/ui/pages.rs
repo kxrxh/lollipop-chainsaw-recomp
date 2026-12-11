@@ -1,5 +1,5 @@
 use super::{MainWindow, PackRow, State};
-use crate::{dlc, game, platform, releases};
+use crate::{dlc, files, game, platform, releases};
 use slint::{ModelRc, VecModel};
 
 pub(super) fn refresh_home(window: &MainWindow, state: &mut State) {
@@ -8,18 +8,35 @@ pub(super) fn refresh_home(window: &MainWindow, state: &mut State) {
     window.set_busy(false);
     window.set_log_text("".into());
     window.set_detail("".into());
-    let ready = state.destination.as_ref().is_some_and(|p| game::ready(p));
     let repair = state
         .destination
         .as_ref()
         .is_some_and(|p| game::can_update(p));
+    let recovery = state
+        .destination
+        .as_deref()
+        .filter(|p| {
+            platform::GAME_AVAILABLE
+                && repair
+                && game::build_state(p).join("setup.pending").is_file()
+        })
+        .map(|p| {
+            let _lock = files::lock_installation(p)?;
+            platform::check_closed(p, &state.executable)?;
+            game::recover(p)
+        })
+        .transpose();
+    let ready = state.destination.as_ref().is_some_and(|p| game::ready(p));
     window.set_ready(ready);
     window.set_repairable(repair);
-    window.set_shaders_available(state.destination.as_ref().is_some_and(|p| {
-        platform::build_directory(p)
-            .join("shader-precompile-v1.ready")
-            .is_file()
-    }));
+    window.set_shaders_available(
+        ready
+            && state.destination.as_ref().is_some_and(|p| {
+                platform::build_directory(p)
+                    .join("shader-precompile-v1.ready")
+                    .is_file()
+            }),
+    );
     window.set_destination(
         state
             .destination
@@ -81,7 +98,10 @@ pub(super) fn refresh_home(window: &MainWindow, state: &mut State) {
     };
     window.set_status(status.into());
     window.set_heading(heading.into());
-    window.set_description(description.into());
+    window.set_description(match recovery {
+        Err(error) => format!("{error:#}").into(),
+        Ok(_) => description.into(),
+    });
     window.set_secondary_label("Locate game".into());
     refresh_primary(window, state);
 }

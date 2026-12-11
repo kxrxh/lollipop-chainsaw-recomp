@@ -24,12 +24,7 @@ fn dlc_rows_show_details_and_keep_installed_packs_visible_with_candidates() {
             .window()
             .set_size(slint::LogicalSize::new(width, height));
         window.window().take_snapshot().unwrap();
-        let screenshots = Path::new(env!("CARGO_MANIFEST_DIR")).join("../out/launcher/screenshots");
-        fs::create_dir_all(&screenshots).unwrap();
-        save(
-            &window,
-            &screenshots.join(format!("dlc-details-{}.png", width as i32)),
-        );
+        assert_button_row(&window, &["Install DLC", "Clear selection"], width);
         for prefix in ["candidate", "installed"] {
             if height < 780.0 && prefix == "installed" {
                 continue;

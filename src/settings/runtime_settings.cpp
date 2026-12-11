@@ -1,4 +1,5 @@
 #include "runtime_settings.h"
+#include <rex/gpu/graphics_system.h>
 #include <stdexcept>
 #include <utility>
 
@@ -16,10 +17,10 @@ struct game_options final : rex::SettingOwner {
   REX_SETTING(bool, camera_invert_y, false, "Invert vertical camera");
   REX_SETTING(bool, camera_invert_x, false, "Invert horizontal camera");
   REX_SETTING(bool, manual_aim, false, "Manual blaster aim");
-  REX_SETTING(std::string, language, "INT", "Text language; requires restart", rex::kRestart,
+  REX_SETTING(std::string, language, "INT", "Text language; requires restart", rex::kRequiresRestart,
               rex::Allowed{"INT", "DEU", "ESM", "ESN", "FRA", "ITA", "PTB", "RUS", "JPN"});
   REX_SETTING(std::string, voice_language, "auto", "Audio language; requires restart",
-              rex::kRestart, rex::Allowed{"auto", "INT", "JPN"});
+              rex::kRequiresRestart, rex::Allowed{"auto", "INT", "JPN"});
   REX_SETTING(bool, film_grain, true, "Shows the original grain in rendered scenes.");
   REX_SETTING(bool, depth_of_field, true,
               "Blurs near or distant objects to simulate camera focus.");
@@ -28,16 +29,16 @@ struct game_options final : rex::SettingOwner {
               "Character shadow resolution: 0 = original, 256, 512 or 1024",
               rex::Allowed{"0", "256", "512", "1024"});
   REX_SETTING(bool, legacy_60fps, true, "Legacy 30/60 FPS switch; use lollipop_fps instead",
-              rex::kRestart);
+              rex::kRequiresRestart);
   REX_SETTING(int32_t, fps, 60, "Frame limit: 30 or 60 FPS", rex::Allowed{"30", "60"});
   REX_SETTING(std::string, tick_trace_csv, "", "Opt-in candidate engine Tick timing log",
-              rex::kStartupOnly);
+              rex::kInitOnly);
   REX_SETTING(std::string, test_directory, "", "Opt-in local console and controller test directory",
-              rex::kStartupOnly);
+              rex::kInitOnly);
   REX_SETTING(bool, precompile_only, false, "Prepare shaders without starting the game",
-              rex::kStartupOnly);
+              rex::kInitOnly);
   REX_SETTING(std::string, shader_progress, "", "Shader preparation progress file",
-              rex::kStartupOnly);
+              rex::kInitOnly);
   REX_SETTING(int32_t, resolution_scale, 2, "Draw resolution scale on both axes", rex::Range{1, 8});
   REX_SETTING(bool, window_hidden, false, "Start the window hidden");
   REX_SETTING(bool, pc_settings, false, "Open PC settings");
@@ -58,7 +59,6 @@ constexpr std::pair<std::string_view, std::string_view> aliases[] = {
     {"left_stick_deadzone_percentage", "hid.left_stick_deadzone"},
     {"lollipop_60fps", "lollipop.legacy_60fps"},
     {"lollipop_gpu_backend", "gpu.driver"},
-    {"mnk_gameplay_modifiers", "hid.mnk_gameplay_modifiers"},
     {"mnk_mode", "hid.mnk_mode"},
     {"mnk_mouse", "hid.mnk_mouse"},
     {"mnk_mouse_direct", "hid.mnk_mouse_direct"},
@@ -134,10 +134,9 @@ Source GetFlagSource(std::string_view name) {
 
 bool SetFlagByName(std::string_view name, std::string_view value) {
   register_settings();
-  auto& registry = REX_SETTINGS();
-  if (name == "resolution_scale" && !registry.SetText("gpu.resolution_scale_y", value))
-    return false;
-  return registry.SetText(setting_name(name), value).has_value();
+  if (name == "resolution_scale")
+    return rex::gpu::SetResolutionScale(value, value);
+  return REX_SETTINGS().SetText(setting_name(name), value).has_value();
 }
 
 bool SetFlagFromCommandLine(std::string_view name, std::string_view value) {

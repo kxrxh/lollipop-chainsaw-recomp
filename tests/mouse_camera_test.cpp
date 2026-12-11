@@ -51,11 +51,12 @@ int main() try {
         "Direct mouse motion never enters the controller stick path");
   auto motion = take();
   check(motion.yaw == 9 && motion.pitch == 9, "One-count movement has no deadzone");
-  check(take().yaw == 0 && take().pitch == 0, "Consumed movement cannot be applied twice");
-  check(bool(input.GetSettings().right_stick_deadzone.Set(1.0)), "Disable the controller stick");
+  motion = take();
+  check(motion.yaw == 0 && motion.pitch == 0, "Consumed movement cannot be applied twice");
+  check(bool(input.GetSettings().right_stick_deadzone.Set(0.99)), "Set maximum camera deadzone");
   move(1, 0);
   check(take().yaw == 9, "Controller deadzones never affect direct mouse motion");
-  check(bool(input.GetSettings().right_stick_deadzone.Set(0.0)), "Restore the controller stick");
+  check(bool(input.GetSettings().right_stick_deadzone.Set(0.0)), "Restore the camera deadzone");
   for (int frames : {30, 60, 120}) {
     double total = 0;
     for (int frame = 0; frame < frames; ++frame) {

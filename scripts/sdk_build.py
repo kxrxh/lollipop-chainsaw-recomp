@@ -7,13 +7,11 @@ import sys
 import tempfile
 import uuid
 from .build import default_sdk
-from .build_tools import ROOT, WINDOWS, get_build_tools, host_tag, run, write_if_changed
-from .sdk_package import CPP_REQUIRED, SDK_COMMIT, SDK_PATCHES, sdk_identity
+from .build_tools import ROOT, WINDOWS, get_build_tools, run, write_if_changed
+from .sdk_package import CPP_REQUIRED, SDK_COMMIT, SDK_PATCHES, SDK_VERSION, sdk_identity
 
 SUBMODULES = ("cli11", "libmspack", "FFmpeg", "tomlplusplus", "simde", "xxHash", "spdlog",
-              "imgui", "sdl3", "tlsf", "excrypt", "glslang", "inja")
-VULKAN_COMMIT = "409c16be502e39fe70dd6fe2d9ad4842ef2c9a53"
-VMA_COMMIT = "1d8f600fd424278486eade7ed3e877c99f0846b1"
+              "imgui", "sdl3", "tlsf", "excrypt", "glslang", "inja", "Vulkan-Headers", "VulkanMemoryAllocator")
 
 
 def pinned_repository(directory, url, tag, commit):
@@ -49,10 +47,9 @@ def apply_patches(source, patches):
 
 
 def add_arguments(parser):
-    parser.add_argument("--source-directory", type=Path, default=ROOT / "out/tools/rexglue-source-0.11.0")
+    parser.add_argument("--source-directory", type=Path, default=ROOT / f"out/tools/rexglue-source-{SDK_VERSION}")
     parser.add_argument("--install-directory", type=Path, default=default_sdk())
-    parser.add_argument("--build-directory", type=Path, default=ROOT / "out/build" /
-                        ("sdk-0.11.0" if WINDOWS else f"sdk-0.11.0-{host_tag()}"))
+    parser.add_argument("--build-directory", type=Path, default=ROOT / "out/build" / default_sdk().name)
     parser.add_argument("--llvm-directory", type=Path)
     parser.add_argument("--jobs", type=int, default=6)
 
@@ -64,11 +61,7 @@ def main(args):
     tools = get_build_tools(args.llvm_directory)
     source, install, build = (path.resolve() for path in
                               (args.source_directory, args.install_directory, args.build_directory))
-    vulkan = ROOT / "out/tools/vulkan-headers-1.4.313"
-    vma = ROOT / "out/tools/vulkan-memory-allocator-3.3.0"
-    pinned_repository(source, "https://github.com/rexglue/rexglue-sdk.git", "v0.11.0", SDK_COMMIT)
-    pinned_repository(vulkan, "https://github.com/KhronosGroup/Vulkan-Headers.git", "vulkan-sdk-1.4.313.0", VULKAN_COMMIT)
-    pinned_repository(vma, "https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git", "v3.3.0", VMA_COMMIT)
+    pinned_repository(source, "https://github.com/rexglue/rexglue-sdk.git", f"v{SDK_VERSION}", SDK_COMMIT)
     run(["git", "-C", source, "submodule", "update", "--init", "--progress", "--depth", "1", "--jobs", "8",
          *(f"thirdparty/{name}" for name in SUBMODULES)])
     apply_patches(source, [ROOT / "patches" / name for name in SDK_PATCHES])
@@ -76,9 +69,7 @@ def main(args):
          f"-DCMAKE_MAKE_PROGRAM={tools.ninja}", f"-DCMAKE_C_COMPILER={tools.clang}",
          f"-DCMAKE_CXX_COMPILER={tools.clangxx}", f"-DCMAKE_INSTALL_PREFIX={install}",
          "-DCMAKE_BUILD_TYPE=Release", "-DREXGLUE_ENABLE_TRACY=OFF", "-DREXGLUE_BUILD_TESTS=OFF",
-         "-DREXGLUE_REGISTER_PACKAGE=OFF", f"-DPYTHON_EXECUTABLE={sys.executable}",
-         f"-DVulkan_INCLUDE_DIR={vulkan / 'include'}",
-         f"-DREXGLUE_VMA_INCLUDE_DIR={vma / 'include'}"], env=tools.env)
+         f"-DPYTHON_EXECUTABLE={sys.executable}"], env=tools.env)
     run([tools.cmake, "--build", build, "--target", "install", "--parallel", str(args.jobs)], env=tools.env)
     if WINDOWS:
         runtime = Path(tools.env["VCTOOLSREDISTDIR"]) / "x64/Microsoft.VC143.CRT"
@@ -88,32 +79,11 @@ def main(args):
         for file in runtime.glob("*.dll"):
             shutil.copy2(file, install / "bin" / file.name)
     licenses = install / "licenses"
-    (licenses / "rexglue").mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source / "LICENSE", licenses / "rexglue/LICENSE")
-    for dependency in (source / "thirdparty").iterdir():
-        if not dependency.is_dir():
-            continue
-        for file in dependency.iterdir():
-            if file.is_file() and (re.match(r"^(LICENSE|COPYING|COPYRIGHT|UNLICENSE)", file.name)
-                                   or (dependency.name == "tlsf" and file.name == "tlsf.h")):
-                target = licenses / dependency.name / file.name
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(file, target)
-    for dependency in (vulkan, vma):
-        target = licenses / dependency.name
-        target.mkdir(parents=True, exist_ok=True)
-        for file in dependency.glob("LICENSE*"):
-            if file.is_file():
-                shutil.copy2(file, target / file.name)
-        if (dependency / "LICENSES").is_dir():
-            shutil.copytree(dependency / "LICENSES", target / "LICENSES", dirs_exist_ok=True)
     patch_licenses = licenses / "lollipop-patches"
     patch_licenses.mkdir(parents=True, exist_ok=True)
     for name in (*SDK_PATCHES, "LICENSE.rexglue", "LICENSE.libmspack", "SSX-RexGlue-LICENSE.txt"):
         shutil.copy2(ROOT / "patches" / name, patch_licenses / name)
-    sources = ["ReXGlue SDK v0.11.0", f"Source: https://github.com/rexglue/rexglue-sdk/tree/{SDK_COMMIT}",
-               f"Vulkan Headers: https://github.com/KhronosGroup/Vulkan-Headers/tree/{VULKAN_COMMIT}",
-               f"Vulkan Memory Allocator: https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator/tree/{VMA_COMMIT}",
+    sources = [f"ReXGlue SDK v{SDK_VERSION}", f"Source: https://github.com/rexglue/rexglue-sdk/tree/{SDK_COMMIT}",
                "Local patches and their notices: licenses/lollipop-patches/",
                "Build instructions: https://github.com/kxrxh/lollipop-chainsaw-recomp/blob/main/docs/BUILDING.md"]
     if WINDOWS:

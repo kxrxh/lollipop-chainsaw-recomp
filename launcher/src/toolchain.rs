@@ -29,9 +29,6 @@ fn quote(path: &Path) -> String {
 }
 
 pub fn compatible(name: &str, output: &str) -> bool {
-    if name == "LLVM" {
-        return regex::Regex::new(r"clang version 20\.1\.8\b").is_ok_and(|p| p.is_match(output));
-    }
     let text = if name == "CMake" {
         output.strip_prefix("cmake version ").unwrap_or("")
     } else {
@@ -248,7 +245,7 @@ fn prepare_with_discovery(
         parent(&tools.get(&SDK_LIBRARIES, cache, None)?, 3)?
     };
     let mut includes = vec![
-        parent(&compiler, 2)?.join("lib/clang/20/include"),
+        parent(&compiler, 2)?.join("lib/clang/22/include"),
         vc_include.clone(),
     ];
     includes.extend(

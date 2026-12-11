@@ -142,6 +142,7 @@ export component MainWindow inherits Window {
     in-out property <bool> desktop-shortcut: true;
     in-out property <int> settings-tab: 0;
     property <bool> setup-details: false;
+    property <string> supported-discs: "International (31BE13D9, version 0.0.0.2) or Japan Premium (3759EFF2, version 0.0.0.11)";
     in-out property <bool> release-notes-open: false;
     property <int> help-topic: 0;
     in property <bool> busy;
@@ -280,7 +281,7 @@ export component MainWindow inherits Window {
                     if !root.ready && !root.repairable: VerticalLayout { spacing: 10px;
                         if root.windows-tools: StyledText { text: @markdown("Installing accepts the [C++ tools](https://visualstudio.microsoft.com/license-terms/vs2022-ga-diagnosticbuildtools/) and [Windows SDK](https://aka.ms/WinSDKLicense) terms."); default-color: #bdb3c4; link-color: #ffb2d4; default-font-size: 12px; default-font-family: "Inter"; link-clicked(url) => { root.web-link(url); } }
                         HorizontalLayout { alignment: start; ActionButton { text: root.setup-details ? "Hide setup details" : "Setup details"; compact: true; quiet: true; enabled: root.interactive; clicked => { root.setup-details = !root.setup-details; } } }
-                        if root.setup-details: BodyText { text: "Use the original Xbox 360 disc: media ID 31BE13D9, version 0.0.0.2. Setup builds the game locally and downloads missing tools into the game folder. No system components or administrator access are needed."; }
+                        if root.setup-details: BodyText { text: "Use the Xbox 360 " + root.supported-discs + " disc. Setup downloads missing tools into the game folder and builds locally without administrator rights."; }
                     }
                     if root.ready || root.repairable: VerticalLayout { spacing: 0px;
                         ActionRow { title: "Your progress"; hint: "Open this installation's saves and PC settings."; action-text: "Open saves"; action-name: "Saves folder"; enabled: root.interactive; clicked => { root.action("open-saves"); } }
@@ -431,7 +432,7 @@ export component MainWindow inherits Window {
                             Text { text: ["Install your game", "Ready to play", "Update in two steps", "Your saves & settings", "About the launcher"][root.help-topic]; color: #f5f3f7; font-size: 18px; font-weight: 600; wrap: word-wrap; vertical-stretch: 0; }
                             if root.help-topic == 0: VerticalLayout { spacing: 14px;
                                 BodyText { text: "1. Open Game and choose a game folder."; }
-                                BodyText { text: "2. Choose your original Xbox 360 ISO: media ID 31BE13D9, version 0.0.0.2."; }
+                                BodyText { text: "2. Choose your Xbox 360 ISO for " + root.supported-discs + "."; }
                                 BodyText { text: "3. Select Install game. Keep the launcher open while setup finishes."; }
                                 BodyText { text: "Missing tools download into the game folder. Nothing is installed system-wide; no administrator rights are needed."; }
                             }

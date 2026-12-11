@@ -7,6 +7,7 @@ import time
 
 from .frames import measure
 from .game_session import GameSession, new_output, test_arguments
+from .run_game import launch_arguments
 from .test_control import read_text, request
 
 
@@ -32,13 +33,14 @@ def main(args):
         shutil.copytree(args.save_directory, lab / "user")
     control, log = lab / "control", lab / "game.log"
     frames = lab / "frames.csv"
-    arguments = [f"--game_data_root={args.game_directory.resolve()}", f"--user_data_root={lab / 'user'}",
-                 f"--cache_root={lab / 'cache'}", f"--log_file={log}", f"--lollipop_test_directory={control}",
-                 f"--perf_log_csv={frames}", "--lollipop_gpu_backend=d3d12", "--resolution_scale=1", "--window_hidden=true",
-                 "--fullscreen=false", "--audio_mute=true", "--window_width=1280", "--window_height=720",
-                 "--lollipop_fps=60", "--swap_post_effect=none", "--present_dither=false", "--lollipop_shadow_resolution=0",
-                 "--lollipop_film_grain=true", "--lollipop_depth_of_field=true", "--lollipop_vignette=true",
-                 "--store_shaders=false", "--render_target_path_d3d12=rov", "--d3d12_pipeline_creation_threads=4"]
+    arguments = launch_arguments(args.game_directory, lab / "user", lab / "cache", [
+        f"--log.file_name={log}", f"--lollipop.test_directory={control}", f"--lollipop.perf_log_csv={frames}",
+        "--gpu.driver=d3d12", "--lollipop.resolution_scale=1", "--lollipop.window_hidden=true",
+        "--ui.fullscreen=false", "--apu.mute=true", "--ui.window_width=1280", "--ui.window_height=720",
+        "--lollipop.fps=60", "--gpu.xenos.swap_post_effect=none", "--gpu.xenos.present_dither=false",
+        "--lollipop.shadow_resolution=0", "--lollipop.film_grain=true", "--lollipop.depth_of_field=true",
+        "--lollipop.vignette=true", "--gpu.xenos.store_shaders=false",
+    ])
     with GameSession(args.build_directory, arguments, control, log) as game:
         def bridge_ready():
             if not control.is_dir() or "Frame output" not in read_text(log):
@@ -51,8 +53,8 @@ def main(args):
         # The bridge deliberately ignores a command present on its first poll.
         game.wait(bridge_ready, 240, "Test bridge did not start")
         command = game.command
-        for scale in (1, 2, 3, 1, 2):
-            command(f"set resolution_scale {scale}")
+
+        def wait_for_scale(scale):
             expected = f"ok {1280 * scale}x{720 * scale}"
 
             def capture_ready():
@@ -63,6 +65,10 @@ def main(args):
                     return False
 
             game.wait(capture_ready, 180, f"Capture did not reach {expected}", interval=0.2)
+
+        for scale in (1, 2, 3, 1, 2):
+            command(f"set resolution_scale {scale}")
+            wait_for_scale(scale)
             shutil.copy2(control / "capture.bmp", lab / f"scale-{scale}.bmp")
         for effect in ("fxaa", "fxaa_extreme", "none"):
             command(f"set swap_post_effect {effect}")
@@ -91,13 +97,12 @@ def main(args):
         game.wait(settings_ready, 90, "Native options did not become ready", interval=0.25)
         time.sleep(2)
         # Startup movies present at their own cadence. Measure the interactive title menu.
-        game.log_contains("Guest refresh rate applied live: 60 Hz", 5)
         game.wait(lambda: frames.is_file() and frames.stat().st_size > 0, 10, "No frame counters")
         for fps in (30, 60, 30, 60):
             if command(f"set lollipop_fps {fps}") != f"ok {fps}" or command("get lollipop_fps") != f"ok {fps}":
                 raise RuntimeError(f"The selected {fps} FPS cap was not applied.")
             if float(command("get video_mode_refresh_rate").removeprefix("ok ")) != 60:
-                raise RuntimeError("Frame cap change did not update the guest refresh.")
+                raise RuntimeError("Frame cap change altered the guest refresh rate.")
             check_frame_rate(frames, fps)
         for fps in (90, 120):
             try:
@@ -138,8 +143,29 @@ def main(args):
             command(f"ui_mouse {x} {y} 0")
             time.sleep(0.12)
 
-        effects = ("lollipop_film_grain", "lollipop_depth_of_field", "lollipop_vignette")
         command("input_device keyboard")
+        # Simulate the driver's rollback notification after a successful UI save.
+        # No GPU exhaustion or device loss is needed to exercise the recovery path.
+        profile = lab / "user/pc-settings.toml"
+        failures = int(command("get gpu.d3d12.resolution_scale_failures").removeprefix("ok "))
+        click(300, 240)
+        click(940, 150)
+        click(220, 630)
+        game.wait(lambda: 'resolution_scale = "3"' in read_text(profile), 5,
+                  "Render resolution was not saved")
+        # The host menu can accept input while the guest is still rebuilding render targets.
+        wait_for_scale(3)
+        # A late notification with no change to the requested axes must not disarm recovery.
+        command(f"set gpu.d3d12.resolution_scale_failures {failures + 1}")
+        click(300, 240)
+        if 'resolution_scale = "3"' not in read_text(profile):
+            raise RuntimeError("A stale rollback replaced the current resolution.")
+        command("set resolution_scale 2")
+        command(f"set gpu.d3d12.resolution_scale_failures {failures + 2}")
+        game.wait(lambda: 'resolution_scale = "2"' in read_text(profile), 5,
+                  "The rejected render resolution remained in the saved profile")
+        wait_for_scale(2)
+        effects = ("lollipop_film_grain", "lollipop_depth_of_field", "lollipop_vignette")
         click(300, 510)
         for y in (150, 220, 290):
             click(940, y)
@@ -165,6 +191,11 @@ def main(args):
         command("input 4096 0 0 0 0 120")
         game.wait(lambda: command("get lollipop_pc_settings") == "ok true", 5,
                   "Native Options did not reopen after Back")
+
+        def display_preferences():
+            return re.findall(r"^(?:window_width|window_height|fullscreen) = .*", read_text(profile), re.M)
+
+        before_preview = display_preferences()
         command("input_device keyboard")
         click(300, 180)
         click(940, 150)
@@ -197,6 +228,9 @@ def main(args):
             time.sleep(0.3)
 
         def open_options():
+            # The host flag closes before the next game tick unloads the native
+            # Options movie. Allow the same transition as the first reopen.
+            time.sleep(0.5)
             command("input_device gamepad")
             press(4096)
             game.wait(lambda: command("get lollipop_pc_settings") == "ok true", 5,
@@ -229,6 +263,8 @@ def main(args):
         click(220, 630)
         game.wait(lambda: command("get lollipop_film_grain") == "ok false", 5,
                   "Cancelling Discard lost the effects draft")
+        if display_preferences() != before_preview:
+            raise RuntimeError("Saving an effect after rollback persisted temporary display overrides.")
         click(470, 630)
         click(220, 630)
         game.wait(lambda: command("get lollipop_film_grain") == "ok true", 5,
@@ -252,6 +288,8 @@ def main(args):
         game.wait(lambda: command("get window_width") == "ok 1600", 5,
                   "Display confirmation preview did not start")
         click(710, 310)
+        game.wait(lambda: 'window_width = "1600"' in display_preferences(), 5,
+                  "Confirming an explicit display change did not replace the launch override")
         click(940, 150)
         click(220, 630)
         game.wait(lambda: command("get window_width") == "ok 1920", 5,
@@ -265,6 +303,6 @@ def main(args):
                   "Discard after display rejection failed")
         command("quit")
         game.clean_exit()
-        print("d3d12 passed: live graphics, effects, repeated navigation, held Back, draft cancellation/discard, "
+        print("d3d12 passed: live graphics, scale rollback notification, effects, repeated navigation, held Back, draft cancellation/discard, "
               "display confirmation/rejection and rollback with Cheats open.")
     print(f"Evidence: {root}")

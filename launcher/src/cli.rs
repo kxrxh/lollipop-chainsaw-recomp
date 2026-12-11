@@ -132,7 +132,7 @@ pub fn run(request: &Request, executable: &Path) -> Result<()> {
         })
         .transpose()?;
     let marker = destination.join("out/launcher/recomplauncher-build.txt");
-    let copy_marker = destination.join("out/launcher/recomplauncher-copy.txt");
+    let copy_marker = destination.join(game::COPY_MARKER);
     game::initialize(&destination)?;
     let lock = files::lock_installation(&destination)?;
     game::recover(&destination)?;
@@ -146,19 +146,30 @@ pub fn run(request: &Request, executable: &Path) -> Result<()> {
             .map(str::to_owned),
         Err(e) => return Err(e.into()),
     };
-    // Failed disc imports may be retried with another input until a verified copy is installed.
-    if destination.join("game").exists()
-        && let Some(copy) = &copy
-    {
+    let installed = destination.join("game");
+    let has_game = installed.try_exists()?;
+    if has_game && let Some(candidate) = &copy {
+        // For older installations without a marker we can compare the extracted
+        // executable. An ISO digest cannot be inferred from an extracted tree.
+        let expected = if let Some(recorded) = &original_copy {
+            recorded
+        } else {
+            ensure!(
+                source.as_ref().is_some_and(|path| path.is_dir()),
+                "This installation has no recorded ISO. Omit --game to reuse it, select a matching extracted folder, or choose a new data folder."
+            );
+            &files::hash_file(&installed.join("default.xex"))?
+        };
         ensure!(
-            original_copy.as_ref().is_none_or(|old| old == copy),
+            expected == candidate,
             "This data folder contains a different copy. Use the original copy or a new data folder."
         );
     }
-    let copy = copy.or(original_copy).unwrap_or_default();
-    if !copy.is_empty() {
-        files::atomic_write(&copy_marker, copy.as_bytes())?;
-    }
+    let copy = if has_game {
+        copy.or(original_copy)
+    } else {
+        copy
+    };
     let already_built = game::ready(&destination)
         && game::build_complete(&platform::build_directory(&destination))
         && previous.lines().next() == Some(identity.as_str());
@@ -185,6 +196,13 @@ pub fn run(request: &Request, executable: &Path) -> Result<()> {
     } else {
         game::Action::Install
     };
+    // Preserve a legacy build's known identity before removing its completion marker.
+    if has_game
+        && let Some(copy) = &copy
+        && !copy_marker.try_exists()?
+    {
+        files::atomic_write(&copy_marker, copy.as_bytes())?;
+    }
     if marker.is_file() {
         fs::remove_file(&marker)?;
     }
@@ -197,11 +215,15 @@ pub fn run(request: &Request, executable: &Path) -> Result<()> {
         &kit,
         &destination,
         executable,
-        source.as_deref(),
+        source.as_deref().map(|path| game::ImportSource {
+            path,
+            copy_id: copy.as_deref(),
+        }),
         action,
         report,
         &lock,
     )?;
+    let copy = copy.unwrap_or_default();
     files::atomic_write(&marker, format!("{identity}\n{copy}").as_bytes())?;
     println!("progress 1 Installation complete");
     Ok(())
@@ -240,15 +262,18 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(licensed.accept_msvc && licensed.accept_windows_sdk);
+        assert!(Request::parse(&args(&["--prepare"]), None).is_err());
         for values in [
-            vec!["--prepare"],
             vec!["--play", "--data=relative"],
             vec!["--play", "--game=disc.iso"],
             vec!["--prepare", "--game="],
             vec!["--prepare", "--unknown=x"],
             vec!["--prepare", "--game=a", "--game=b"],
         ] {
-            assert!(Request::parse(&args(&values), None).is_err());
+            assert!(
+                Request::parse(&args(&values), Some(temp.path().into())).is_err(),
+                "{values:?}"
+            );
         }
     }
 
@@ -257,11 +282,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let relative = Path::new("Cargo.toml");
         let source = game::validate_source_location(relative, temp.path()).unwrap();
-        assert!(source.is_absolute());
-        assert_eq!(
-            temp.path().join(source),
-            platform::canonical_path(relative).unwrap()
-        );
+        assert_eq!(source, platform::canonical_path(relative).unwrap());
     }
 
     #[test]
@@ -507,11 +528,35 @@ mod tests {
             };
             let error = run(&request, Path::new("unused")).unwrap_err();
             assert!(!error.to_string().contains("different copy"));
-            assert_eq!(
-                fs::read_to_string(destination.join("out/launcher/recomplauncher-copy.txt"))
-                    .unwrap(),
-                files::hash_file(&source).unwrap()
-            );
+            assert!(!destination.join(game::COPY_MARKER).exists());
+        }
+    }
+
+    #[test]
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+    fn existing_unmarked_game_never_adopts_an_unused_iso() {
+        let temp = tempfile::tempdir().unwrap();
+        let destination = temp.path().join("installation");
+        game::initialize(&destination).unwrap();
+        fs::create_dir_all(destination.join("game/AshGame")).unwrap();
+        fs::create_dir_all(destination.join("game/Engine")).unwrap();
+        fs::write(destination.join("game/default.xex"), "installed copy").unwrap();
+        let marker = destination.join("out/launcher/recomplauncher-build.txt");
+        fs::write(&marker, "previous release").unwrap();
+        for licensed in [false, true] {
+            let source = temp.path().join(format!("{licensed}.iso"));
+            fs::write(&source, format!("{licensed}")).unwrap();
+            let request = Request {
+                prepare: true,
+                data: destination.clone(),
+                game: Some(source),
+                accept_msvc: licensed,
+                accept_windows_sdk: licensed,
+            };
+            let error = run(&request, Path::new("unused")).unwrap_err();
+            assert!(error.to_string().contains("no recorded ISO"));
+            assert!(!destination.join(game::COPY_MARKER).exists());
+            assert_eq!(fs::read_to_string(&marker).unwrap(), "previous release");
         }
     }
 
@@ -541,19 +586,17 @@ mod tests {
         fs::write(build.join("shader-precompile-v1.ready"), "").unwrap();
         fs::write(build.join("shader-precompile-headless-v1.ready"), "").unwrap();
         fs::create_dir_all(game::build_state(destination)).unwrap();
-        fs::write(
-            destination.join("out/launcher/recomplauncher-build.txt"),
-            files::hash(
-                format!(
-                    "{}:{}:{}",
-                    files::hash(packages::KIT),
-                    packages::SDK_COMMIT,
-                    std::env::consts::OS
-                )
-                .as_bytes(),
-            ),
-        )
-        .unwrap();
+        let marker = destination.join("out/launcher/recomplauncher-build.txt");
+        let identity = files::hash(
+            format!(
+                "{}:{}:{}",
+                files::hash(packages::KIT),
+                packages::SDK_COMMIT,
+                std::env::consts::OS
+            )
+            .as_bytes(),
+        );
+        fs::write(&marker, &identity).unwrap();
         fs::write(destination.join("user/save"), "player save").unwrap();
         let mut request = Request {
             prepare: true,
@@ -566,27 +609,25 @@ mod tests {
         let error = run(&request, Path::new("unused")).unwrap_err();
         assert!(format!("{error:#}").contains("Could not start"));
         let log = fs::read_to_string(destination.join("out/launcher/latest.log")).unwrap();
-        assert!(log.contains("--lollipop_precompile_only=true"));
+        assert!(log.contains("--lollipop.precompile_only=true"));
         assert!(!destination.join("cache/source").exists());
+        assert!(marker.is_file());
         request.accept_msvc = true;
         request.accept_windows_sdk = true;
         // Stop rebuilds before unpacking tools or accessing the network.
         fs::create_dir_all(destination.join("cache")).unwrap();
         fs::write(destination.join("cache/source"), "blocked source cache").unwrap();
-        for name in &required {
-            fs::remove_file(build.join(name)).unwrap();
-            assert!(
-                run(&request, Path::new("unused")).is_err(),
-                "missing {name}"
-            );
-            fs::write(build.join(name), "build fixture").unwrap();
+        for helper in ["lollipop_shader_tool", "lollipop_dlc_tool"] {
+            fs::write(&marker, &identity).unwrap();
+            let path = build.join(platform::executable(helper));
+            fs::remove_file(&path).unwrap();
+            assert!(run(&request, Path::new("unused")).is_err());
+            assert!(!marker.exists(), "missing {helper} should force a rebuild");
+            fs::write(path, "build fixture").unwrap();
         }
-        fs::write(
-            destination.join("out/launcher/recomplauncher-build.txt"),
-            "previous release\noriginal copy",
-        )
-        .unwrap();
+        fs::write(&marker, "previous release\noriginal copy").unwrap();
         assert!(run(&request, Path::new("unused")).is_err());
+        assert!(!marker.exists(), "a stale build should be rebuilt");
         assert_eq!(
             fs::read_to_string(destination.join("user/save")).unwrap(),
             "player save"

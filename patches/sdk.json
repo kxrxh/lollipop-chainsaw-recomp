@@ -1,5 +1,6 @@
 {
-  "commit": "a3e1d82678ca20d68d4837a8e9ee4652ff073745",
+  "version": "0.14.0",
+  "commit": "54dc932a01b044847f022810a6abbb9d4f8ca4d4",
   "patches": [
     "rexglue-fixes.patch",
     "rexglue-shader-precompile.patch",
@@ -17,7 +18,8 @@
     "rexglue-shader-validation.patch",
     "rexglue-shader-packets.patch",
     "rexglue-memexport-ranges.patch",
-    "rexglue-copy-export-readback.patch"
+    "rexglue-copy-export-readback.patch",
+    "rexglue-render-failures.patch"
   ],
   "windows": {
     "runtime": [
@@ -44,6 +46,8 @@
     "required": [
       "lollipop-sdk.id",
       "bin/rexglue.exe",
+      "bin/rexglue-COPYING.txt",
+      "bin/rexglue-NOTICE.txt",
       "include/rex/app/title_app.h",
       "include/renderdoc_app.h",
       "lib/rexapp.lib",
@@ -56,7 +60,7 @@
       "lib/cmake/rexglue/rexglueModules-Release.cmake",
       "cmake/SDL3Config.cmake",
       "cmake/SDL3sharedTargets-release.cmake",
-      "licenses/rexglue/LICENSE",
+      "licenses/LICENSE",
       "licenses/SOURCES.txt"
     ],
     "cpp_required": [
@@ -96,10 +100,12 @@
     "required": [
       "lollipop-sdk.id",
       "bin/rexglue",
+      "bin/rexglue-COPYING.txt",
+      "bin/rexglue-NOTICE.txt",
       "include/rex/app/title_app.h",
       "include/renderdoc_app.h",
       "lib/cmake/rexglue/rexglueConfig.cmake",
-      "licenses/rexglue/LICENSE",
+      "licenses/LICENSE",
       "licenses/SOURCES.txt"
     ]
   }

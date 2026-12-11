@@ -265,8 +265,7 @@ fn full_fresh_iso_installation_downloads_builds_and_plays() {
     .unwrap();
     #[cfg(windows)]
     {
-        let cache =
-            fs::read_to_string(destination.join("out/build/game-compile/CMakeCache.txt")).unwrap();
+        let cache = fs::read_to_string(destination.join("out/build/win/CMakeCache.txt")).unwrap();
         let normalized = destination
             .to_string_lossy()
             .replace('\\', "/")

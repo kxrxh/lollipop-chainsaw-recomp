@@ -72,6 +72,22 @@ fn retired_frame_rates_migrate_without_discarding_the_profile() {
 }
 
 #[test]
+fn legacy_stick_deadzones_are_capped_without_changing_other_controls() {
+    let profile = Settings::parse(
+        "left_stick_deadzone_percentage = 1\r\nright_stick_deadzone_percentage = \"0.995\"\r\nmnk_sensitivity = 2.5\r\n",
+    )
+    .unwrap();
+    let rendered = profile.render().unwrap();
+    assert!(rendered.starts_with(
+        "left_stick_deadzone_percentage = \"0.99\"\r\nright_stick_deadzone_percentage = \"0.99\"\r\nmnk_sensitivity = 2.5\r\n"
+    ));
+    assert_eq!(
+        Settings::parse(&rendered).unwrap().render().unwrap(),
+        rendered
+    );
+}
+
+#[test]
 fn settings_migrate_legacy_fps_and_preserve_unedited_controls() {
     let mut settings = Settings::parse(
         "# player profile\nlollipop_60fps = false\nmnk_sensitivity = 2.5\nfullscreen = true\n",
@@ -101,6 +117,8 @@ fn malformed_and_duplicate_settings_are_rejected() {
         "mnk_sensitivity = 0",
         "mnk_sensitivity = 51",
         "left_stick_deadzone_percentage = -0.01",
+        "left_stick_deadzone_percentage = +1",
+        "right_stick_deadzone_percentage = 1bad",
         "right_stick_deadzone_percentage = 1.01",
         "window_width = 639",
         "window_width = 8193",
@@ -157,8 +175,8 @@ fn native_loader_accepts_the_launcher_profile_when_available() {
             ("lollipop_music_volume", "6", "0", "10"),
             ("lollipop_sfx_volume", "7", "0", "10"),
             ("mnk_sensitivity", "22.5", "0.01", "50"),
-            ("left_stick_deadzone_percentage", "0.25", "0", "1"),
-            ("right_stick_deadzone_percentage", "0.5", "0", "1"),
+            ("left_stick_deadzone_percentage", "0.25", "0", "0.99"),
+            ("right_stick_deadzone_percentage", "0.5", "0", "0.99"),
             ("audio_mute", "true", "false", "true"),
             ("mnk_mouse", "false", "false", "true"),
             ("vibration", "false", "false", "true"),

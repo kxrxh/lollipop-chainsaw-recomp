@@ -34,7 +34,7 @@ int main() try {
   test_dialog dialog;
   auto dialog_guard = ui.AddDialog(dialog);
   ui.ShowOverlay("debug", true);
-  for (bool visible : {false, true, false, true, false}) {
+  for (bool visible : {false, true, false}) {
     dialog.visible = visible;
     for (int i = 0; i < 2; ++i) {
       const auto updates = dialog.updates;

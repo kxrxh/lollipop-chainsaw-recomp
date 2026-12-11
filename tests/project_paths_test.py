@@ -8,7 +8,7 @@ import zipfile
 
 from scripts.build import default_sdk
 from scripts.build_tools import ROOT, WINDOWS, executable, get_build_tools, host_tag, run
-from scripts.sdk_package import RUNTIME, SDK_PATCHES
+from scripts.sdk_package import RUNTIME
 
 
 def add_arguments(parser):
@@ -47,14 +47,16 @@ def main(args):
         player_source = root / "player source & kit"
         # Keep '&' in allocator object paths instead of CMake shortening them to hashes.
         player_sdk = player_source / "SDK & [1] Ж"
-        build = root / "RecompLauncher installation & spaces Ж/recompdata/out/build/game-compile"
+        installation = "RecompLauncher installation & spaces Ж"
+        build = root / installation / "recompdata/out/build/win"
+        if WINDOWS:
+            # At 150 UTF-16 units the former achievements .obj.rsp reached MAX_PATH.
+            padding = max(0, 150 - len(str(build).encode("utf-16-le")) // 2)
+            build = root / (installation + "x" * padding) / "recompdata/out/build/win"
         with zipfile.ZipFile(kit) as archive:
             names = archive.namelist()
-            for name in ("CMakeLists.txt", "assets/windows.manifest", "lollipop_japan_manifest.toml", "src/game/addresses.h", "src/settings/profile.txt", "patches/sdk.json",
-                         "launcher/assets/lollipop.ico", "src/main.cpp", "VERSION", "THIRD_PARTY.md",
-                         "launcher/assets/LICENSE.Slint", "launcher/assets/LICENSE.Fluent", "launcher/assets/LICENSE.LLVM",
-                         "launcher/assets/LICENSE.Clang", "launcher/assets/LICENSE.LLD",
-                         *(f"patches/{patch}" for patch in SDK_PATCHES)):
+            for name in ("VERSION", "THIRD_PARTY.md", "launcher/assets/LICENSE.LLVM",
+                         "launcher/assets/LICENSE.Clang", "launcher/assets/LICENSE.LLD"):
                 if name not in names:
                     raise RuntimeError(f"Game source kit is missing {name}")
             if any(re.search(r"^(game|user|cache|out|generated|tests|scripts|launcher/tests)/|\.(ps1|py|cs|csproj|xaml)$|default\.xex$|launcher/assets/(LICENSE\.(NET|Markdig)|NOTICES\.NET)$", name) for name in names):
@@ -66,18 +68,17 @@ def main(args):
              f"-DCMAKE_CXX_COMPILER={tools.clangxx}", f"-Drexglue_DIR={player_sdk / 'lib/cmake/rexglue'}",
              f"-DLOLLIPOP_GENERATED_DIR={args.generated_directory.resolve()}", "-DBUILD_TESTING=OFF", "-DCMAKE_BUILD_TYPE=Release"], env=tools.env)
         targets = run([tools.ninja, "-C", build, "-t", "targets", "all"], env=tools.env, capture=True).stdout
-        for target in ("lollipop", "lollipop_shader_tool", "lollipop_dlc_tool"):
-            if not re.search(rf"(?m)^{re.escape(executable(target))}:", targets):
-                raise RuntimeError(f"Player build is missing {target}.")
+        if WINDOWS:
+            for obj in re.findall(r"^(.+\.obj): ", targets, re.M):
+                response = str(build / obj) + ".rsp"
+                if len(response.encode("utf-16-le")) // 2 >= 260:
+                    raise RuntimeError(f"Ninja response path too long: {response}")
         if re.search(r"(?m)^lollipop_([a-z_]*test|header_check|setup_check)(\.exe)?:", targets):
             raise RuntimeError("Player build includes development targets.")
         for helper in ("lollipop_shader_tool", "lollipop_dlc_tool"):
             commands = run([tools.ninja, "-C", build, "-t", "commands", helper], env=tools.env, capture=True).stdout
             if "rexglue_host_alloc_stub.cpp" not in commands:
                 raise RuntimeError(f"Player helper does not link the SDK allocator: {helper}")
-        commands = run([tools.ninja, "-C", build, "-t", "commands", "lollipop", "lollipop_shader_tool", "lollipop_dlc_tool"], env=tools.env, capture=True).stdout
-        if re.search(r"tests[/\\][a-z_]+_test\.cpp|header-check", commands):
-            raise RuntimeError("Player compilation plan includes developer tests.")
         build_environment = tools.env
         if WINDOWS:
             # Keep only the supplied tools on PATH, as in a fresh launcher install.

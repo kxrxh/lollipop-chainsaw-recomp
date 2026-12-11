@@ -1,7 +1,6 @@
 #pragma once
 
 #include "settings/runtime_settings.h"
-#include <map>
 #include <memory>
 #include <stdexcept>
 #include <vector>

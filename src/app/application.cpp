@@ -93,8 +93,6 @@ protected:
     REX_TRY_VOID(registry.SetText(layer, "gpu.d3d12.render_target_path", "rov"));
     // NVIDIA's bindless path can hang during junkyard texture-cache churn.
     REX_TRY_VOID(registry.SetText(layer, "gpu.d3d12.bindless", "false"));
-#else
-    REX_TRY_VOID(registry.SetText(layer, "gpu.driver", "vulkan"));
 #endif
     // Complete missing pipelines before presenting new scenery.
     REX_TRY_VOID(registry.SetText(layer, "gpu.xenos.async_shader_compilation", "false"));
@@ -116,8 +114,9 @@ protected:
                       "Please use the LAUNCHER to start Lollipop Chainsaw Recomp.\n\n"
                       "Open Lollipop Chainsaw Launcher, select your game installation, "
                       "and click Play.");
-    if (std::filesystem::is_directory(game) &&
-        (paths.entry.Get() != "default.xex" || !matches_disc(game / "default.xex")))
+    if (std::filesystem::exists(game) &&
+        (!std::filesystem::is_directory(game) || paths.entry.Get() != "default.xex" ||
+         !matches_disc(game / "default.xex")))
       return rex::Err(
           rex::ErrorCategory::kRuntime,
           "This game build does not match default.xex. Repair or rebuild for this disc.");
@@ -150,7 +149,8 @@ protected:
       return rex::Ok();
     configure_keyboard_controls();
     register_cheats_hotkey(ui);
-    ui.AddDialog(make_settings_menu(GetInput(), config, [this] { RequestShutdown(); }));
+    ui.AddDialog(make_settings_menu(GetInput(), config, GetGraphics().GetDriverName(),
+                                    [this] { RequestShutdown(); }));
     ui.AddDialog(make_cheats_menu(GetInput()));
     return rex::Ok();
   }
@@ -159,9 +159,9 @@ protected:
     try {
       const auto game = title.GetTitlePaths().game_root.Get();
       const auto cache = REX_PATHS().cache_root.Get();
-      const auto subtitles = configure_languages(game);
       const bool prepare_only = settings::Query<bool>("lollipop_precompile_only");
       if (!prepare_only) {
+        const auto subtitles = configure_languages(game);
         auto& achievements = title.GetAchievementManager();
         auto catalog = achievements.ListAchievements();
         for (auto& achievement : catalog)

@@ -29,7 +29,11 @@ fn release_notes_require_loaded_content_and_success_clears_errors() {
     );
     assert!(!has_notes());
     assert!(!window.get_release_notes_open());
-    for body in [Some("- Fixed an issue."), Some("  \n"), None] {
+    for (body, visible) in [
+        (Some("- Fixed an issue."), true),
+        (Some("  \n"), false),
+        (None, false),
+    ] {
         receive(
             window,
             &mut controller.state.borrow_mut(),
@@ -40,11 +44,8 @@ fn release_notes_require_loaded_content_and_success_clears_errors() {
             }))),
         );
         assert!(window.get_update_detail().is_empty());
-        assert_eq!(
-            has_notes(),
-            body.is_some_and(|text| !text.trim().is_empty())
-        );
-        if has_notes() {
+        assert_eq!(has_notes(), visible);
+        if visible {
             window.set_release_notes_open(true);
         } else {
             assert!(!window.get_release_notes_open());
@@ -71,8 +72,7 @@ fn updates_dot_tracks_available_versions_and_survives_opening_updates() {
     }
     fs::write(temp.path().join("game/default.xex"), "test disc").unwrap();
     let build = platform::build_directory(temp.path());
-    fs::create_dir_all(&build).unwrap();
-    fs::write(build.join(platform::executable("lollipop")), "test game").unwrap();
+    write_game_build(&build);
     let controller = create(
         temp.path().join("launcher.exe"),
         Some(temp.path().join("launcher-data/game-location.txt")),

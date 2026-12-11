@@ -1,6 +1,6 @@
 #![cfg(feature = "ui")]
 use slint::{ComponentHandle, Model};
-use std::{fs, path::Path, time::Duration};
+use std::{fs, time::Duration};
 
 mod dialogs;
 mod dlc;
@@ -18,22 +18,6 @@ fn init_ui() {
         },
     )))
     .unwrap();
-}
-
-fn save(window: &lollipop_launcher::ui::MainWindow, output: &Path) {
-    let image = window.window().take_snapshot().unwrap();
-    let mut encoder = png::Encoder::new(
-        fs::File::create(output).unwrap(),
-        image.width(),
-        image.height(),
-    );
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder
-        .write_header()
-        .unwrap()
-        .write_image_data(image.as_bytes())
-        .unwrap();
 }
 
 fn assert_button_row(window: &lollipop_launcher::ui::MainWindow, labels: &[&str], width: f32) {
