@@ -107,6 +107,7 @@ fn progress_bursts_keep_only_the_latest_sample_and_do_not_survive_completion() {
     let report = reporter(&controller.state.borrow());
     for index in 0..100_000 {
         report(Progress {
+            step: None,
             activity: "Extracting disc".into(),
             status: format!("extracting C:\\game\\file-{index}.xxx"),
             percent: -1,
@@ -120,6 +121,7 @@ fn progress_bursts_keep_only_the_latest_sample_and_do_not_survive_completion() {
     );
     assert!(controller.state.borrow().progress.lock().unwrap().is_none());
     report(Progress {
+        step: None,
         activity: "Late progress".into(),
         status: "done".into(),
         percent: 100,
@@ -140,6 +142,7 @@ fn progress_bursts_keep_only_the_latest_sample_and_do_not_survive_completion() {
 fn progress_status_shows_one_line_and_the_extracted_filename() {
     for separator in ["\r", "\n", "\r\n"] {
         let progress = Progress {
+            step: None,
             activity: "Extracting disc".into(),
             status: format!(
                 "old progress{separator}extracting H:\\A folder [test]\\game\\Sectional_K.xxx (2048 bytes) [100%]{separator}"
@@ -153,6 +156,7 @@ fn progress_status_shows_one_line_and_the_extracted_filename() {
     }
     assert_eq!(
         progress_detail(&Progress {
+            step: None,
             activity: "Building the game".into(),
             status: "[3/6] Linking lollipop.exe\n".into(),
             percent: 50,

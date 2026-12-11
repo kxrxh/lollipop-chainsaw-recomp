@@ -1,9 +1,14 @@
-use crate::{files, game, packages, platform, tools::Reporter};
+mod progress;
+
+use crate::{
+    files, game, packages, platform,
+    tools::{InstallStep, Reporter},
+};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 #[derive(Debug, PartialEq)]
@@ -78,14 +83,18 @@ pub fn run(request: &Request, executable: &Path) -> Result<()> {
         .as_deref()
         .map(|path| game::validate_source_location(path, &destination))
         .transpose()?;
+    if request.prepare {
+        println!("progress 0 Checking game files and installed version");
+    }
     if let Some(folder) = source.as_deref().filter(|path| path.is_dir()) {
         game::validate_game(folder).inspect_err(|error| println!("wrong-input game {error}"))?;
     }
-    let report: Reporter = Arc::new(|progress| {
-        let text = format!("{} {}", progress.activity, progress.status).replace(['\r', '\n'], " ");
-        println!("progress {} {text}", progress.percent.max(0) as f64 / 100.0);
-    });
     if !request.prepare {
+        let report: Reporter = Arc::new(|progress| {
+            let text =
+                format!("{} {}", progress.activity, progress.status).replace(['\r', '\n'], " ");
+            println!("progress {} {text}", progress.percent.max(0) as f64 / 100.0);
+        });
         return game::run(
             Path::new(""),
             &destination,
@@ -95,6 +104,13 @@ pub fn run(request: &Request, executable: &Path) -> Result<()> {
             report,
         );
     }
+    let preparation = Mutex::new(progress::Preparation::default());
+    let report: Reporter = Arc::new(move |event| {
+        let mut progress = preparation.lock().unwrap();
+        if let Some(line) = progress.update(&event) {
+            println!("{line}");
+        }
+    });
     // The source kit includes the game, SDK patches and build rules, so it identifies the build.
     let identity = files::hash(
         format!(
@@ -105,7 +121,6 @@ pub fn run(request: &Request, executable: &Path) -> Result<()> {
         )
         .as_bytes(),
     );
-    println!("progress 0 Checking imported copy and build");
     let copy = source
         .as_ref()
         .map(|path| {
@@ -149,7 +164,7 @@ pub fn run(request: &Request, executable: &Path) -> Result<()> {
         && previous.lines().next() == Some(identity.as_str());
     if already_built {
         println!("progress 0 Preparing shaders for the existing build");
-        return game::run_locked(
+        game::run_locked(
             Path::new(""),
             &destination,
             executable,
@@ -157,7 +172,9 @@ pub fn run(request: &Request, executable: &Path) -> Result<()> {
             game::Action::Shaders,
             report,
             &lock,
-        );
+        )?;
+        println!("progress 1 Shaders ready");
+        return Ok(());
     }
     ensure!(
         !cfg!(windows) || request.accept_msvc && request.accept_windows_sdk,
@@ -171,6 +188,10 @@ pub fn run(request: &Request, executable: &Path) -> Result<()> {
     if marker.is_file() {
         fs::remove_file(&marker)?;
     }
+    println!(
+        "progress 0 Step 1/{} · Unpacking game source",
+        InstallStep::COUNT
+    );
     let kit = packages::extract_kit(&destination.join("cache/source"))?;
     game::run_locked(
         &kit,
@@ -181,7 +202,9 @@ pub fn run(request: &Request, executable: &Path) -> Result<()> {
         report,
         &lock,
     )?;
-    files::atomic_write(&marker, format!("{identity}\n{copy}").as_bytes())
+    files::atomic_write(&marker, format!("{identity}\n{copy}").as_bytes())?;
+    println!("progress 1 Installation complete");
+    Ok(())
 }
 
 #[cfg(test)]

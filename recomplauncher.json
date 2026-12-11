@@ -46,7 +46,7 @@
       "--data={data}",
       "--game={input:game}"
     ],
-    "label": "Importing your disc, building the game and preparing shaders",
+    "label": "Set up tools, import game files, build the game and prepare shaders",
     "done": [
       "{data}/out/launcher/recomplauncher-build.txt"
     ],

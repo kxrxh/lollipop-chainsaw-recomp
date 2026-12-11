@@ -14,7 +14,7 @@ use launch::play_game;
 
 use crate::{
     files, packages, platform, toolchain,
-    tools::{Package, Reporter, Tools},
+    tools::{InstallStep, Package, Reporter, Tools},
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -139,10 +139,10 @@ pub(crate) fn run_locked(
         let kit = main_kit.as_path();
         let pending = build_state(destination).join("setup.pending");
         files::atomic_write(&pending, if repair { b"Updating" } else { b"Installing" })?;
-        tools.report(
+        tools.begin_step(
+            InstallStep::GameTools,
             "Preparing game tools",
-            "Step 1 of 5 / Unpacking the bundled SDK and runtime libraries.",
-            -1,
+            "Unpacking the bundled SDK and runtime libraries.",
         );
         let sdk = packages::install_sdk(kit, destination)?;
         let runtime = sdk.join("bin");
@@ -152,10 +152,10 @@ pub(crate) fn run_locked(
         ));
         tools.env.insert("PATH".into(), std::env::join_paths(path)?);
         let game = destination.join("game");
-        tools.report(
-            "Reading your disc",
-            "Step 2 of 5 / Extracting and verifying your disc files.",
-            -1,
+        tools.begin_step(
+            InstallStep::GameFiles,
+            "Checking game files",
+            "Checking your copy of the game.",
         );
         if !game.exists() {
             let source = source.context("Choose an Xbox 360 ISO file to import.")?;
@@ -169,6 +169,7 @@ pub(crate) fn run_locked(
             }
             fs::create_dir_all(import.parent().context("Missing import directory")?)?;
             if source.is_dir() {
+                tools.report("Copying game files", "Importing the selected folder.", -1);
                 files::sync_kit(source, &import)?;
             } else {
                 let extractor = tools.get(&DISC, &cache, None)?;
@@ -195,6 +196,7 @@ pub(crate) fn run_locked(
                     "Extracting disc",
                 )?;
             }
+            tools.report("Verifying game files", "Checking the imported copy.", -1);
             validate_game(&import).inspect_err(|error| {
                 if platform::managed() {
                     println!("wrong-input game {error}");
@@ -203,18 +205,19 @@ pub(crate) fn run_locked(
             fs::rename(import, &game)?;
         }
         validate_game(&game)?;
-        tools.report(
+        tools.begin_step(
+            InstallStep::BuildTools,
             "Preparing build tools",
-            "Step 3 of 5 / Reusing compatible tools and downloading private packages.",
-            -1,
+            "Reusing compatible tools and downloading private packages.",
         );
         let toolchain = toolchain::prepare(&mut tools, &cache, destination, &runtime)?;
-        tools.report(
-            "Building your game",
-            "Step 4 of 5 / Compiling your game.",
-            -1,
+        tools.begin_step(
+            InstallStep::BuildGame,
+            "Preparing game code",
+            "Preparing the source files for compilation.",
         );
         build_game(&tools, kit, destination, &sdk, &toolchain)?;
+        tools.report("Installing game files", "Saving the new build.", -1);
         #[cfg(windows)]
         packages::copy_runtime(&runtime, &stage(destination))?;
         if !platform::managed() {
@@ -239,10 +242,10 @@ pub(crate) fn run_locked(
 
 fn finish_installation(tools: &mut Tools, destination: &Path, had_playable: bool) -> Result<()> {
     publish(destination, had_playable)?;
-    tools.report(
+    tools.begin_step(
+        InstallStep::Shaders,
         "Preparing shaders",
-        "Step 5 of 5 / Preparing shaders for your graphics settings.",
-        -1,
+        "Preparing shaders for your graphics settings.",
     );
     play_game(tools, destination, true).context(
         "The game build is installed, but shader preparation failed. Use Prepare shaders to retry.",

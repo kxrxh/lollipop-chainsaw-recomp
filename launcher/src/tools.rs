@@ -11,8 +11,22 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstallStep {
+    GameTools = 1,
+    GameFiles,
+    BuildTools,
+    BuildGame,
+    Shaders,
+}
+
+impl InstallStep {
+    pub const COUNT: u8 = Self::Shaders as u8;
+}
+
 #[derive(Clone, Debug)]
 pub struct Progress {
+    pub step: Option<InstallStep>,
     pub activity: String,
     pub status: String,
     pub percent: i32,
@@ -26,6 +40,7 @@ pub struct Package {
 }
 pub struct Tools {
     pub report: Reporter,
+    step: Option<InstallStep>,
     pub env: BTreeMap<OsString, OsString>,
     log: Arc<Mutex<fs::File>>,
 }
@@ -34,12 +49,26 @@ impl Tools {
         files::atomic_write(log, b"")?;
         Ok(Self {
             report,
+            step: None,
             env: BTreeMap::new(),
             log: Arc::new(Mutex::new(fs::OpenOptions::new().append(true).open(log)?)),
         })
     }
+    // A tool can send many updates. Keep the installation step on every one,
+    // including the messages from its stdout and stderr readers.
+    pub(crate) fn begin_step(&mut self, step: InstallStep, activity: &str, description: &str) {
+        self.step = Some(step);
+        let status = format!(
+            "Step {} of {} / {description}",
+            step as u8,
+            InstallStep::COUNT
+        );
+        self.report(activity, &status, -1);
+    }
+
     pub fn report(&self, activity: &str, status: &str, percent: i32) {
         (self.report)(Progress {
+            step: self.step,
             activity: activity.into(),
             status: status.into(),
             percent,
