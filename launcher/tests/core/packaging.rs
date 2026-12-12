@@ -53,6 +53,23 @@ fn sdk_identity_includes_runtime_safety_patches() {
 }
 
 #[test]
+fn launcher_notices_include_the_summary_and_embedded_asset_licenses() {
+    let temp = temp_dir();
+    let kit = lollipop_launcher::packages::extract_kit(temp.path()).unwrap();
+    let notices = std::fs::read_to_string(kit.join("THIRD_PARTY.txt")).unwrap();
+    assert!(notices.starts_with(include_str!("../../../THIRD_PARTY.md")));
+    for license in [
+        include_str!("../../../patches/LICENSE.libmspack"),
+        include_str!("../../assets/fonts/LICENSE.txt"),
+        include_str!("../../assets/fonts/LICENSE.JetBrainsMono"),
+        include_str!("../../assets/LICENSE.Fluent"),
+        include_str!("../../assets/NOTICES.Fluent"),
+    ] {
+        assert!(notices.contains(license));
+    }
+}
+
+#[test]
 fn bundled_source_kit_excludes_disc_and_generated_code() {
     let temp = temp_dir();
     let kit = lollipop_launcher::packages::extract_kit(temp.path()).unwrap();

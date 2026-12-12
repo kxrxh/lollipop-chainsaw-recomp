@@ -6,7 +6,7 @@ use super::{
     updates::check_release,
 };
 use crate::{dlc, files, game, packages, platform, releases, tools::Tools, updater};
-use anyhow::{Context, Result};
+use anyhow::Context;
 use std::{
     fs,
     sync::{Arc, mpsc},
@@ -33,15 +33,8 @@ pub(super) fn handle(window: &MainWindow, state: &mut State, name: &str, tx: &mp
     }
     match name {
         "notices" => {
-            let result = (|| -> Result<()> {
-                let kit = packages::extract_kit(&state.data.join("source"))?;
-                let rust = kit.join("launcher/assets/NOTICES.Rust");
-                platform::open_path(if rust.is_file() {
-                    rust
-                } else {
-                    kit.join("THIRD_PARTY.md")
-                })
-            })();
+            let result = packages::extract_kit(&state.data.join("source"))
+                .and_then(|kit| platform::open_path(kit.join("THIRD_PARTY.txt")));
             if let Err(error) = result {
                 window.set_description(format!("Couldn't open the notices. {error:#}").into());
             }

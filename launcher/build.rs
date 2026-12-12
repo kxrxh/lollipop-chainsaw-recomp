@@ -83,15 +83,27 @@ fn main() {
         zip.write_all(&fs::read(root.join(name)).expect("read source kit file"))
             .expect("write source kit file");
     }
+    // Help opens one plain-text file, including the licenses of the embedded fonts.
+    zip.start_file("THIRD_PARTY.txt", zip::write::SimpleFileOptions::default())
+        .expect("launcher notices");
+    for name in [
+        "THIRD_PARTY.md",
+        "patches/LICENSE.libmspack",
+        "launcher/assets/fonts/LICENSE.txt",
+        "launcher/assets/fonts/LICENSE.JetBrainsMono",
+        "launcher/assets/LICENSE.Fluent",
+        "launcher/assets/NOTICES.Fluent",
+    ] {
+        let path = root.join(name);
+        println!("cargo:rerun-if-changed={}", path.display());
+        zip.write_all(&fs::read(path).expect("read launcher notice"))
+            .expect("write launcher notice");
+        zip.write_all(b"\n\n").expect("separate notices");
+    }
     let linux_bundle = env::var_os("LOLLIPOP_BUNDLE_LINUX").is_some();
     if env::var_os("LOLLIPOP_BUNDLE_WINDOWS").is_some() || linux_bundle {
         let notices = root.join("out/launcher/NOTICES.Rust");
         println!("cargo:rerun-if-changed={}", notices.display());
-        zip.start_file(
-            "launcher/assets/NOTICES.Rust",
-            zip::write::SimpleFileOptions::default(),
-        )
-        .expect("dependency notice entry");
         zip.write_all(
             &fs::read(notices).expect("Generate Rust dependency notices before packaging"),
         )

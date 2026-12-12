@@ -28,4 +28,4 @@ prepare shaders. Select **Play** when it finishes.
 - [Build from source](docs/BUILDING.md) · [Development and testing](docs/DEVELOPMENT.md)
 
 By [kxrxh](https://github.com/kxrxh), built with [ReXGlue](https://github.com/rexglue/rexglue-sdk) and Xenia.
-[BSD-3-Clause](LICENSE) · [Credits and notices](THIRD_PARTY.md)
+[BSD-3-Clause](LICENSE) · [Third-party notices](THIRD_PARTY.md)
