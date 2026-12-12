@@ -62,9 +62,13 @@ followed by inclusive bounds. Keep display labels in each UI. Run the native
 launcher profile test after changing the rules.
 The loader validates partial files independently of launch overrides. Saving
 unrelated changes preserves the preferences hidden by those overrides.
-RecompLauncher can list languages missing from a disc. Managed launches use an
-available text language and the default voice track when needed, without
-changing the profile. Shader preparation needs no language files.
+RecompLauncher reads its choices from the installed project's manifest.
+After disc import and on managed launches, the launcher filters the text and
+audio lists independently using the files in the installed copy. An update
+can restore the full list, so each refresh starts from the bundled manifest.
+Custom manifests are left alone. If saved choices are unavailable, the launcher
+uses an available text language and the default voice track for that session
+without changing the player's settings.
 
 ## Control bridge
 

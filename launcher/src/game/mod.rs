@@ -1,6 +1,7 @@
 mod build;
 mod installation;
 mod launch;
+mod recomplauncher;
 
 use build::build_game;
 pub use build::{configure_options, manifest};
@@ -121,6 +122,7 @@ pub(crate) fn run_locked(
                 ready(destination),
                 "This installation is incomplete. Run setup first."
             );
+            recomplauncher::refresh(&tools, executable, destination);
             let build = platform::build_directory(destination);
             if cfg!(windows) && !platform::runtime_available(&build) {
                 let system = std::env::var_os("SystemRoot")
@@ -226,6 +228,7 @@ pub(crate) fn run_locked(
             publish_import(destination, &import, copy_id)?;
         }
         validate_game(&game)?;
+        recomplauncher::refresh(&tools, executable, destination);
         tools.begin_step(
             InstallStep::BuildTools,
             "Preparing build tools",
