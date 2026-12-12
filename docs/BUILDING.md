@@ -1,34 +1,28 @@
-# Build guide
-
-For installation and play, see the [README](../README.md). Run these commands from
-the checkout, or pass the full path to `tools.py`. Use `python3` where needed.
+# Build from source
 
 ## Requirements
 
-- Python 3.10+, Git, Rust 1.95+ with Cargo.
-- Windows x64 requires [LLVM 22.1.8](https://github.com/llvm/llvm-project/releases/tag/llvmorg-22.1.8), Visual Studio 2022 Build Tools with x64 C++ tools, Windows SDK, CMake 3.25+ and Ninja. Use the MSVC Rust toolchain.
-- Native Linux requires LLVM 20.1.8, x86-64, Vulkan drivers and the packages below.
+Install Git, Python 3.10+, CMake 3.25+, Ninja and Rust 1.95+ with Cargo.
+If packaging or CTest reports missing Rust notices, run `rustup component add rust-docs`.
 
-Pass `--llvm-directory <LLVM root or bin>` to `sdk`, `build` or `launcher` if LLVM
-is not on PATH. The Windows scripts load the Visual Studio environment.
+- **Windows x64** requires [LLVM 22.1.8](https://github.com/llvm/llvm-project/releases/tag/llvmorg-22.1.8), Visual Studio 2022 Build Tools (x64 C++ tools and Windows SDK) and the MSVC Rust toolchain. The scripts load the Visual Studio environment.
+- **Linux x86-64** requires LLVM 20.1.8, a Vulkan driver and the packages below.
 
-## Linux build dependencies
+### Linux build dependencies
 
-On Ubuntu 24.04, install LLVM 20.1.8 from the [LLVM repository](https://apt.llvm.org/)
-and the [SDK build dependencies](https://github.com/rexglue/rexglue-sdk/blob/v0.14.0/.github/actions/setup-toolchain/action.yml).
-The game and launcher also need these packages.
+On Ubuntu 24.04, use the [LLVM repository](https://apt.llvm.org/) and install
+the [ReXGlue dependencies](https://github.com/rexglue/rexglue-sdk/blob/v0.14.0/.github/actions/setup-toolchain/action.yml).
 
 ```sh
 sudo apt install clang-20 lld-20 cmake ninja-build g++-13 pkg-config libcairo2-dev libssl-dev libvulkan-dev libxkbcommon-x11-0
 ```
 
-For versioned Clang installations, pass `--llvm-directory /usr/lib/llvm-20`.
-The launcher additionally needs fontconfig, X11/Wayland development libraries and
-an XDG portal file picker. For Proton, see [Compatibility](COMPATIBILITY.md#steam-proton).
+The launcher also needs fontconfig, X11 or Wayland development libraries and
+an XDG portal file picker.
 
 ## Supported game
 
-Both discs use Xbox 360 title ID `565707D0`. Other executables are rejected.
+Only these two Xbox 360 discs (title ID `565707D0`) are supported.
 
 | Edition | Media ID | Version | `default.xex` SHA-256 |
 | --- | --- | --- | --- |
@@ -37,20 +31,26 @@ Both discs use Xbox 360 title ID `565707D0`. Other executables are rejected.
 
 ## Import, build and run
 
-Import an extracted folder containing `default.xex`, `AshGame/` and `Engine/`.
+Run from the repository root. Use `python3` if needed.
+
+### 1. Import a folder or ISO
+
+Choose the folder containing `default.xex`, `AshGame/` and `Engine/`.
 
 ```sh
 python tools.py import-game --input "path/to/disc folder"
 ```
 
-For an ISO, install [extract-xiso](https://github.com/XboxDev/extract-xiso).
-Unpack `.7z` archives first.
+For an ISO, unpack any `.7z` archive and install
+[extract-xiso](https://github.com/XboxDev/extract-xiso).
 
 ```sh
 python tools.py import-game --input "path/to/game.iso" --extract-xiso "path/to/extract-xiso"
 ```
 
-Then build and run.
+Import preserves the source and refuses to overwrite `game/`.
+
+### 2. Build and run
 
 ```sh
 python tools.py sdk
@@ -58,77 +58,46 @@ python tools.py build
 python tools.py run
 ```
 
-The importer keeps the source and refuses to overwrite `game/`. The build command
-selects the disc's manifest, generates C++, builds the game and runs CTest.
-The executable checks the disc hash at startup. If you switch editions, rebuild
-with the matching game directory before running the game.
-The SDK command fetches ReXGlue 0.14.0 at
-`54dc932a01b044847f022810a6abbb9d4f8ca4d4` and applies the ordered patches in
-[`patches/sdk.json`](../patches/sdk.json). Repeating the command checks overlapping
-patches in a temporary copy and applies missing patches to the SDK checkout.
-Packaging and the launcher use the same manifest to check required runtime files.
+`sdk` builds [patched ReXGlue 0.14.0](../patches/sdk.json). `build` selects
+the disc manifest, generates C++, compiles the game and runs CTest.
+Rebuild after switching discs. The game checks `default.xex` at startup.
 
 ## Custom paths
 
-Defaults are checkout-relative. Explicit paths are relative to the current directory.
-Use matching game and build paths when building and running.
+Defaults use the repository root. Explicit paths use the working directory.
+Match the game and build paths in both commands.
 
 ```sh
-python tools.py build --game-directory "path/to/disc folder" --build-directory out/custom-build
-python tools.py run --game-directory "path/to/disc folder" --build-directory out/custom-build --user-directory out/test-user --cache-directory out/test-cache
+python tools.py build --game-directory "path/to/disc folder" --build-directory out/custom
+python tools.py run --game-directory "path/to/disc folder" --build-directory out/custom --user-directory out/test-user --cache-directory out/test-cache
 ```
 
-Use `--sdk-directory` for an existing patched SDK. Pass runtime flags after `--`,
-for example `python tools.py run -- --lollipop.fps=60`.
-Run `python tools.py <command> --help` for all options.
+- Pass `--llvm-directory` to `sdk`, `build` or `launcher` if LLVM is missing from `PATH`. For versioned Clang on Linux, use `--llvm-directory /usr/lib/llvm-20`.
+- Pass `--sdk-directory` to `build` or `launcher` to reuse a patched SDK.
+- Put game flags after `--`, as in `python tools.py run -- --lollipop.fps=60`.
 
 ## Build the launcher
+
+Windows and Linux packages require the SDK. You can skip the disc import.
 
 ```sh
 python tools.py sdk
 python tools.py launcher --package
 ```
 
-Windows packaging also requires `rustup component add rust-docs`. Output is under
-`out/launcher/`, including a Windows ZIP or Linux tarball with `recomplauncher.json`.
-Publish the archive and standalone launcher. Unpackaged development launchers omit
-the tools needed to install or repair the game.
+`out/launcher/` contains the standalone launcher and the RecompLauncher ZIP
+or tarball. Without `--package`, the launcher lacks the tools for setup and repair.
 
-macOS supports the launcher UI only and requires Xcode command-line tools.
-Build its app bundle with `python tools.py launcher`, then `python tools.py package-macos`.
-
-## Files and logs
-
-| Path | Contents |
-| --- | --- |
-| `game/` | Imported disc |
-| `user/` | Saves, save headers and `pc-settings.toml` |
-| `cache/` | Shaders and UI artwork |
-| `out/` | SDK, tools, generated code and builds |
-| `out/build/win/` | Intermediate Windows launcher compilation files |
-| `logs/lollipop.log` | Game log |
-| `out/launcher/latest.log` | Setup log |
-| `cache/shader-precompile.log` | Shader preparation log |
-
-RecompLauncher keeps these paths inside its `recompdata/` folder.
+For the macOS UI only, install Xcode command-line tools, then run
+`python tools.py launcher` and `python tools.py package-macos`.
 
 ## Setup and build problems
 
-| Problem | Fix |
+| Error | Fix |
 | --- | --- |
-| Unsupported disc | Check the identifiers and hash above. Re-extract incomplete copies. |
-| Missing compiler or SDK | Check Requirements, run `python tools.py sdk`, or supply the tool paths. |
-| Ninja response path too long on Windows | Use a shorter installation folder near the drive root. For manual builds, choose a short `--build-directory` under `out/`. |
-| Interrupted setup or failed download | Retry the same destination. Check disk space and the setup log. |
-| Rejected destination | Use an empty, writable folder for a new installation. Close other game and launcher processes. |
-| Old paths or repeated Ninja regeneration | Rerun `python tools.py build` and check for files dated in the future. |
-| SDK patch failure | Use fresh `--source-directory` and `--build-directory` paths for `python tools.py sdk`. |
+| Missing compiler or SDK | Check [requirements](#requirements) and [tool paths](#custom-paths). Run `python tools.py sdk`. |
+| SDK patch failed | Retry `sdk` with fresh `--source-directory` and `--build-directory` paths. |
+| Ninja path too long | Use a short checkout path and `--build-directory out/b`. |
+| Ninja keeps regenerating | Check for future timestamps and rerun `python tools.py build`. |
 
-## Updating or removing an installation
-
-Close the game. Use **Updates → Update launcher**, then **Update game** or
-**Repair game**. Repair keeps imported files, saves, settings and bindings.
-If interrupted, run Repair again. RecompLauncher manages its own updates.
-
-Back up the entire `user/` folder, including save headers, before moving or
-removing an installation. Keep `game/` if you want to avoid importing the disc again.
+See [player troubleshooting](COMPATIBILITY.md#troubleshooting) for setup errors and logs.

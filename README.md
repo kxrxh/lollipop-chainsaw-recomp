@@ -7,37 +7,25 @@
   <img src="assets/banner.png" alt="Lollipop Chainsaw Recomp" width="100%">
 </p>
 
-Lollipop Chainsaw recompiled for Windows and x86-64 Linux.
+Lollipop Chainsaw recompiled for Windows x64 and Linux x86-64.
+Setup requires internet access and your own Xbox 360 copy
+([International or Japan Premium](docs/BUILDING.md#supported-game)).
 
-## Getting started
+## Play on Windows
 
-1. Download the [launcher](https://github.com/kxrxh/lollipop-chainsaw-recomp/releases/latest).
-2. Select your [supported Xbox 360 ISO or extracted folder](docs/BUILDING.md#supported-game).
-   Unpack `.7z` archives first.
-3. Complete setup, then select **Play**.
+| Launcher | Setup |
+| --- | --- |
+| [RecompLauncher](https://recomplauncher.com/game/lollipop-chainsaw-recomp) | Install **Lollipop Chainsaw**. In **Easy Setup**, select your ISO or the folder containing `default.xex`. |
+| [Standalone launcher](https://github.com/kxrxh/lollipop-chainsaw-recomp/releases/latest) | Run `Lollipop-Chainsaw-Launcher.exe`. Under **Set up your game**, choose an empty folder and your ISO, then select **Install game**. |
 
-Setup requires internet access. Shader preparation during setup and updates can
-take several minutes.
+Unpack `.7z` files first. Setup can take several minutes to build the game and
+prepare shaders. Select **Play** when it finishes.
 
-On Linux, follow the [native setup](docs/COMPATIBILITY.md#native-linux) or
-[Steam Proton instructions](docs/COMPATIBILITY.md#steam-proton).
+## Guides
 
-## Settings and extras
+- [Native Linux](docs/COMPATIBILITY.md#native-linux) · [Steam Proton](docs/COMPATIBILITY.md#steam-proton)
+- [Controls](docs/COMPATIBILITY.md#controls) · [Languages and DLC](docs/COMPATIBILITY.md#languages-and-dlc) · [Saves and updates](docs/COMPATIBILITY.md#saves-and-updates) · [Troubleshooting](docs/COMPATIBILITY.md#troubleshooting)
+- [Build from source](docs/BUILDING.md) · [Development and testing](docs/DEVELOPMENT.md)
 
-- Change graphics and camera settings in the in-game **Options** menu.
-- Choose text and audio languages in **Game settings → General** in the launcher.
-- **F6** opens Cheats. Opening it makes the session Casual until restart, with no Ranked leaderboard credit.
-- Install your own costume DLC from the launcher's **DLC** page, then restart the game.
-- RecompLauncher manages updates. Standalone installations use the **Updates** page. Updates keep saves and settings.
-
-## Help
-
-- [Controls and troubleshooting](docs/COMPATIBILITY.md)
-- [Build from source](docs/BUILDING.md)
-- [Development and testing](docs/DEVELOPMENT.md)
-
-## Credits
-
-By [kxrxh](https://github.com/kxrxh). Built with
-[ReXGlue](https://github.com/rexglue/rexglue-sdk) and Xenia.
-[BSD-3-Clause](LICENSE) · [Credits and artwork notices](THIRD_PARTY.md).
+By [kxrxh](https://github.com/kxrxh), built with [ReXGlue](https://github.com/rexglue/rexglue-sdk) and Xenia.
+[BSD-3-Clause](LICENSE) · [Credits and notices](THIRD_PARTY.md)
