@@ -1,3 +1,8 @@
+add_executable(lollipop_costume_dlc_test tests/costume_dlc_test.cpp
+    src/game/costume_dlc.cpp src/game/game_bridge.cpp)
+target_link_libraries(lollipop_costume_dlc_test PRIVATE lollipop_host_sdk)
+add_test(NAME lollipop_costume_dlc COMMAND lollipop_costume_dlc_test)
+
 add_executable(lollipop_shader_inventory_test tests/shader_inventory_test.cpp)
 target_link_libraries(lollipop_shader_inventory_test PRIVATE lollipop_shader_support)
 add_test(NAME lollipop_shader_inventory COMMAND lollipop_shader_inventory_test

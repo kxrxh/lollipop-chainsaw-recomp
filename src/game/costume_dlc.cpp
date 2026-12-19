@@ -19,6 +19,18 @@ std::set<std::string> loaded; // Engine tick thread only.
 
 void request_costume_dlc_load() { pending.store(true); }
 
+bool with_costume_dlc(rex::filesystem::IFileSystem& files, const std::function<bool()>& install) {
+  // UE3 prefixes config filenames with D:\. The device behind that drive varies by SDK.
+  constexpr auto link = "D:\\LollipopDlc";
+  if (!files.Link(link, "lollipopcostume:"))
+    return false;
+  const rex::ScopeGuard unlink([&] { (void)files.Unlink(link); });
+  // InstallDLC can return success even when UE3 couldn't open the configuration.
+  if (!files.Open("D:\\LollipopDlc\\ASHGAMEINFO.INI", {.require_file = true}))
+    return false;
+  return install();
+}
+
 void load_installed_costumes(rex::kernel::TitleRuntime& runtime, game_bridge& game) {
   if (!pending.exchange(false))
     return;
@@ -44,21 +56,14 @@ void load_installed_costumes(rex::kernel::TitleRuntime& runtime, game_bridge& ga
       continue;
     }
     const rex::ScopeGuard close([&] { (void)content.CloseContent(root); });
-    // UE3 prefixes config filenames with D:\; route that virtual folder to the open package.
-    auto& files = runtime.GetFileSystem();
-    constexpr auto link = "\\Device\\LollipopGame\\LollipopDlc";
-    const auto linked = files.Link(link, "lollipopcostume:");
-    if (!linked) {
-      REXLOG_WARN("Could not link costume DLC {}", name);
-      continue;
-    }
-    const rex::ScopeGuard unlink([&] { (void)files.Unlink(link); });
     // The stock enumerator requires an Xbox LIVE login even for locally installed content.
-    if (game.install_costume_dlc(manager, install, name, "LollipopDlc\\")) {
+    if (with_costume_dlc(runtime.GetFileSystem(), [&] {
+          return game.install_costume_dlc(manager, install, name, "LollipopDlc\\");
+        })) {
       loaded.insert(name);
       REXLOG_INFO("Loaded installed costume DLC {} through the native manager", name);
     } else {
-      REXLOG_WARN("The native manager could not load costume DLC {}", name);
+      REXLOG_WARN("Could not open ASHGAMEINFO.INI or install costume DLC {}", name);
     }
   }
 }
