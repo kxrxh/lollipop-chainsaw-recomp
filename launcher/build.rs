@@ -100,8 +100,9 @@ fn main() {
             .expect("write launcher notice");
         zip.write_all(b"\n\n").expect("separate notices");
     }
+    let windows_bundle = env::var_os("LOLLIPOP_BUNDLE_WINDOWS").is_some();
     let linux_bundle = env::var_os("LOLLIPOP_BUNDLE_LINUX").is_some();
-    if env::var_os("LOLLIPOP_BUNDLE_WINDOWS").is_some() || linux_bundle {
+    if windows_bundle || linux_bundle {
         let notices = root.join("out/launcher/NOTICES.Rust");
         println!("cargo:rerun-if-changed={}", notices.display());
         zip.write_all(
@@ -128,15 +129,13 @@ fn main() {
     println!("cargo:rerun-if-env-changed=LOLLIPOP_BUNDLE_WINDOWS");
     println!("cargo:rerun-if-env-changed=LOLLIPOP_BUNDLE_LINUX");
     for (name, file) in [("SDK", "sdk.zip"), ("COMPILER", "llvm.tar.gz")] {
-        let path = root.join("out/launcher").join(file);
-        if path.exists() {
-            println!("cargo:rerun-if-changed={}", path.display());
-        }
-        if env::var_os("LOLLIPOP_BUNDLE_WINDOWS").is_some() || (linux_bundle && name == "SDK") {
+        if windows_bundle || (linux_bundle && name == "SDK") {
+            let path = root.join("out/launcher").join(file);
             assert!(
                 path.is_file(),
                 "Pack {file} before building a release launcher"
             );
+            println!("cargo:rerun-if-changed={}", path.display());
             payload.push_str(&format!(
                 "pub static {name}: &[u8] = include_bytes!({path:?});\n"
             ));
