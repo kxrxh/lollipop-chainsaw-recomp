@@ -63,6 +63,14 @@ if(WIN32)
 endif()
 add_test(NAME lollipop_pc_settings COMMAND lollipop_settings_test
     "${CMAKE_CURRENT_BINARY_DIR}/settings-test/pc-settings.toml")
+add_test(NAME lollipop_frame_csv COMMAND lollipop_settings_test
+    "${CMAKE_CURRENT_BINARY_DIR}/settings-test/frames Ж.csv" --frame-log)
+set(frame_log_env "${CMAKE_CURRENT_BINARY_DIR}/settings-test/environment.csv")
+add_test(NAME lollipop_frame_csv_environment COMMAND lollipop_settings_test
+    "${frame_log_env}" --frame-log-env)
+set_tests_properties(lollipop_frame_csv_environment PROPERTIES
+    ENVIRONMENT "REX_LOLLIPOP_PERF_LOG_CSV=${frame_log_env}"
+    ENVIRONMENT_MODIFICATION "REX_PERF_COUNTERS_CSV=unset:")
 
 add_executable(lollipop_languages_test tests/languages_test.cpp src/game/languages.cpp
     src/game/game_bridge.cpp)

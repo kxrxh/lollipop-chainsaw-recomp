@@ -22,7 +22,6 @@
 #include <rex/logging/log_category.h>
 #include <rex/path_settings.h>
 #include <rex/platform/file.h>
-#include <rex/platform/perf.h>
 #include <rex/string/text.h>
 #include <rex/ui/ui_system.h>
 #include <rex/xam/achievement_manager.h>
@@ -66,13 +65,7 @@ bool matches_disc(const std::filesystem::path& path) {
 
 class lollipop_app final : public rex::app::TitleApp {
 public:
-  lollipop_app() : TitleApp("lollipop", kPPCImageConfig) {}
-
-  int shutdown() {
-    // TitleApp unloads the achievement manager before OnShutdown.
-    achievement_listener_.Reset();
-    return Shutdown();
-  }
+  lollipop_app() : TitleApp("lollipop", GetRecompiledModule()) {}
 
 protected:
   rex::AppSysRequirements GetRequirements() const override {
@@ -174,7 +167,6 @@ protected:
         install_game_ui_assets(title, game, cache, subtitles);
         install_live_prompt_updates(title);
         set_game_ui_memory(title.GetMembase().GetBase());
-        rex::platform::SetCSVLogPath(settings::GetFlagByName("perf_log_csv"));
         prefetch_recompiled_code();
       }
       const auto driver = GetGraphics().GetDriverName();
@@ -220,14 +212,14 @@ protected:
       update_achievements();
   }
 
-  void OnShutdown() override {
+  void OnTitleUnload(rex::kernel::TitleRuntime&) override {
+    achievement_listener_.Reset();
     update_achievements();
     achievements_.stop();
     test_worker_ = {};
     stop_live_prompt_updates();
     set_game_ui_memory(nullptr);
     rex::gpu::SetTextureDataCallback({});
-    rex::platform::CloseCSV();
   }
 
 private:
@@ -296,6 +288,7 @@ private:
         throw std::runtime_error("The pipeline inventory is missing from this build.");
       const std::string inventory{std::istreambuf_iterator<char>(file), {}};
 #endif
+      const auto& image = GetRecompiledModule().GetImage();
       const auto program_count = prepare_shader_inventory(
           game, cache, inventory,
           [&](auto stage, auto completed, auto total) {
@@ -303,9 +296,7 @@ private:
               throw std::runtime_error("Shader preparation cancelled");
             report(stage, completed, total);
           },
-          {title.GetMembase().TranslateVirtual(kPPCImageConfig.image_base),
-           kPPCImageConfig.image_size},
-          !vulkan);
+          {title.GetMembase().TranslateVirtual(image.image_base), image.image_size}, !vulkan);
       if (rex::app::IsShutdownRequested())
         return;
       auto prepared = gpu.PrepareShaderStorage();
@@ -344,6 +335,6 @@ int run_application(const rex::CLIArgList& arguments) {
   lollipop_app app;
   if (app.Init(arguments) && app.LaunchTitle())
     app.Run();
-  return app.shutdown();
+  return app.Shutdown();
 }
 } // namespace lollipop

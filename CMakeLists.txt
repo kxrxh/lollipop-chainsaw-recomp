@@ -10,7 +10,7 @@ if(WIN32 AND CMAKE_GENERATOR MATCHES "Ninja")
     set(CMAKE_NINJA_FORCE_RESPONSE_FILE ON)
 endif()
 
-find_package(rexglue 0.14.0 EXACT REQUIRED CONFIG)
+find_package(rexglue 0.15.0 EXACT REQUIRED CONFIG)
 
 include(FetchContent)
 FetchContent_Declare(ach

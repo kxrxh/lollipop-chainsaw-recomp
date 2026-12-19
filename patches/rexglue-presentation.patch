@@ -1,0 +1,547 @@
+diff --git a/src/gpu/present_thread.cpp b/src/gpu/present_thread.cpp
+--- a/src/gpu/present_thread.cpp
++++ b/src/gpu/present_thread.cpp
+@@ -19,6 +19,7 @@ namespace rex::gpu {
+ namespace {
+
+ constexpr u32 kFrameWaitMs = 100;
++constexpr u32 kOverlayFrameWaitMs = 16;
+ constexpr auto kSkipDelay = std::chrono::milliseconds(5);
+ constexpr auto kSleepStep = std::chrono::milliseconds(20);
+
+@@ -38,7 +39,14 @@ void SleepUntil(std::chrono::steady_clock::time_point deadline, const std::stop_
+ void GraphicsSystem::State::PresentLoop(const std::stop_token& stop) {
+   auto next_present = std::chrono::steady_clock::now();
+   while (!stop.stop_requested()) {
+-    const rex::gpu::FrameStatus status = driver->WaitForFrame(kFrameWaitMs);
++    u32 wait_ms = kFrameWaitMs;
++    {
++      std::lock_guard lock(hook_mutex);
++      if (continuous_paint && continuous_paint()) {
++        wait_ms = kOverlayFrameWaitMs;
++      }
++    }
++    const rex::gpu::FrameStatus status = driver->WaitForFrame(wait_ms);
+     if (status.new_frame) {
+       CountFrame();
+     }
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp b/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp
+--- a/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp
++++ b/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp
+@@ -52,12 +52,120 @@ PresentSync ChooseConnectionPresentSync(bool vsync, bool tearing_supported) {
+
+ }  // namespace
+
++struct D3D12Presenter::GuestOutputCapture {
++  Microsoft::WRL::ComPtr<ID3D12Resource> output;
++  Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
++  Microsoft::WRL::ComPtr<ID3D12CommandAllocator> allocator;
++  Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> list;
++  D3D12SubmissionTracker submission;
++};
++
++D3D12Presenter::D3D12Presenter(Key, HostGPULossCallback host_gpu_loss_callback,
++                               const XenosGraphicsDriverBase& driver, const D3D12Provider& provider)
++    : Presenter(std::move(host_gpu_loss_callback), driver), provider_(provider) {}
++
+ D3D12Presenter::~D3D12Presenter() {
++  pending_capture_.reset();
+   paint_context_.AwaitSwapChainUsageCompletion();
+   guest_output_resource_refresher_submission_tracker_.Shutdown();
+   ui_submission_tracker_.Shutdown();
+ }
+
++Result<GuestFrame> D3D12Presenter::CaptureGuestFrame() {
++  constexpr DWORD kTimeoutMs = 1500;
++  if (pending_capture_) {
++    if (!pending_capture_->submission.AwaitAllSubmissionsCompletion(kTimeoutMs)) {
++      return Err<GuestFrame>(ErrorCategory::kRuntime,
++                             "The previous guest output copy is still pending");
++    }
++    pending_capture_.reset();
++  }
++
++  auto capture = std::make_unique<GuestOutputCapture>();
++  {
++    u32 mailbox;
++    auto consumer_lock = ConsumeGuestOutput(mailbox, nullptr, nullptr);
++    if (mailbox != UINT32_MAX) {
++      capture->output = guest_output_resources_[mailbox].second;
++    }
++  }
++  if (!capture->output) {
++    return Err<GuestFrame>(ErrorCategory::kRuntime, "No guest output frame is available");
++  }
++
++  auto* device = provider_.GetDevice();
++  auto* queue = provider_.GetDirectQueue();
++  const auto texture = capture->output->GetDesc();
++  D3D12_TEXTURE_COPY_LOCATION destination{};
++  destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
++  UINT64 size = 0;
++  device->GetCopyableFootprints(&texture, 0, 1, 0, &destination.PlacedFootprint, nullptr, nullptr,
++                                &size);
++  D3D12_RESOURCE_DESC buffer_desc;
++  objects::FillBufferResourceDesc(buffer_desc, size, D3D12_RESOURCE_FLAG_NONE);
++
++  if (FAILED(device->CreateCommittedResource(
++          &objects::kHeapPropertiesReadback, D3D12_HEAP_FLAG_NONE, &buffer_desc,
++          D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&capture->buffer))) ||
++      FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
++                                            IID_PPV_ARGS(&capture->allocator))) ||
++      FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, capture->allocator.Get(),
++                                       nullptr, IID_PPV_ARGS(&capture->list))) ||
++      !capture->submission.Initialize(device, queue)) {
++    return Err<GuestFrame>(ErrorCategory::kRuntime, "Could not allocate guest output readback");
++  }
++
++  D3D12_RESOURCE_BARRIER barrier{};
++  barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
++  barrier.Transition = {capture->output.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
++                        kGuestOutputInternalState, D3D12_RESOURCE_STATE_COPY_SOURCE};
++  capture->list->ResourceBarrier(1, &barrier);
++  destination.pResource = capture->buffer.Get();
++  D3D12_TEXTURE_COPY_LOCATION source{};
++  source.pResource = capture->output.Get();
++  source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
++  capture->list->CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
++  std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
++  capture->list->ResourceBarrier(1, &barrier);
++  if (FAILED(capture->list->Close())) {
++    return Err<GuestFrame>(ErrorCategory::kRuntime, "Could not record guest output readback");
++  }
++
++  ID3D12CommandList* list = capture->list.Get();
++  queue->ExecuteCommandLists(1, &list);
++  if (!capture->submission.NextSubmission() ||
++      !capture->submission.AwaitAllSubmissionsCompletion(kTimeoutMs)) {
++    // The queue still owns the recorded copy even if the request stops waiting.
++    pending_capture_ = std::move(capture);
++    return Err<GuestFrame>(ErrorCategory::kRuntime, "Could not complete guest output readback");
++  }
++  if (FAILED(device->GetDeviceRemovedReason())) {
++    return Err<GuestFrame>(ErrorCategory::kRuntime,
++                           "Graphics device lost during guest output readback");
++  }
++
++  GuestFrame frame{static_cast<u32>(texture.Width), texture.Height, {}};
++  frame.rgba.resize(size_t(frame.width) * frame.height * 4);
++  const auto& footprint = destination.PlacedFootprint;
++  const D3D12_RANGE read_range{size_t(footprint.Offset), size_t(size)};
++  void* data = nullptr;
++  if (FAILED(capture->buffer->Map(0, &read_range, &data))) {
++    return Err<GuestFrame>(ErrorCategory::kRuntime, "Could not map guest output readback");
++  }
++  const auto* bytes = static_cast<const u8*>(data) + footprint.Offset;
++  for (u32 y = 0; y < frame.height; ++y) {
++    const auto* source_row =
++        reinterpret_cast<const u32*>(bytes + size_t(y) * footprint.Footprint.RowPitch);
++    auto* destination_row = frame.rgba.data() + size_t(y) * frame.width * 4;
++    for (u32 x = 0; x < frame.width; ++x) {
++      ConvertGuestPixel(source_row[x], destination_row + size_t(x) * 4);
++    }
++  }
++  const D3D12_RANGE written_range{0, 0};
++  capture->buffer->Unmap(0, &written_range);
++  return frame;
++}
++
+ gpu::Surface::TypeFlags D3D12Presenter::GetSupportedSurfaceTypes() const {
+   gpu::Surface::TypeFlags types = 0;
+ #if WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP | WINAPI_PARTITION_GAMES)
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_presenter.h b/src/gpu/xenos/host/d3d12/d3d12_presenter.h
+--- a/src/gpu/xenos/host/d3d12/d3d12_presenter.h
++++ b/src/gpu/xenos/host/d3d12/d3d12_presenter.h
+@@ -50,8 +50,7 @@ class D3D12Presenter final : public Presenter {
+
+  public:
+   explicit D3D12Presenter(Key, HostGPULossCallback host_gpu_loss_callback,
+-                          const XenosGraphicsDriverBase& driver, const D3D12Provider& provider)
+-      : Presenter(std::move(host_gpu_loss_callback), driver), provider_(provider) {}
++                          const XenosGraphicsDriverBase& driver, const D3D12Provider& provider);
+
+   static constexpr DXGI_FORMAT kGuestOutputFormat = DXGI_FORMAT_R10G10B10A2_UNORM;
+   static constexpr D3D12_RESOURCE_STATES kGuestOutputInternalState =
+@@ -90,6 +89,7 @@ class D3D12Presenter final : public Presenter {
+   }
+
+   ~D3D12Presenter();
++  [[nodiscard]] Result<GuestFrame> CaptureGuestFrame() override;
+
+   const D3D12Provider& GetProvider() const { return provider_; }
+
+@@ -113,6 +113,9 @@ class D3D12Presenter final : public Presenter {
+   PaintResult DriverPaintAndPresent(bool execute_ui_drawers) override;
+
+  private:
++  struct GuestOutputCapture;
++  std::unique_ptr<GuestOutputCapture> pending_capture_;
++
+   struct GuestOutputPaintRectangleConstants {
+     union {
+       struct {
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_submission_tracker.cpp b/src/gpu/xenos/host/d3d12/d3d12_submission_tracker.cpp
+--- a/src/gpu/xenos/host/d3d12/d3d12_submission_tracker.cpp
++++ b/src/gpu/xenos/host/d3d12/d3d12_submission_tracker.cpp
+@@ -44,7 +44,7 @@ void D3D12SubmissionTracker::Shutdown() {
+   }
+ }
+
+-bool D3D12SubmissionTracker::AwaitSubmissionCompletion(UINT64 submission_index) {
++bool D3D12SubmissionTracker::AwaitSubmissionCompletion(UINT64 submission_index, DWORD timeout_ms) {
+   if (!fence_ || !fence_completion_event_) {
+     return false;
+   }
+@@ -58,7 +58,7 @@ bool D3D12SubmissionTracker::AwaitSubmissionCompletion(UINT64 submission_index)
+     if (FAILED(fence_->SetEventOnCompletion(fence_value, fence_completion_event_))) {
+       return false;
+     }
+-    if (WaitForSingleObject(fence_completion_event_, INFINITE) != WAIT_OBJECT_0) {
++    if (WaitForSingleObject(fence_completion_event_, timeout_ms) != WAIT_OBJECT_0) {
+       return false;
+     }
+   }
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_submission_tracker.h b/src/gpu/xenos/host/d3d12/d3d12_submission_tracker.h
+--- a/src/gpu/xenos/host/d3d12/d3d12_submission_tracker.h
++++ b/src/gpu/xenos/host/d3d12/d3d12_submission_tracker.h
+@@ -55,9 +55,9 @@ class D3D12SubmissionTracker : public rex::NonCopyable {
+    *
+    * @param submission_index Submission to wait for, at most the current submission.
+    */
+-  bool AwaitSubmissionCompletion(UINT64 submission_index);
+-  bool AwaitAllSubmissionsCompletion() {
+-    return AwaitSubmissionCompletion(GetCurrentSubmission() - 1);
++  bool AwaitSubmissionCompletion(UINT64 submission_index, DWORD timeout_ms = INFINITE);
++  bool AwaitAllSubmissionsCompletion(DWORD timeout_ms = INFINITE) {
++    return AwaitSubmissionCompletion(GetCurrentSubmission() - 1, timeout_ms);
+   }
+
+   /**
+diff --git a/src/gpu/xenos/host/presenter.cpp b/src/gpu/xenos/host/presenter.cpp
+--- a/src/gpu/xenos/host/presenter.cpp
++++ b/src/gpu/xenos/host/presenter.cpp
+@@ -12,6 +12,7 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <cctype>
++#include <chrono>
+ #include <utility>
+
+ #include <rex/assert.h>
+@@ -363,11 +364,17 @@ bool Presenter::InitializeCommonSurfaceIndependent() {
+   return true;
+ }
+
++bool Presenter::GetAppliedDither() const {
++  std::lock_guard lock(guest_output_paint_config_mutex_);
++  return guest_output_paint_config_.GetDither();
++}
++
+ std::unique_lock<std::mutex> Presenter::ConsumeGuestOutput(
+     u32& mailbox_index_or_max_if_inactive_out, GuestOutputProperties* properties_out,
+     GuestOutputPaintConfig* paint_config_out) {
+   if (paint_config_out) {
+     std::unique_lock<std::mutex> config_lock(guest_output_paint_config_mutex_);
++    guest_output_paint_config_ = BuildGuestOutputPaintConfig(driver_);
+     *paint_config_out = guest_output_paint_config_;
+   }
+
+@@ -774,6 +781,7 @@ void Presenter::WaitForUITickFromUIThread() {
+   }
+   std::unique_lock<std::mutex> dxgi_ui_tick_lock(dxgi_ui_tick_mutex_);
+   u64 last_vblank_before_wait = dxgi_ui_tick_last_vblank_;
++  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+   while (true) {
+     if (dxgi_ui_tick_force_requested_) {
+       dxgi_ui_tick_force_requested_ = false;
+@@ -787,7 +795,11 @@ void Presenter::WaitForUITickFromUIThread() {
+           std::min(last_vblank_before_wait + static_cast<u64>(1), dxgi_ui_tick_last_vblank_);
+       return;
+     }
+-    dxgi_ui_tick_signal_condition_.wait(dxgi_ui_tick_lock);
++    // Keep the UI responsive if the display stops delivering vblanks.
++    if (dxgi_ui_tick_signal_condition_.wait_until(dxgi_ui_tick_lock, deadline) ==
++        std::cv_status::timeout) {
++      return;
++    }
+   }
+ #endif  // REX_PLATFORM_WIN32
+ }
+@@ -796,6 +808,7 @@ void Presenter::ForceUIThreadPaintTick() {
+ #if REX_PLATFORM_WIN32
+   std::scoped_lock<std::mutex> dxgi_ui_tick_lock(dxgi_ui_tick_mutex_);
+   dxgi_ui_tick_force_requested_ = true;
++  dxgi_ui_tick_signal_condition_.notify_all();
+ #endif  // REX_PLATFORM_WIN32
+ }
+
+diff --git a/src/gpu/xenos/host/presenter.h b/src/gpu/xenos/host/presenter.h
+--- a/src/gpu/xenos/host/presenter.h
++++ b/src/gpu/xenos/host/presenter.h
+@@ -11,6 +11,8 @@
+
+ #pragma once
+
++#include <rex/gpu/graphics_system.h>
++
+ #include <algorithm>
+ #include <array>
+ #include <atomic>
+@@ -100,6 +102,12 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
+     bool& is_8bpc_out_ref_;
+   };
+
++  [[nodiscard]] virtual Result<GuestFrame> CaptureGuestFrame() {
++    return Err<GuestFrame>(ErrorCategory::kRuntime,
++                           "Guest output readback is unavailable for this backend");
++  }
++  bool GetAppliedDither() const;
++
+   class GuestOutputPaintConfig {
+    public:
+     bool GetAllowOverscanCutoff() const { return allow_overscan_cutoff_; }
+@@ -301,6 +309,14 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
+    */
+   virtual void DriverDisconnectPaintingFromSurface() = 0;
+
++  // The guest frontbuffer stores R10G10B10A2. Match its unorm to RGBA8 without dithering.
++  static void ConvertGuestPixel(u32 rgb10, u8* rgba) {
++    for (u32 channel = 0; channel < 3; ++channel) {
++      rgba[channel] = static_cast<u8>((((rgb10 >> (channel * 10)) & 0x3FF) * 255 + 511) / 1023);
++    }
++    rgba[3] = 255;
++  }
++
+   /**
+    * Acquires the ready guest output image for a consumer.
+    *
+@@ -566,7 +582,7 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
+   /** UI thread only. Start of the previous paint, which spaces overlay only paints. */
+   std::chrono::steady_clock::time_point last_ui_thread_paint_start_;
+
+-  std::mutex guest_output_paint_config_mutex_;
++  mutable std::mutex guest_output_paint_config_mutex_;
+   /** Writable by the UI thread, read only for the guest output thread. */
+   GuestOutputPaintConfig guest_output_paint_config_;
+
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
+--- a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
+@@ -104,7 +104,43 @@ bool VulkanPresenter::PaintContext::Submission::Initialize() {
+   return true;
+ }
+
++struct VulkanPresenter::GuestOutputCapture {
++  explicit GuestOutputCapture(const VulkanDevice& gpu_device) : gpu_device(gpu_device) {}
++  ~GuestOutputCapture() {
++    const auto& funcs = gpu_device.GetFunctions();
++    const auto device = gpu_device.GetDevice();
++    if (submitted) {
++      funcs.vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX);
++    }
++    objects::DestroyAndNullHandle(funcs.vkDestroyFence, device, fence);
++    objects::DestroyAndNullHandle(funcs.vkDestroyCommandPool, device, pool);
++    objects::DestroyAndNullHandle(funcs.vkDestroyBuffer, device, buffer);
++    objects::DestroyAndNullHandle(funcs.vkFreeMemory, device, memory);
++  }
++
++  const VulkanDevice& gpu_device;
++  std::shared_ptr<GuestOutputImage> image;
++  VkCommandPool pool = VK_NULL_HANDLE;
++  VkBuffer buffer = VK_NULL_HANDLE;
++  VkDeviceMemory memory = VK_NULL_HANDLE;
++  VkFence fence = VK_NULL_HANDLE;
++  bool submitted = false;
++};
++
++VulkanPresenter::VulkanPresenter(Key, HostGPULossCallback host_gpu_loss_callback,
++                                 const XenosGraphicsDriverBase& driver,
++                                 const VulkanSettings& settings, const VulkanDevice* vulkan_device,
++                                 const UISamplerSet* ui_samplers)
++    : Presenter(std::move(host_gpu_loss_callback), driver), settings_(settings),
++      vulkan_device_(vulkan_device), ui_samplers_(ui_samplers),
++      guest_output_image_refresher_submission_tracker_(vulkan_device),
++      ui_submission_tracker_(vulkan_device), paint_context_(vulkan_device) {
++  REX_ASSERT(vulkan_device != nullptr);
++  REX_ASSERT(ui_samplers != nullptr);
++}
++
+ VulkanPresenter::~VulkanPresenter() {
++  pending_capture_.reset();
+   paint_context_.DestroySwapchainAndVulkanSurface();
+
+   ui_submission_tracker_.Shutdown();
+@@ -141,6 +177,134 @@ VulkanPresenter::~VulkanPresenter() {
+                                 guest_output_paint_image_descriptor_set_layout_);
+ }
+
++Result<GuestFrame> VulkanPresenter::CaptureGuestFrame() {
++  const auto& funcs = vulkan_device_->GetFunctions();
++  const auto device = vulkan_device_->GetDevice();
++  constexpr u64 kTimeoutNs = 1'500'000'000;
++  if (pending_capture_) {
++    const auto status =
++        funcs.vkWaitForFences(device, 1, &pending_capture_->fence, VK_TRUE, kTimeoutNs);
++    if (status != VK_SUCCESS && status != VK_ERROR_DEVICE_LOST) {
++      return Err<GuestFrame>(ErrorCategory::kRuntime,
++                             "The previous guest output copy is still pending");
++    }
++    pending_capture_->submitted = false;
++    pending_capture_.reset();
++  }
++
++  auto capture = std::make_unique<GuestOutputCapture>(*vulkan_device_);
++  {
++    u32 mailbox;
++    auto consumer_lock = ConsumeGuestOutput(mailbox, nullptr, nullptr);
++    if (mailbox != UINT32_MAX) {
++      capture->image = guest_output_images_[mailbox].image;
++    }
++  }
++  if (!capture->image) {
++    return Err<GuestFrame>(ErrorCategory::kRuntime, "No guest output frame is available");
++  }
++
++  const auto extent = capture->image->GetExtent();
++  const size_t pixels = size_t(extent.width) * extent.height;
++  const u32 family = vulkan_device_->GetQueueFamilyGraphicsCompute();
++  VkCommandPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr,
++                                    VK_COMMAND_POOL_CREATE_TRANSIENT_BIT, family};
++  if (!objects::CreateDedicatedAllocationBuffer(
++          vulkan_device_, pixels * sizeof(u32), VK_BUFFER_USAGE_TRANSFER_DST_BIT,
++          objects::MemoryPurpose::kReadback, capture->buffer, capture->memory) ||
++      funcs.vkCreateCommandPool(device, &pool_info, nullptr, &capture->pool) != VK_SUCCESS) {
++    return Err<GuestFrame>(ErrorCategory::kRuntime, "Could not allocate guest output readback");
++  }
++
++  VkCommandBuffer commands;
++  VkCommandBufferAllocateInfo allocation{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr,
++                                         capture->pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
++  VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr,
++                                 VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
++  if (funcs.vkAllocateCommandBuffers(device, &allocation, &commands) != VK_SUCCESS ||
++      funcs.vkBeginCommandBuffer(commands, &begin) != VK_SUCCESS) {
++    return Err<GuestFrame>(ErrorCategory::kRuntime, "Could not begin guest output readback");
++  }
++
++  const VkImage image = capture->image->GetImage();
++  VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
++                               nullptr,
++                               kGuestOutputInternalAccessMask,
++                               VK_ACCESS_TRANSFER_READ_BIT,
++                               kGuestOutputInternalLayout,
++                               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++                               VK_QUEUE_FAMILY_IGNORED,
++                               VK_QUEUE_FAMILY_IGNORED,
++                               image,
++                               {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
++  funcs.vkCmdPipelineBarrier(commands, kGuestOutputInternalStageMask,
++                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1,
++                             &barrier);
++  VkBufferImageCopy region{};
++  region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
++  region.imageExtent = {extent.width, extent.height, 1};
++  funcs.vkCmdCopyImageToBuffer(commands, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++                               capture->buffer, 1, &region);
++  const VkBufferMemoryBarrier host_read{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
++                                        nullptr,
++                                        VK_ACCESS_TRANSFER_WRITE_BIT,
++                                        VK_ACCESS_HOST_READ_BIT,
++                                        VK_QUEUE_FAMILY_IGNORED,
++                                        VK_QUEUE_FAMILY_IGNORED,
++                                        capture->buffer,
++                                        0,
++                                        VK_WHOLE_SIZE};
++  std::swap(barrier.oldLayout, barrier.newLayout);
++  std::swap(barrier.srcAccessMask, barrier.dstAccessMask);
++  funcs.vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT,
++                             VK_PIPELINE_STAGE_HOST_BIT | kGuestOutputInternalStageMask, 0, 0,
++                             nullptr, 1, &host_read, 1, &barrier);
++
++  const VkFenceCreateInfo fence_info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, 0};
++  if (funcs.vkEndCommandBuffer(commands) != VK_SUCCESS ||
++      funcs.vkCreateFence(device, &fence_info, nullptr, &capture->fence) != VK_SUCCESS) {
++    return Err<GuestFrame>(ErrorCategory::kRuntime, "Could not record guest output readback");
++  }
++  VkSubmitInfo submit{};
++  submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
++  submit.commandBufferCount = 1;
++  submit.pCommandBuffers = &commands;
++  {
++    const auto queue = vulkan_device_->AcquireQueue(family, 0);
++    if (funcs.vkQueueSubmit(queue.GetQueue(), 1, &submit, capture->fence) != VK_SUCCESS) {
++      return Err<GuestFrame>(ErrorCategory::kRuntime, "Could not submit guest output readback");
++    }
++  }
++  const auto status = funcs.vkWaitForFences(device, 1, &capture->fence, VK_TRUE, kTimeoutNs);
++  if (status != VK_SUCCESS) {
++    if (status != VK_ERROR_DEVICE_LOST) {
++      capture->submitted = true;
++      pending_capture_ = std::move(capture);
++    }
++    return Err<GuestFrame>(ErrorCategory::kRuntime, "Could not complete guest output readback");
++  }
++
++  GuestFrame frame{extent.width, extent.height, {}};
++  frame.rgba.resize(pixels * 4);
++  void* mapping = nullptr;
++  if (funcs.vkMapMemory(device, capture->memory, 0, VK_WHOLE_SIZE, 0, &mapping) != VK_SUCCESS) {
++    return Err<GuestFrame>(ErrorCategory::kRuntime, "Could not map guest output readback");
++  }
++  const VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, capture->memory,
++                                  0, VK_WHOLE_SIZE};
++  if (funcs.vkInvalidateMappedMemoryRanges(device, 1, &range) != VK_SUCCESS) {
++    funcs.vkUnmapMemory(device, capture->memory);
++    return Err<GuestFrame>(ErrorCategory::kRuntime,
++                           "Could not invalidate guest output readback cache");
++  }
++  const auto* values = static_cast<const u32*>(mapping);
++  for (size_t i = 0; i < pixels; ++i) {
++    ConvertGuestPixel(values[i], frame.rgba.data() + i * 4);
++  }
++  funcs.vkUnmapMemory(device, capture->memory);
++  return frame;
++}
++
+ gpu::Surface::TypeFlags VulkanPresenter::GetSurfaceTypesSupportedByInstance(
+     const VulkanInstance::Extensions& instance_extensions) {
+   if (!instance_extensions.ext_KHR_surface) {
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.h b/src/gpu/xenos/host/vulkan/vulkan_presenter.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_presenter.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.h
+@@ -67,17 +67,7 @@ class VulkanPresenter final : public Presenter {
+  public:
+   explicit VulkanPresenter(Key, HostGPULossCallback host_gpu_loss_callback,
+                            const XenosGraphicsDriverBase& driver, const VulkanSettings& settings,
+-                           const VulkanDevice* vulkan_device, const UISamplerSet* ui_samplers)
+-      : Presenter(std::move(host_gpu_loss_callback), driver),
+-        settings_(settings),
+-        vulkan_device_(vulkan_device),
+-        ui_samplers_(ui_samplers),
+-        guest_output_image_refresher_submission_tracker_(vulkan_device),
+-        ui_submission_tracker_(vulkan_device),
+-        paint_context_(vulkan_device) {
+-    REX_ASSERT(vulkan_device != nullptr);
+-    REX_ASSERT(ui_samplers != nullptr);
+-  }
++                           const VulkanDevice* vulkan_device, const UISamplerSet* ui_samplers);
+
+   /** Maximum number of guest output image versions alive at once. */
+   static constexpr size_t kMaxActiveGuestOutputImageVersions = kGuestOutputMailboxSize;
+@@ -136,6 +126,7 @@ class VulkanPresenter final : public Presenter {
+    * presentation semaphores.
+    */
+   ~VulkanPresenter();
++  [[nodiscard]] Result<GuestFrame> CaptureGuestFrame() override;
+
+   const VulkanDevice* GetVulkanDevice() const { return vulkan_device_; }
+
+@@ -427,5 +418,8 @@ class VulkanPresenter final : public Presenter {
+
+   /** Increases whenever a new guest output image is initialized, as a reused handle may differ. */
+   u64 guest_output_image_next_version_ = 0;
++  struct GuestOutputCapture;
++  std::unique_ptr<GuestOutputCapture> pending_capture_;
++
+   std::array<GuestOutputImageInstance, kGuestOutputMailboxSize> guest_output_images_;
+   VulkanSubmissionTracker guest_output_image_refresher_submission_tracker_;

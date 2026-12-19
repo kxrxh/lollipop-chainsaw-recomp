@@ -23,11 +23,13 @@
 namespace lollipop {
 namespace {
 constexpr size_t description_size = 64;
+// MSAA (bits 46-47), depth, target formats and blending (50-63) come from the draw.
+constexpr uint64_t rov_state_mask = (3ull << 46) | (0x3fffull << 50);
 constexpr size_t max_file_size = 512 * 1024 * 1024;
 constexpr std::array<uint8_t, 8> shader_header{'X', 'E', 'S', 'H', 0x20, 0x20, 0x12, 0x19};
 constexpr std::array<uint8_t, 8> vulkan_shader_header{'X', 'E', 'S', 'H', 0x20, 0x26, 0x10, 0x17};
 constexpr std::array<uint8_t, 12> pipeline_header{'X', 'E', 'P',  'S',  'D',  'X',
-                                                  'R', 'O', 0x20, 0x26, 0x12, 0x07};
+                                                  'R', 'O', 0x20, 0x26, 0x12, 0x08};
 using descriptions = std::map<uint64_t, std::array<uint8_t, description_size>>;
 constexpr uint64_t loading_copy_hash = 0x896985ccfaf3c47aull;
 
@@ -469,7 +471,7 @@ prediction predict(std::span<const std::filesystem::path> files, std::string_vie
   const auto origin = [&](uint64_t hash) {
     return origins.contains(hash) ? origins.at(hash) : hash;
   };
-  using state = std::array<uint8_t, 32>;
+  using state = std::pair<uint64_t, std::array<uint8_t, 32>>;
   using pass = std::tuple<std::string, std::string, std::string>;
   using key = std::tuple<uint64_t, uint64_t, std::string, std::string, std::string>;
   std::map<std::pair<uint64_t, uint64_t>, std::vector<std::array<uint8_t, 64>>> observed;
@@ -521,13 +523,16 @@ prediction predict(std::span<const std::filesystem::path> files, std::string_vie
         if (!learned.emplace(k, p.binding).second)
           continue;
         for (const auto& d : found->second) {
-          if (le64(d, 24) != pixel.pixel_modification ||
+          const auto modification = le64(d, 24);
+          // Legacy records lack draw state. Avoid predicting generic PSOs that cannot match.
+          if (!(modification & rov_state_mask) ||
+              (modification & ~rov_state_mask) != pixel.pixel_modification ||
               le64(d, 8) != (pixel.pixel_modification & 65535) ||
               link_shader_interfaces(vertex, programs.at(le64(d, 0)), pixel).hash != le64(d, 0))
             continue;
-          state s;
-          std::ranges::copy(std::span(d).last<32>(), s.begin());
-          states[{v.type, family, group.factory}].insert(s);
+          std::array<uint8_t, 32> fixed;
+          std::ranges::copy(std::span(d).last<32>(), fixed.begin());
+          states[{v.type, family, group.factory}].emplace(modification & rov_state_mask, fixed);
           seeds[k].insert(p.hash);
           declarations[k].insert(le64(d, 0));
         }
@@ -581,13 +586,13 @@ prediction predict(std::span<const std::filesystem::path> files, std::string_vie
           auto linked = link_shader_interfaces(vertex, programs.at(bound), pixel);
           if (known_pixels.contains(p.hash) && !known_vertices.contains(linked.hash))
             continue;
-          for (const auto& s : state_it->second) {
+          for (const auto& [rov, fixed] : state_it->second) {
             std::vector<uint8_t> encoded;
             append64(encoded, linked.hash);
             append64(encoded, pixel.pixel_modification & 65535);
             append64(encoded, p.hash);
-            append64(encoded, pixel.pixel_modification);
-            encoded.insert(encoded.end(), s.begin(), s.end());
+            append64(encoded, pixel.pixel_modification | rov);
+            encoded.insert(encoded.end(), fixed.begin(), fixed.end());
             std::array<uint8_t, 64> description;
             std::ranges::copy(encoded, description.begin());
             if (known.contains(rex::HashXXH3(description)))
@@ -885,6 +890,11 @@ uint32_t prepare_shader_inventory(const std::filesystem::path& game,
       progress("Rebuilding recorded pipeline cache", 0, 0);
     }
   }
+  // Keep the legacy inventory for its shader relationships. Only specialized pixel
+  // pipelines can match a draw, while vertex-only draws have no ROV state.
+  std::erase_if(pipelines, [](const auto& entry) {
+    return le64(entry.second, 16) && !(le64(entry.second, 24) & rov_state_mask);
+  });
   publish_file(runtime_library, serialize_programs(programs));
   std::vector<uint8_t> data(pipeline_header.begin(), pipeline_header.end());
   for (const auto& [hash, description] : pipelines) {

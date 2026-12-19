@@ -1,5 +1,4 @@
 diff --git a/cmake/rexglue_install.cmake b/cmake/rexglue_install.cmake
-index 51559b3..313fa70 100644
 --- a/cmake/rexglue_install.cmake
 +++ b/cmake/rexglue_install.cmake
 @@ -121,6 +121,11 @@ foreach (_module IN LISTS REXGLUE_RUNTIME_FILE_TARGETS)
@@ -14,48 +13,54 @@ index 51559b3..313fa70 100644
    if (NOT WIN32 AND NOT APPLE)
      string(APPEND REXGLUE_MODULES_CONTENT "${_set} PROPERTY IMPORTED_SONAME_${_config_upper} ")
      string(APPEND REXGLUE_MODULES_CONTENT "\"${_soname}\")${_nl}")
+@@ -172,6 +177,8 @@ install(
+   FILES_MATCHING
+   PATTERN "*.h"
+ )
++install(FILES thirdparty/renderdoc/renderdoc_app.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
++
+ install(FILES thirdparty/imgui/imgui.h thirdparty/imgui/imconfig.h thirdparty/imgui/imgui_internal.h
+               thirdparty/imgui/imstb_rectpack.h thirdparty/imgui/imstb_textedit.h
+               thirdparty/imgui/imstb_truetype.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
 diff --git a/include/rex/kernel/title_runtime.h b/include/rex/kernel/title_runtime.h
-index 5b50ee2..2eb8b9a 100644
 --- a/include/rex/kernel/title_runtime.h
 +++ b/include/rex/kernel/title_runtime.h
-@@ -113,6 +113,9 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
+@@ -126,6 +126,9 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
     */
    [[nodiscard]] Result<void> Launch();
- 
+
 +  /** Attaches the title systems without starting the main guest thread. */
 +  [[nodiscard]] Result<void> AttachForLaunch();
 +
    /**
-    * Ends every guest thread, saves content and frees guest memory. Does nothing when not loaded.
-    * After Launch it must run on the UI thread.
-@@ -179,6 +182,8 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
+    * Ends every guest thread, calls OnTitleUnload of the modules that got OnTitleLaunch, saves
+    * content and frees guest memory. Does nothing when not loaded and when called during an Unload
+@@ -215,6 +218,8 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
     */
-   [[nodiscard]] rex::ScopeGuard OnTitleExit(rex::MoveOnlyFunction<void(TitleExitReason)> callback);
- 
+   [[nodiscard]] rex::ScopeGuard OnTitleStopped(rex::MoveOnlyFunction<void()> callback);
+
 +  FunctionDispatcher& GetFunctionDispatcher() const;
 +
    GuestMemory& GetGuestMemory() const;
- 
+
    kernel::IModuleRegistry& GetModuleRegistry();
 diff --git a/src/app/title_app.cpp b/src/app/title_app.cpp
-index 3a8f50e..dc087f1 100644
 --- a/src/app/title_app.cpp
 +++ b/src/app/title_app.cpp
-@@ -166,6 +166,9 @@ Result<void> TitleApp::LaunchTitle() {
-       title.Unload();
+@@ -264,6 +264,9 @@ Result<void> TitleApp::LaunchTitle() {
+       title.Unload(rex::kernel::TitleUnloadReason::kLaunchFailed);
        return Fail("OnTitleLaunch", hooked.error());
      }
 +    if (IsShutdownRequested()) {
 +      return Ok();
 +    }
      if (auto started = title.Launch(); !started) {
-       title.Unload();
+       title.Unload(rex::kernel::TitleUnloadReason::kLaunchFailed);
        return failure(started.error().message);
 diff --git a/src/base/logger.cpp b/src/base/logger.cpp
-index b9c402d..08e4472 100644
 --- a/src/base/logger.cpp
 +++ b/src/base/logger.cpp
-@@ -743,7 +743,7 @@ Result<void> Logger::State::OpenFile(const std::filesystem::path& log_root,
+@@ -748,7 +748,7 @@ Result<void> Logger::State::OpenFile(const std::filesystem::path& log_root,
    config.enabled = owner.file.Get();
    config.folder = log_root;
    config.name = owner.file_name.Get().empty() ? std::string(app_name) : owner.file_name.Get();
@@ -65,24 +70,23 @@ index b9c402d..08e4472 100644
    }
    config.folder_budget = static_cast<u64>(owner.folder_budget.Get());
 diff --git a/src/kernel/title_runtime.cpp b/src/kernel/title_runtime.cpp
-index 4e1148d..98f316d 100644
 --- a/src/kernel/title_runtime.cpp
 +++ b/src/kernel/title_runtime.cpp
-@@ -73,6 +73,10 @@ TitleState& StateOf(const TitleRuntime& runtime) {
+@@ -76,6 +76,10 @@ TitleState& StateOf(const TitleRuntime& runtime) {
    return *runtime.state_;
  }
- 
+
 +Result<void> TitleRuntime::AttachForLaunch() {
-+  return state_->AttachForLaunch();
++  return state_->Launch(/*attach_only=*/true);
 +}
 +
  Result<void> TitleRuntime::Launch() {
    return state_->Launch();
  }
-@@ -113,6 +117,10 @@ rex::ScopeGuard TitleRuntime::OnTitleExit(rex::MoveOnlyFunction<void(TitleExitRe
-   return state_->OnTitleExit(std::move(callback));
+@@ -120,6 +124,10 @@ rex::ScopeGuard TitleRuntime::OnTitleStopped(rex::MoveOnlyFunction<void()> callb
+   return state_->OnTitleStopped(std::move(callback));
  }
- 
+
 +FunctionDispatcher& TitleRuntime::GetFunctionDispatcher() const {
 +  return *state_->GetFunctionDispatcher();
 +}
@@ -91,47 +95,68 @@ index 4e1148d..98f316d 100644
    return state_->GetGuestMemory();
  }
 diff --git a/src/kernel/title_state.cpp b/src/kernel/title_state.cpp
-index ff132fe..e62493b 100644
 --- a/src/kernel/title_state.cpp
 +++ b/src/kernel/title_state.cpp
-@@ -687,10 +687,13 @@ Result<void> TitleState::Load() {
+@@ -828,15 +828,7 @@ Result<void> TitleState::Load() {
    return Ok();
  }
- 
+
 -Result<void> TitleState::Launch() {
+-  if (launching_ || unloading_.load()) {
+-    return Err(ErrorCategory::kRuntime, "the title is launching or unloading");
+-  }
+-  if (!IsLoaded() || running_) {
+-    return Err(ErrorCategory::kRuntime, "the title is not loaded or is running");
+-  }
+-  launching_ = true;
+-  const ScopeGuard launched_guard([this] { launching_ = false; });
 +Result<void> TitleState::AttachForLaunch() {
-   if (!IsLoaded() || running_) {
-     return Err(ErrorCategory::kRuntime, "the title is not loaded or is running");
-   }
-+  if (attached_) {
-+    return Ok();
-+  }
    const KernelServices* services = GetKernelServices();
    if (!services || !services->controls) {
      return Err(ErrorCategory::kRuntime, "the kernel was given no controls");
-@@ -720,6 +723,11 @@ Result<void> TitleState::Launch() {
-     return attached;
+@@ -878,6 +870,24 @@ Result<void> TitleState::Launch() {
+     title_events_.push_back(receiver);
    }
- 
+
 +  return Ok();
 +}
 +
-+Result<void> TitleState::Launch() {
-+  REX_TRY_VOID(AttachForLaunch());
++Result<void> TitleState::Launch(bool attach_only) {
++  if (launching_ || unloading_.load()) {
++    return Err(ErrorCategory::kRuntime, "the title is launching or unloading");
++  }
++  if (!IsLoaded() || running_) {
++    return Err(ErrorCategory::kRuntime, "the title is not loaded or is running");
++  }
++  launching_ = true;
++  const ScopeGuard launched_guard([this] { launching_ = false; });
++  if (!attached_) {
++    REX_TRY_VOID(AttachForLaunch());
++  }
++  if (attach_only) {
++    return Ok();
++  }
    const X_HANDLE main_thread = PrepareModuleLaunch();
    if (!main_thread) {
-     Unload();
+     Unload(TitleUnloadReason::kLaunchFailed);
 diff --git a/src/kernel/title_state.h b/src/kernel/title_state.h
-index 23e276e..a9f5094 100644
 --- a/src/kernel/title_state.h
 +++ b/src/kernel/title_state.h
-@@ -141,6 +141,9 @@ class TitleState : public ITitleExit,
+@@ -141,7 +141,7 @@ class TitleState : public ITitleExit,
+    *         runtime. An earlier error changes nothing, such as the error of a Launch that runs
+    *         during a Launch or an Unload.
     */
-   [[nodiscard]] Result<void> Launch();
- 
-+  /** Attaches the title systems without starting the main guest thread. */
+-  [[nodiscard]] Result<void> Launch();
++  [[nodiscard]] Result<void> Launch(bool attach_only = false);
+
+   /**
+    * Ends every guest thread, detaches the title, saves content and frees guest memory. Does
+@@ -293,6 +293,8 @@ class TitleState : public ITitleExit,
+    */
+   [[nodiscard]] Result<void> LoadXEXImage(const std::string_view module_path);
+
 +  [[nodiscard]] Result<void> AttachForLaunch();
 +
    /**
-    * Ends every guest thread, detaches the title, saves content and frees guest memory. After
-    * Launch it must run on the UI thread, because detaching the UI system waits for that thread.
+    * Creates the suspended main thread of the loaded executable. The caller resumes it.
+    *

@@ -1,18 +1,4 @@
-diff --git a/cmake/rexglue_install.cmake b/cmake/rexglue_install.cmake
-index b01e26d..51559b3 100644
---- a/cmake/rexglue_install.cmake
-+++ b/cmake/rexglue_install.cmake
-@@ -172,6 +172,8 @@ install(
-   FILES_MATCHING
-   PATTERN "*.h"
- )
-+install(FILES thirdparty/renderdoc/renderdoc_app.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-+
- install(FILES thirdparty/imgui/imgui.h thirdparty/imgui/imconfig.h thirdparty/imgui/imgui_internal.h
-               thirdparty/imgui/imstb_rectpack.h thirdparty/imgui/imstb_textedit.h
-               thirdparty/imgui/imstb_truetype.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
 diff --git a/include/rex/hid/input_system.h b/include/rex/hid/input_system.h
-index 1744025..8a8515e 100644
 --- a/include/rex/hid/input_system.h
 +++ b/include/rex/hid/input_system.h
 @@ -43,7 +43,10 @@ class REX_HID_API InputSettings final : public SettingOwner {
@@ -56,7 +42,6 @@ index 1744025..8a8515e 100644
     * release between two reads is kept. Guide masking and shared_pads follow GetState. While a UI
 diff --git a/include/rex/ui/image_decode.h b/include/rex/ui/image_decode.h
 new file mode 100644
-index 0000000..6b2314c
 --- /dev/null
 +++ b/include/rex/ui/image_decode.h
 @@ -0,0 +1,28 @@
@@ -89,7 +74,6 @@ index 0000000..6b2314c
 +
 +}  // namespace rex::ui
 diff --git a/include/rex/ui/ui_system.h b/include/rex/ui/ui_system.h
-index 9a0d24c..aa31fab 100644
 --- a/include/rex/ui/ui_system.h
 +++ b/include/rex/ui/ui_system.h
 @@ -114,6 +114,7 @@ struct OverlayConfig {
@@ -100,7 +84,16 @@ index 9a0d24c..aa31fab 100644
  };
 
  class REX_UI_API UISettings final : public SettingOwner {
-@@ -153,7 +154,7 @@ class REX_UI_API UISettings final : public SettingOwner {
+@@ -143,6 +144,8 @@ class REX_UI_API UISettings final : public SettingOwner {
+   REX_SETTING(f64, cursor_timeout, 0.0,
+               "Seconds before an idle cursor hides. When 0, the cursor never hides",
+               Range{0.0, 3600.0});
++  REX_SETTING(bool, external_achievement_toasts, false,
++              "An external launcher is showing achievement notifications", kNoSave);
+ };
+
+ /**
+@@ -153,7 +156,7 @@ class REX_UI_API UISettings final : public SettingOwner {
   * Window, ImGui, overlay and dialog calls belong on the UI thread. Calls marked "any thread" are
   * safe everywhere.
   */
@@ -109,7 +102,7 @@ index 9a0d24c..aa31fab 100644
  /** Returns the player's UI settings. */
    virtual UISettings& GetSettings() = 0;
 
-@@ -273,6 +274,9 @@ REX_DECLARE_INTERFACE(IUISystem, 6)
+@@ -273,6 +276,9 @@ REX_DECLARE_INTERFACE(IUISystem, 6)
     */
    virtual void AddDialog(std::unique_ptr<ui::IDialog> dialog) = 0;
 
@@ -119,93 +112,7 @@ index 9a0d24c..aa31fab 100644
    /** Reports whether any dialog or prompt is open. Any thread. */
    virtual bool HasDialogs() const = 0;
 
-diff --git a/src/gpu/graphics_module.cpp b/src/gpu/graphics_module.cpp
-index 290c752..9c01c68 100644
---- a/src/gpu/graphics_module.cpp
-+++ b/src/gpu/graphics_module.cpp
-@@ -94,7 +94,8 @@ Result<void> GraphicsModule::Init() {
-     driver_.reset();
-     return std::unexpected(started.error());
-   }
--  system_->SetOverlayHook([ui](IOverlayRenderer& renderer) { ui->DrawOverlays(renderer); });
-+  system_->SetOverlayHook([ui](IOverlayRenderer& renderer) { ui->DrawOverlays(renderer); },
-+                          [ui] { return ui->NeedsContinuousPaint(); });
-   return Ok();
- }
-
-diff --git a/src/gpu/graphics_state.h b/src/gpu/graphics_state.h
-index ac71d74..beb9dcd 100644
---- a/src/gpu/graphics_state.h
-+++ b/src/gpu/graphics_state.h
-@@ -56,6 +56,7 @@ struct GraphicsSystem::State {
-
-   std::mutex hook_mutex;
-   MoveOnlyFunction<void(IOverlayRenderer&)> overlay_hook;
-+  MoveOnlyFunction<bool()> continuous_paint;
-
-   std::mutex resize_mutex;
-   bool resize_pending = false;
-diff --git a/src/gpu/graphics_system.cpp b/src/gpu/graphics_system.cpp
-index 5e9ea22..e2d7033 100644
---- a/src/gpu/graphics_system.cpp
-+++ b/src/gpu/graphics_system.cpp
-@@ -172,9 +172,11 @@ void GraphicsSystem::DetachTitle() {
-   }
- }
-
--void GraphicsSystem::SetOverlayHook(MoveOnlyFunction<void(IOverlayRenderer&)> hook) {
-+void GraphicsSystem::SetOverlayHook(MoveOnlyFunction<void(IOverlayRenderer&)> hook,
-+                                    MoveOnlyFunction<bool()> continuous_paint) {
-   std::lock_guard lock(state_->hook_mutex);
-   state_->overlay_hook = std::move(hook);
-+  state_->continuous_paint = std::move(continuous_paint);
- }
-
- void GraphicsSystem::OnSurfaceResized(u32 width, u32 height) {
-diff --git a/src/gpu/graphics_system.h b/src/gpu/graphics_system.h
-index e0c17a4..db96357 100644
---- a/src/gpu/graphics_system.h
-+++ b/src/gpu/graphics_system.h
-@@ -65,7 +65,8 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsC
-    *
-    * @param hook Called on the present thread between BeginPresent and EndPresent.
-    */
--  void SetOverlayHook(MoveOnlyFunction<void(IOverlayRenderer&)> hook);
-+  void SetOverlayHook(MoveOnlyFunction<void(IOverlayRenderer&)> hook,
-+                      MoveOnlyFunction<bool()> continuous_paint = {});
-
-   /** Reports whether the driver is a Xenos driver that receives the Vd calls. */
-   bool HasXenos() const;
-diff --git a/src/gpu/present_thread.cpp b/src/gpu/present_thread.cpp
-index f743ad5..e980d1d 100644
---- a/src/gpu/present_thread.cpp
-+++ b/src/gpu/present_thread.cpp
-@@ -19,6 +19,7 @@ namespace rex::gpu {
- namespace {
-
- constexpr u32 kFrameWaitMs = 100;
-+constexpr u32 kOverlayFrameWaitMs = 16;
- constexpr auto kSkipDelay = std::chrono::milliseconds(5);
- constexpr auto kSleepStep = std::chrono::milliseconds(20);
-
-@@ -38,7 +39,14 @@ void SleepUntil(std::chrono::steady_clock::time_point deadline, const std::stop_
- void GraphicsSystem::State::PresentLoop(const std::stop_token& stop) {
-   auto next_present = std::chrono::steady_clock::now();
-   while (!stop.stop_requested()) {
--    const rex::gpu::FrameStatus status = driver->WaitForFrame(kFrameWaitMs);
-+    u32 wait_ms = kFrameWaitMs;
-+    {
-+      std::lock_guard lock(hook_mutex);
-+      if (continuous_paint && continuous_paint()) {
-+        wait_ms = kOverlayFrameWaitMs;
-+      }
-+    }
-+    const rex::gpu::FrameStatus status = driver->WaitForFrame(wait_ms);
-     if (status.new_frame) {
-       CountFrame();
-     }
 diff --git a/src/hid/input_internal.h b/src/hid/input_internal.h
-index 127d06a..2022575 100644
 --- a/src/hid/input_internal.h
 +++ b/src/hid/input_internal.h
 @@ -12,6 +12,7 @@
@@ -244,7 +151,6 @@ index 127d06a..2022575 100644
    std::atomic<bool> pointer_lock_{false};
    mutable std::atomic<u32> listed_mode_{0};
 diff --git a/src/hid/input_system.cpp b/src/hid/input_system.cpp
-index 7619cf3..8114b3b 100644
 --- a/src/hid/input_system.cpp
 +++ b/src/hid/input_system.cpp
 @@ -30,6 +30,28 @@ u32 ButtonBit(MouseButton button) {
@@ -475,7 +381,6 @@ index 7619cf3..8114b3b 100644
 
  bool InputSystem::IsKeyDown(VirtualKey key) const {
 diff --git a/src/hid/input_system.h b/src/hid/input_system.h
-index 0ea2320..6643ed3 100644
 --- a/src/hid/input_system.h
 +++ b/src/hid/input_system.h
 @@ -33,6 +33,11 @@ class InputSystem final : public rex::hid::IInputSystem {
@@ -491,7 +396,6 @@ index 0ea2320..6643ed3 100644
    [[nodiscard]] Result<rex::hid::PadCapabilities> GetCapabilities(u32 user) override;
    [[nodiscard]] Result<void> SetVibration(u32 user, const rex::hid::PadVibration& motors) override;
 diff --git a/src/hid/keyboard_mouse_pad.cpp b/src/hid/keyboard_mouse_pad.cpp
-index e99e59e..a71397f 100644
 --- a/src/hid/keyboard_mouse_pad.cpp
 +++ b/src/hid/keyboard_mouse_pad.cpp
 @@ -10,6 +10,7 @@
@@ -570,7 +474,6 @@ index e99e59e..a71397f 100644
 
  }  // namespace rex::hid::detail
 diff --git a/src/hid/merge.cpp b/src/hid/merge.cpp
-index fb912e0..d2cb40c 100644
 --- a/src/hid/merge.cpp
 +++ b/src/hid/merge.cpp
 @@ -30,17 +30,8 @@ bool PastDeadzone(i16 axis) {
@@ -592,225 +495,7 @@ index fb912e0..d2cb40c 100644
      axis_y = 0;
    }
  }
-diff --git a/src/ui/overlay/bind_table.cpp b/src/ui/overlay/bind_table.cpp
-index 52190d2..0a250c8 100644
---- a/src/ui/overlay/bind_table.cpp
-+++ b/src/ui/overlay/bind_table.cpp
-@@ -80,7 +80,7 @@ void BindTable::RemoveFromRegistry(Entry& entry) {
- }
-
- void BindTable::Register(std::string_view name, KeyChord default_key, std::string_view description,
--                         rex::MoveOnlyFunction<void()> callback) {
-+                         rex::MoveOnlyFunction<void()> callback, bool global_hotkey) {
-   Entry* entry = nullptr;
-   {
-     std::lock_guard lock(mutex_);
-@@ -90,6 +90,7 @@ void BindTable::Register(std::string_view name, KeyChord default_key, std::strin
-     entry->description = std::string(description);
-     entry->callback = std::make_shared<rex::MoveOnlyFunction<void()>>(std::move(callback));
-     entry->chord = default_key;
-+    entry->global_hotkey = global_hotkey;
-     entry->owner = std::make_unique<BindOwner>(
-         entry->setting_name, input_ ? input_->FormatKeyChord(default_key) : std::string(),
-         entry->description);
-@@ -112,12 +113,16 @@ void BindTable::Unregister(std::string_view name) {
-   entries_.erase(std::ranges::find(entries_, name, &Entry::name));
- }
-
--bool BindTable::Process(const InputEvent& e) {
-+bool BindTable::Process(const InputEvent& e, bool global_only) {
-+  if (e.repeat) {
-+    return false;
-+  }
-   std::shared_ptr<rex::MoveOnlyFunction<void()>> callback;
-   {
-     std::lock_guard lock(mutex_);
-     for (const Entry& entry : entries_) {
--      if (entry.callback && entry.chord.key != VirtualKey::kNone && entry.chord.key == e.key &&
-+      if (entry.callback && (!global_only || entry.global_hotkey) &&
-+          entry.chord.key != VirtualKey::kNone && entry.chord.key == e.key &&
-           ChordModifiersMatch(entry.chord, e.modifiers)) {
-         callback = entry.callback;
-         break;
-diff --git a/src/ui/overlay/bind_table.h b/src/ui/overlay/bind_table.h
-index c11903a..fc9ad03 100644
---- a/src/ui/overlay/bind_table.h
-+++ b/src/ui/overlay/bind_table.h
-@@ -39,9 +39,9 @@ class BindTable : public NonCopyable {
-    */
-   void SetInput(const hid::IInputSystem* input);
-   void Register(std::string_view name, KeyChord default_key, std::string_view description,
--                rex::MoveOnlyFunction<void()> callback);
-+                rex::MoveOnlyFunction<void()> callback, bool global_hotkey = false);
-   void Unregister(std::string_view name);
--  bool Process(const InputEvent& e);
-+  bool Process(const InputEvent& e, bool global_only = false);
-
-  private:
-   class BindOwner final : public SettingOwner {
-@@ -61,6 +61,7 @@ class BindTable : public NonCopyable {
-     KeyChord chord;
-     std::shared_ptr<rex::MoveOnlyFunction<void()>> callback;
-     bool added = false;
-+    bool global_hotkey = false;
-   };
-
-   void AddToRegistry(Entry& entry);
-diff --git a/src/ui/overlay/debug_overlay.h b/src/ui/overlay/debug_overlay.h
-index 9d253e3..869b686 100644
---- a/src/ui/overlay/debug_overlay.h
-+++ b/src/ui/overlay/debug_overlay.h
-@@ -25,6 +25,7 @@ class DebugOverlayDialog : public DialogBase {
-   ~DebugOverlayDialog();
-
-   bool Draw(ImGuiIO& io) override;
-+  bool NeedsContinuousPaint() const override { return false; }
-
-  private:
-   const ModuleOverlayContext& context_;
-diff --git a/src/ui/overlay/image_decode.h b/src/ui/overlay/image_decode.h
-index 96e52b0..a3774f3 100644
---- a/src/ui/overlay/image_decode.h
-+++ b/src/ui/overlay/image_decode.h
-@@ -1,28 +1,2 @@
--/**
-- * @file        ui/overlay/image_decode.h
-- *
-- * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
-- *              All rights reserved.
-- *
-- * @license     BSD 3-Clause License
-- *              See LICENSE file in the project root for full license text.
-- */
- #pragma once
--#include <cstdint>
--#include <vector>
--
--#include <rex/platform.h>
--#include <rex/types.h>
--
--namespace rex::ui {
--
--/**
-- * Decodes a PNG to tightly packed R8G8B8A8 pixels.
-- *
-- * @param out_width Receives the width in pixels on success.
-- * @param out_height Receives the height in pixels on success.
-- * @return width * height * 4 bytes on success, an empty vector on failure.
-- */
--std::vector<u8> DecodeImageRGBA(const u8* data, size_t size, int& out_width, int& out_height);
--
--}  // namespace rex::ui
-+#include <rex/ui/image_decode.h>
-diff --git a/src/ui/overlay/overlay_registry.cpp b/src/ui/overlay/overlay_registry.cpp
-index cdafc26..95b45b3 100644
---- a/src/ui/overlay/overlay_registry.cpp
-+++ b/src/ui/overlay/overlay_registry.cpp
-@@ -86,7 +86,7 @@ Result<void> OverlayRegistry::Add(std::span<const OverlayConfig> table) {
-     if (config.default_key.key != VirtualKey::kNone) {
-       binds_.Register(entry.name, config.default_key,
-                       std::format("Toggle the {} overlay", entry.name),
--                      [this, name = entry.name] { Toggle(name); });
-+                      [this, name = entry.name] { Toggle(name); }, config.global_hotkey);
-       entry.bound = true;
-     }
-     entries_.push_back(std::move(entry));
-diff --git a/src/ui/ui_event.cpp b/src/ui/ui_event.cpp
-index ce603de..18341a3 100644
---- a/src/ui/ui_event.cpp
-+++ b/src/ui/ui_event.cpp
-@@ -25,7 +25,7 @@ bool UISystem::State::IsCaptureActive() const {
-   if (!focused.load()) {
-     return false;
-   }
--  if (!overlays || !overlays->IsAnyVisible()) {
-+  if (!imgui || dialog_count.load(std::memory_order_relaxed) == 0) {
-     return true;
-   }
-   return !imgui->GetInputCapture().WantsMouse();
-@@ -90,7 +90,13 @@ bool UISystem::State::IsHeldByOverlay(const InputEvent& event) const {
-
- void UISystem::State::OnInputEvent(InputEvent& event) {
-   using Type = InputEvent::Type;
--  if (!IsHeldByOverlay(event)) {
-+  const bool captured = IsHeldByOverlay(event);
-+  if (input && captured &&
-+      ((event.type == Type::kKeyDown && !event.repeat) || event.type == Type::kButtonDown ||
-+       (event.type == Type::kMotion && (event.dx != 0.0f || event.dy != 0.0f)))) {
-+    input->NotifyKeyboardActivity();
-+  }
-+  if (!captured) {
-     std::lock_guard delivery(delivery_mutex);
-     std::vector<rex::ui::IUIEventListener*> snapshot;
-     {
-@@ -110,6 +116,9 @@ void UISystem::State::OnInputEvent(InputEvent& event) {
-       }
-     }
-   }
-+  if (event.type == Type::kKeyDown && !event.handled) {
-+    event.handled = binds.Process(event, /*global_only=*/true);
-+  }
-   if (imgui) {
-     imgui->HandleEvent(event);
-   }
-diff --git a/src/ui/ui_state.h b/src/ui/ui_state.h
-index c79607c..66c4fa2 100644
---- a/src/ui/ui_state.h
-+++ b/src/ui/ui_state.h
-@@ -84,6 +84,7 @@ struct UISystem::State {
-   std::atomic<bool> stopping{false};
-   std::atomic<bool> stopped{false};
-   std::atomic<bool> quit{false};
-+  std::atomic<bool> continuous_paint{false};
-   std::atomic<u32> dialog_count{0};
-   std::atomic<u32> overlay_visible_count{0};
-
-diff --git a/src/ui/ui_system.cpp b/src/ui/ui_system.cpp
-index 1f010d0..926c985 100644
---- a/src/ui/ui_system.cpp
-+++ b/src/ui/ui_system.cpp
-@@ -403,6 +403,7 @@ void UISystem::State::CloseWindow() {
-   }
-   imgui.reset();
-   overlay_visible_count = 0;
-+  continuous_paint.store(false, std::memory_order_relaxed);
-   window_open = false;
-   driver->CloseUIWindow();
- }
-@@ -520,6 +521,11 @@ void UISystem::AddDialog(std::unique_ptr<ui::IDialog> dialog) {
-   }
- }
-
-+bool UISystem::NeedsContinuousPaint() const {
-+  return state_->dialog_count.load(std::memory_order_relaxed) != 0 &&
-+         state_->continuous_paint.load(std::memory_order_relaxed);
-+}
-+
- bool UISystem::HasDialogs() const {
-   return state_->dialog_count.load(std::memory_order_relaxed) != 0;
- }
-@@ -542,6 +548,7 @@ void UISystem::DrawOverlays(IOverlayRenderer& renderer) {
-     }
-     s.imgui->SetDisplay(s.window_width, s.window_height, s.content_scale);
-     data = s.imgui->BuildFrame();
-+    s.continuous_paint.store(s.imgui->NeedsContinuousPaint(), std::memory_order_relaxed);
-     s.SyncOverlayBlock();
-   });
-   if (data) {
-diff --git a/src/ui/ui_system.h b/src/ui/ui_system.h
-index 15a73d4..b72c20a 100644
---- a/src/ui/ui_system.h
-+++ b/src/ui/ui_system.h
-@@ -76,6 +76,7 @@ class UISystem final : public rex::ui::IUISystem, public IUIControl, public IUIT
-   bool IsExclusiveInputActive() const override;
-   [[nodiscard]] ScopeGuard AddDialog(ui::IDialog& dialog) override;
-   void AddDialog(std::unique_ptr<ui::IDialog> dialog) override;
-+  bool NeedsContinuousPaint() const override;
-   bool HasDialogs() const override;
-   void DrawOverlays(IOverlayRenderer& renderer) override;
-   void ShowMessage(MessageType type, std::string_view heading, std::string_view body) override;
 diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver.cpp
-index 1f85181..cece3a9 100644
 --- a/src/hid/sdl3/sdl3_input_driver.cpp
 +++ b/src/hid/sdl3/sdl3_input_driver.cpp
 @@ -172,6 +172,7 @@ struct SDL3InputDriver::State {
@@ -910,3 +595,220 @@ index 1f85181..cece3a9 100644
    auto guard = state_->DrainAndLock();
    const State::Controller* controller = state_->FindByID(id);
    if (!controller) {
+diff --git a/src/ui/overlay/bind_table.cpp b/src/ui/overlay/bind_table.cpp
+--- a/src/ui/overlay/bind_table.cpp
++++ b/src/ui/overlay/bind_table.cpp
+@@ -80,7 +80,7 @@ void BindTable::RemoveFromRegistry(Entry& entry) {
+ }
+
+ void BindTable::Register(std::string_view name, KeyChord default_key, std::string_view description,
+-                         rex::MoveOnlyFunction<void()> callback) {
++                         rex::MoveOnlyFunction<void()> callback, bool global_hotkey) {
+   Entry* entry = nullptr;
+   {
+     std::lock_guard lock(mutex_);
+@@ -90,6 +90,7 @@ void BindTable::Register(std::string_view name, KeyChord default_key, std::strin
+     entry->description = std::string(description);
+     entry->callback = std::make_shared<rex::MoveOnlyFunction<void()>>(std::move(callback));
+     entry->chord = default_key;
++    entry->global_hotkey = global_hotkey;
+     entry->owner = std::make_unique<BindOwner>(
+         entry->setting_name, input_ ? input_->FormatKeyChord(default_key) : std::string(),
+         entry->description);
+@@ -112,12 +113,16 @@ void BindTable::Unregister(std::string_view name) {
+   entries_.erase(std::ranges::find(entries_, name, &Entry::name));
+ }
+
+-bool BindTable::Process(const InputEvent& e) {
++bool BindTable::Process(const InputEvent& e, bool global_only) {
++  if (e.repeat) {
++    return false;
++  }
+   std::shared_ptr<rex::MoveOnlyFunction<void()>> callback;
+   {
+     std::lock_guard lock(mutex_);
+     for (const Entry& entry : entries_) {
+-      if (entry.callback && entry.chord.key != VirtualKey::kNone && entry.chord.key == e.key &&
++      if (entry.callback && (!global_only || entry.global_hotkey) &&
++          entry.chord.key != VirtualKey::kNone && entry.chord.key == e.key &&
+           ChordModifiersMatch(entry.chord, e.modifiers)) {
+         callback = entry.callback;
+         break;
+diff --git a/src/ui/overlay/bind_table.h b/src/ui/overlay/bind_table.h
+--- a/src/ui/overlay/bind_table.h
++++ b/src/ui/overlay/bind_table.h
+@@ -39,9 +39,9 @@ class BindTable : public NonCopyable {
+    */
+   void SetInput(const hid::IInputSystem* input);
+   void Register(std::string_view name, KeyChord default_key, std::string_view description,
+-                rex::MoveOnlyFunction<void()> callback);
++                rex::MoveOnlyFunction<void()> callback, bool global_hotkey = false);
+   void Unregister(std::string_view name);
+-  bool Process(const InputEvent& e);
++  bool Process(const InputEvent& e, bool global_only = false);
+
+  private:
+   class BindOwner final : public SettingOwner {
+@@ -61,6 +61,7 @@ class BindTable : public NonCopyable {
+     KeyChord chord;
+     std::shared_ptr<rex::MoveOnlyFunction<void()>> callback;
+     bool added = false;
++    bool global_hotkey = false;
+   };
+
+   void AddToRegistry(Entry& entry);
+diff --git a/src/ui/overlay/debug_overlay.h b/src/ui/overlay/debug_overlay.h
+--- a/src/ui/overlay/debug_overlay.h
++++ b/src/ui/overlay/debug_overlay.h
+@@ -25,6 +25,7 @@ class DebugOverlayDialog : public DialogBase {
+   ~DebugOverlayDialog();
+
+   bool Draw(ImGuiIO& io) override;
++  bool NeedsContinuousPaint() const override { return false; }
+
+  private:
+   const ModuleOverlayContext& context_;
+diff --git a/src/ui/overlay/image_decode.h b/src/ui/overlay/image_decode.h
+--- a/src/ui/overlay/image_decode.h
++++ b/src/ui/overlay/image_decode.h
+@@ -1,28 +1,2 @@
+-/**
+- * @file        ui/overlay/image_decode.h
+- *
+- * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
+- *              All rights reserved.
+- *
+- * @license     BSD 3-Clause License
+- *              See LICENSE file in the project root for full license text.
+- */
+ #pragma once
+-#include <cstdint>
+-#include <vector>
+-
+-#include <rex/platform.h>
+-#include <rex/types.h>
+-
+-namespace rex::ui {
+-
+-/**
+- * Decodes a PNG to tightly packed R8G8B8A8 pixels.
+- *
+- * @param out_width Receives the width in pixels on success.
+- * @param out_height Receives the height in pixels on success.
+- * @return width * height * 4 bytes on success, an empty vector on failure.
+- */
+-std::vector<u8> DecodeImageRGBA(const u8* data, size_t size, int& out_width, int& out_height);
+-
+-}  // namespace rex::ui
++#include <rex/ui/image_decode.h>
+diff --git a/src/ui/overlay/overlay_registry.cpp b/src/ui/overlay/overlay_registry.cpp
+--- a/src/ui/overlay/overlay_registry.cpp
++++ b/src/ui/overlay/overlay_registry.cpp
+@@ -86,7 +86,7 @@ Result<void> OverlayRegistry::Add(std::span<const OverlayConfig> table) {
+     if (config.default_key.key != VirtualKey::kNone) {
+       binds_.Register(entry.name, config.default_key,
+                       std::format("Toggle the {} overlay", entry.name),
+-                      [this, name = entry.name] { Toggle(name); });
++                      [this, name = entry.name] { Toggle(name); }, config.global_hotkey);
+       entry.bound = true;
+     }
+     entries_.push_back(std::move(entry));
+diff --git a/src/ui/ui_event.cpp b/src/ui/ui_event.cpp
+--- a/src/ui/ui_event.cpp
++++ b/src/ui/ui_event.cpp
+@@ -25,7 +25,7 @@ bool UISystem::State::IsCaptureActive() const {
+   if (!focused.load()) {
+     return false;
+   }
+-  if (!overlays || !overlays->IsAnyVisible()) {
++  if (!imgui || dialog_count.load(std::memory_order_relaxed) == 0) {
+     return true;
+   }
+   return !imgui->GetInputCapture().WantsMouse();
+@@ -90,7 +90,13 @@ bool UISystem::State::IsHeldByOverlay(const InputEvent& event) const {
+
+ void UISystem::State::OnInputEvent(InputEvent& event) {
+   using Type = InputEvent::Type;
+-  if (!IsHeldByOverlay(event)) {
++  const bool captured = IsHeldByOverlay(event);
++  if (input && captured &&
++      ((event.type == Type::kKeyDown && !event.repeat) || event.type == Type::kButtonDown ||
++       (event.type == Type::kMotion && (event.dx != 0.0f || event.dy != 0.0f)))) {
++    input->NotifyKeyboardActivity();
++  }
++  if (!captured) {
+     std::lock_guard delivery(delivery_mutex);
+     std::vector<rex::ui::IUIEventListener*> snapshot;
+     {
+@@ -110,6 +116,9 @@ void UISystem::State::OnInputEvent(InputEvent& event) {
+       }
+     }
+   }
++  if (event.type == Type::kKeyDown && !event.handled) {
++    event.handled = binds.Process(event, /*global_only=*/true);
++  }
+   if (imgui) {
+     imgui->HandleEvent(event);
+   }
+@@ -334,7 +343,7 @@ void UISystem::State::CreateToast() {
+   imgui->AddDialog(*toast);
+   toast_listener = achievements->OnAchievementUnlocked([this](const Achievement& achievement) {
+     std::lock_guard callback_lock(toast_mutex);
+-    if (toast) {
++    if (toast && !owner.GetSettings().external_achievement_toasts.Get()) {
+       toast->Push(achievement);
+     }
+   });
+diff --git a/src/ui/ui_state.h b/src/ui/ui_state.h
+--- a/src/ui/ui_state.h
++++ b/src/ui/ui_state.h
+@@ -97,6 +97,7 @@ struct UISystem::State {
+   std::atomic<bool> title_stopping{false};
+   std::atomic<bool> stopped{false};
+   std::atomic<bool> quit{false};
++  std::atomic<bool> continuous_paint{false};
+   std::atomic<u32> dialog_count{0};
+   std::atomic<u32> overlay_visible_count{0};
+
+diff --git a/src/ui/ui_system.cpp b/src/ui/ui_system.cpp
+--- a/src/ui/ui_system.cpp
++++ b/src/ui/ui_system.cpp
+@@ -415,6 +415,7 @@ void UISystem::State::CloseWindow() {
+   }
+   imgui.reset();
+   overlay_visible_count = 0;
++  continuous_paint.store(false, std::memory_order_relaxed);
+   window_open = false;
+   driver->CloseUIWindow();
+ }
+@@ -532,6 +533,11 @@ void UISystem::AddDialog(std::unique_ptr<ui::IDialog> dialog) {
+   }
+ }
+
++bool UISystem::NeedsContinuousPaint() const {
++  return state_->dialog_count.load(std::memory_order_relaxed) != 0 &&
++         state_->continuous_paint.load(std::memory_order_relaxed);
++}
++
+ bool UISystem::HasDialogs() const {
+   return state_->dialog_count.load(std::memory_order_relaxed) != 0;
+ }
+@@ -556,6 +562,7 @@ void UISystem::DrawOverlays(IOverlayRenderer& renderer) {
+         }
+         s.imgui->SetDisplay(s.window_width, s.window_height, s.content_scale);
+         data = s.imgui->BuildFrame();
++        s.continuous_paint.store(s.imgui->NeedsContinuousPaint(), std::memory_order_relaxed);
+         s.SyncOverlayBlock();
+       },
+       &s.title_stopping);
+diff --git a/src/ui/ui_system.h b/src/ui/ui_system.h
+--- a/src/ui/ui_system.h
++++ b/src/ui/ui_system.h
+@@ -76,6 +76,7 @@ class UISystem final : public rex::ui::IUISystem, public IUIControl, public IUIT
+   bool IsExclusiveInputActive() const override;
+   [[nodiscard]] ScopeGuard AddDialog(ui::IDialog& dialog) override;
+   void AddDialog(std::unique_ptr<ui::IDialog> dialog) override;
++  bool NeedsContinuousPaint() const override;
+   bool HasDialogs() const override;
+   void DrawOverlays(IOverlayRenderer& renderer) override;
+   void ShowMessage(MessageType type, std::string_view heading, std::string_view body) override;

@@ -1,0 +1,126 @@
+diff --git a/include/rex/filesystem/xmem_lzx.h b/include/rex/filesystem/xmem_lzx.h
+new file mode 100644
+--- /dev/null
++++ b/include/rex/filesystem/xmem_lzx.h
+@@ -0,0 +1,23 @@
++#pragma once
++
++#include <span>
++
++#include <rex/platform.h>
++#include <rex/types.h>
++
++#if REX_PLATFORM_WIN32
++#if defined(REX_BUILDING_FILESYSTEM)
++#define REX_FILESYSTEM_API __declspec(dllexport)
++#else
++#define REX_FILESYSTEM_API __declspec(dllimport)
++#endif
++#else
++#define REX_FILESYSTEM_API __attribute__((visibility("default")))
++#endif
++
++namespace rex::filesystem {
++
++REX_FILESYSTEM_API int LZXDecompressXMem(std::span<const u8> input, std::span<u8> output,
++                                         u32 window_size);
++
++} // namespace rex::filesystem
+diff --git a/src/filesystem/CMakeLists.txt b/src/filesystem/CMakeLists.txt
+--- a/src/filesystem/CMakeLists.txt
++++ b/src/filesystem/CMakeLists.txt
+@@ -32,6 +32,7 @@ set_target_properties(
+ target_include_directories(
+   rexfilesystem-objects PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/thirdparty
+ )
++target_compile_definitions(rexfilesystem-objects PRIVATE REX_BUILDING_FILESYSTEM)
+ rex_target_pch(rexfilesystem-objects)
+ target_link_libraries(
+   rexfilesystem-objects
+diff --git a/src/filesystem/lzx.cpp b/src/filesystem/lzx.cpp
+--- a/src/filesystem/lzx.cpp
++++ b/src/filesystem/lzx.cpp
+@@ -9,6 +9,8 @@
+  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+  */
+
++#include <rex/filesystem/xmem_lzx.h>
++
+ #include "lzx.h"
+
+ #include <algorithm>
+@@ -77,8 +79,8 @@ void CopyBytes(void* src, void* dest, size_t chars) {
+
+ }  // namespace
+
+-int LZXDecompress(std::span<const u8> input, std::span<u8> output, u32 window_size,
+-                  std::span<const u8> window_data) {
++static int LZXDecompressImpl(std::span<const u8> input, std::span<u8> output, u32 window_size,
++                             std::span<const u8> window_data, bool xmem) {
+   if (!std::has_single_bit(window_size) || window_data.size() > window_size) {
+     return 1;
+   }
+@@ -99,6 +101,7 @@ int LZXDecompress(std::span<const u8> input, std::span<u8> output, u32 window_si
+                                   reinterpret_cast<mspack_file*>(dest), window_bits, 0, 0x8000,
+                                   static_cast<off_t>(output.size()), 0);
+     if (lzxd) {
++      lzxd->is_xmem = xmem;
+       if (!window_data.empty()) {
+         const size_t padding = window_size - window_data.size();
+         std::memset(&lzxd->window[0], 0, padding);
+@@ -114,6 +117,11 @@ int LZXDecompress(std::span<const u8> input, std::span<u8> output, u32 window_si
+   return result;
+ }
+
++int LZXDecompress(std::span<const u8> input, std::span<u8> output, u32 window_size,
++                  std::span<const u8> window_data) {
++  return LZXDecompressImpl(input, output, window_size, window_data, false);
++}
++
+ int LZXApplyDelta(std::span<const u8> patch, u32 window_size, std::span<u8> image) {
+   constexpr size_t kPatchHeaderSize = 12;
+   size_t offset = 0;
+@@ -160,3 +168,12 @@ int LZXApplyDelta(std::span<const u8> patch, u32 window_size, std::span<u8> imag
+ }
+
+ }  // namespace rex::filesystem::detail
++
++namespace rex::filesystem {
++
++int LZXDecompressXMem(std::span<const u8> input, std::span<u8> output, u32 window_size) {
++  const int result = detail::LZXDecompressImpl(input, output, window_size, {}, true);
++  return result ? detail::LZXDecompress(input, output, window_size, {}) : 0;
++}
++
++} // namespace rex::filesystem
+diff --git a/thirdparty/libmspack/libmspack/mspack/lzx.h b/thirdparty/libmspack/libmspack/mspack/lzx.h
+--- a/thirdparty/libmspack/libmspack/mspack/lzx.h
++++ b/thirdparty/libmspack/libmspack/mspack/lzx.h
+@@ -73,6 +73,7 @@ struct lzxd_stream {
+   unsigned char  header_read;     /* have we started decoding at all yet?    */
+   unsigned char  input_end;       /* have we reached the end of input?       */
+   unsigned char  is_delta;        /* does stream follow LZX DELTA spec?      */
++  unsigned char  is_xmem;         /* XMem omits odd uncompressed-block padding */
+
+   int error;
+
+diff --git a/thirdparty/libmspack/libmspack/mspack/lzxd.c b/thirdparty/libmspack/libmspack/mspack/lzxd.c
+--- a/thirdparty/libmspack/libmspack/mspack/lzxd.c
++++ b/thirdparty/libmspack/libmspack/mspack/lzxd.c
+@@ -338,6 +338,7 @@ struct lzxd_stream *lzxd_init(struct mspack_system *system,
+   lzx->error           = MSPACK_ERR_OK;
+   lzx->num_offsets     = position_slots[window_bits - 15] << 3;
+   lzx->is_delta        = is_delta;
++  lzx->is_xmem         = 0;
+
+   lzx->o_ptr = lzx->o_end = &lzx->e8_buf[0];
+   lzxd_reset_state(lzx);
+@@ -467,7 +468,7 @@ int lzxd_decompress(struct lzxd_stream *lzx, off_t out_bytes) {
+       if (lzx->block_remaining == 0) {
+         /* realign if previous block was an odd-sized UNCOMPRESSED block */
+         if ((lzx->block_type == LZX_BLOCKTYPE_UNCOMPRESSED) &&
+-            (lzx->block_length & 1))
++            (lzx->block_length & 1) && !lzx->is_xmem)
+         {
+           READ_IF_NEEDED;
+           i_ptr++;

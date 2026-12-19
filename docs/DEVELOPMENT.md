@@ -79,15 +79,26 @@ python tools.py run --user-directory out/test-user --cache-directory out/test-ca
 Review `out/pipelines.txt` before updating `assets/shaders/pipelines.txt`.
 Verify the result with a fresh cache and normal rendering.
 
+ReXGlue 0.15 includes the sample count, depth, render target formats and
+blending in D3D12 ROV pipeline keys. The game rebuilds older pipeline caches
+on launch. The bundled inventory groups recorded keys separately from modes
+inferred from similar draws. Prefer a recording when replacing an inferred
+mode. Entries without a known mode preserve shader relationships and skip
+precompilation until a matching draw is recorded.
+
 ## Frame timing
 
 ```sh
-python tools.py run --user-directory out/test-user --cache-directory out/test-cache -- --lollipop.perf_log_csv=out/frames.csv
+python tools.py run --user-directory out/test-user --cache-directory out/test-cache -- --perf.counters_csv=out/frames.csv
 python tools.py frames out/frames.csv --target-fps 60
 ```
 
 [The report](../scripts/frames.py) defaults to the last 600 guest swap intervals.
 Use `--start-host-us` and `--end-host-us` to exclude loading and captures.
+
+ReXGlue writes the run settings to `out/frames.csv.info`. The previous
+`--lollipop.perf_log_csv` flag still works. The frame report accepts both the
+SDK's `gpu_wait_us` and the older `command_buffer_wait_us` column.
 
 On D3D12, `copy_export_cpu_mirrors` counts draws that avoid readback.
 Use `memexport_readbacks`, `memexport_readback_bytes` and `memexport_sync_us`

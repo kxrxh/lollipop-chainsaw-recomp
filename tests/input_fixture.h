@@ -137,17 +137,10 @@ private:
 
   static std::unique_ptr<rex::IDriver> create_window() { return std::make_unique<test_window>(); }
 
-  class pad_module final : public rex::IModule, public rex::IDriverModule {
+  class pad_module final : public rex::Module, public rex::IDriverModule {
   public:
-    REX_MODULE_SERVES(rex::IDriverModule)
-    std::string_view GetName() const override { return "test_pad"; }
-    rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
-    void Disconnect() override {}
-    rex::Result<void> Init() override { return {}; }
-    void Shutdown() override {}
-    rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
-      return rex::FindModuleInterface<rex::IDriverModule>(*this, name, version);
-    }
+    REX_MODULE_NAME("test_pad")
+    REX_SERVES(rex::IDriverModule)
     std::span<const rex::DriverRegistration> GetDrivers() const override {
       static constexpr rex::DriverRegistration registrations[] = {
           {rex::DriverType::kInput, "test-pad", {}, &create_pad},

@@ -12,7 +12,10 @@
 #endif
 
 #include <rex/gpu/graphics_system.h>
+#include <rex/init.h>
 #include <rex/path_settings.h>
+#include <rex/platform/perf.h>
+#include <rex/string/text.h>
 
 #include "settings/runtime_settings.h"
 
@@ -66,6 +69,29 @@ int main(int argc, char** argv) try {
     check(bool(file), "Open the saved profile");
     return std::string(std::istreambuf_iterator<char>(file), {});
   };
+  if (mode == "--frame-log" || mode == "--frame-log-env") {
+    lollipop::settings::register_settings();
+    const auto csv = rex::string::PathToUTF8(path);
+    std::filesystem::create_directories(path.parent_path());
+    check(bool(std::ofstream(path)), "Clear the previous frame log");
+    if (mode == "--frame-log")
+      check(bool(REX_SETTINGS().SetText(SettingLayer::kCommandLine, "lollipop.perf_log_csv", csv)),
+            "Set the legacy frame log flag");
+    check(bool(rex::Init({})), "Initialize the SDK with frame logging enabled");
+    const auto* counters = lollipop::settings::GetFlagInfo("perf.counters_csv");
+    const bool aliases = counters && counters == lollipop::settings::GetFlagInfo("perf_log_csv") &&
+                         counters == lollipop::settings::GetFlagInfo("lollipop_perf_log_csv");
+    rex::platform::SetCounter(rex::platform::CounterID::kFrameTimeUs, 16667);
+    rex::platform::Profiler::EndFrame();
+    rex::Shutdown();
+    check(aliases, "Legacy frame log flags select the SDK counter file used by prompt profiling");
+    std::ifstream log(path);
+    std::string header, row;
+    check(std::getline(log, header) && header.starts_with("frame_index,frame_time_us,") &&
+              std::getline(log, row) && row.starts_with("0,16667,"),
+          "Record a frame through the SDK in release builds at a Unicode path");
+    return 0;
+  }
   lollipop::testing::settings_fixture fixture;
   fixture.add("async_shader_compilation", "true");
   fixture.add("render_target_path_d3d12", "");

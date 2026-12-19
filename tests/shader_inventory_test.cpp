@@ -145,6 +145,10 @@ int main(int argc, char** argv) try {
   check(lollipop::scan_shader_containers(serialized).size() == 1,
         "Extract individually compressed Unreal shaders");
   const auto valid_library = library(programs[0].code);
+  const auto root = std::filesystem::path(argv[1]) /
+                    std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+  check(std::filesystem::create_directories(root), "Create an isolated shader fixture");
+  const std::string header = "lollipop-pipelines-v1 d3d12-rov 20261208\n";
   {
     auto pixel = raw;
     be32(pixel, 0, 0x102a1100);
@@ -181,6 +185,42 @@ int main(int argc, char** argv) try {
               metadata.groups[0].shaders[0].type == type &&
               metadata.interfaces.begin()->second.pixel_modification == (uint64_t(15) << 32 | 3),
           "Read compressed shader GUIDs, semantic inputs and pixel-position generation");
+    {
+      auto shaders = global;
+      be32(shaders, 13, 3);
+      auto vertex = raw;
+      std::fill(vertex.begin() + 76, vertex.end(), 0);
+      add_shader(shaders, "FTestVertexShader", vertex, 1);
+      auto sibling = pixel;
+      sibling.back() ^= 1;
+      be32(sibling, 48, 0x0200); // A different pixel-position register.
+      add_shader(shaders, type, sibling, 2);
+      write(root / "prediction/AshGame/GlobalShaderCache-Xbox360.bin", shaders);
+      const auto record = [&](const auto& shader, uint64_t position, uint64_t rov) {
+        std::vector<uint8_t> d;
+        le64(d, rex::HashXXH3(std::span(vertex).last(12)));
+        le64(d, 3);
+        le64(d, rex::HashXXH3(std::span(shader).last(12)));
+        le64(d, rov | (position << 32) | 3);
+        d.resize(64);
+        d[40] = 8;
+        return d;
+      };
+      constexpr uint64_t rov = 0x8044400000000000ull; // 1x MSAA, RGBA8, no depth or blending.
+      const auto observed = pipeline_record(record(pixel, 15, rov));
+      const auto generic = pipeline_record(record(pixel, 15, 0));
+      const auto expected = record(sibling, 5, rov);
+      lollipop::prepare_shader_inventory(root / "prediction", root / "predicted-cache",
+                                         header + observed + '\n' + generic + '\n',
+                                         [](auto, auto, auto) {});
+      const auto predicted = read_bytes(root / "predicted-cache/shaders/automatic.xpso");
+      check(predicted.size() == 12 + 8 + expected.size() &&
+                std::ranges::equal(std::span(predicted).subspan(20), expected),
+            "Predict only the specialized ROV state with a different shader interface");
+      const auto prepared = root / "predicted-cache/shaders/shareable/565707D0.rov.d3d12.xpso";
+      check(std::filesystem::file_size(prepared) == 12 + 2 * (8 + expected.size()),
+            "Precompile the recorded and predicted specializations without the generic PSO");
+    }
     auto alias_pixel = pixel;
     be32(alias_pixel, 68, 0x0051);
     auto aliases = global;
@@ -306,9 +346,6 @@ int main(int argc, char** argv) try {
   auto corrupt = valid_library;
   corrupt.back() ^= 1;
   rejects([&] { lollipop::read_shader_library(corrupt); });
-  const auto root = std::filesystem::path(argv[1]) /
-                    std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-  check(std::filesystem::create_directories(root), "Create an isolated shader fixture");
   write(root / "game/AshGame/GlobalShaderCache-Xbox360.bin", serialized);
   const auto prepare = [&](std::string_view inventory) {
     lollipop::prepare_shader_inventory(
@@ -316,7 +353,6 @@ int main(int argc, char** argv) try {
           check(completed <= total, "Progress uses real work counts");
         });
   };
-  const std::string header = "lollipop-pipelines-v1 d3d12-rov 20261207\n";
   {
     std::vector<uint8_t> truncated(16);
     be32(truncated, 8, 0x9e2a83c1);
@@ -401,15 +437,15 @@ int main(int argc, char** argv) try {
           "Failed publication preserves the original cache");
   }
 #endif
-  prepare("lollipop-pipelines-v1 d3d12-rov 20261207\r\n");
-  rejects([&] { prepare("lollipop-pipelines-v1 d3d12-rov 20260226\n"); });
+  prepare("lollipop-pipelines-v1 d3d12-rov 20261208\r\n");
+  rejects([&] { prepare("lollipop-pipelines-v1 d3d12-rov 20261207\n"); });
   rejects([&] { prepare(header + "not-a-pipeline\n"); });
   write(cached_library, library(variant));
   std::vector<uint8_t> description(64);
   const auto hash = rex::HashXXH3(variant);
   for (unsigned i = 0; i < 8; ++i)
     description[i] = uint8_t(hash >> (i * 8));
-  std::vector<uint8_t> pipelines{'X', 'E', 'P', 'S', 'D', 'X', 'R', 'O', 0x20, 0x26, 0x12, 0x07};
+  std::vector<uint8_t> pipelines{'X', 'E', 'P', 'S', 'D', 'X', 'R', 'O', 0x20, 0x26, 0x12, 0x08};
   le64(pipelines, rex::HashXXH3(description));
   pipelines.insert(pipelines.end(), description.begin(), description.end());
   {
@@ -503,7 +539,7 @@ int main(int argc, char** argv) try {
   rejects([&] { prepare(header + "variant 1 2 0 1 1\n"); });
   {
     auto old_cache = pipelines;
-    be32(old_cache, 8, 0x20260226);
+    be32(old_cache, 8, 0x20261207);
     write(cached_pipelines, old_cache);
     prepare(header);
     check(std::ranges::equal(read_bytes(cached_pipelines), std::span(pipelines).first(12)),

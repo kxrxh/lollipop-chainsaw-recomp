@@ -6,7 +6,6 @@
 #include <iostream>
 #include <map>
 #include <rex/kernel/title_runtime.h>
-#include <rex/ppc/image.h>
 #include <stdexcept>
 #include <thread>
 
@@ -87,8 +86,7 @@ uint32_t game_bridge::invoke(uint32_t, uint32_t function, uint32_t a, uint32_t) 
 } // namespace lollipop
 
 int main() try {
-  const rex::ppc::PPCImage image{};
-  rex::kernel::TitleRuntime runtime(image);
+  rex::kernel::TitleRuntime runtime;
   PPCContext context{};
   lollipop::game_bridge game(runtime, context);
   auto update = [&] {

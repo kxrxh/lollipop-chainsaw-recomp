@@ -11,7 +11,7 @@ If packaging or CTest reports missing Rust notices, run `rustup component add ru
 ### Linux build dependencies
 
 On Ubuntu 24.04, use the [LLVM repository](https://apt.llvm.org/) and install
-the [ReXGlue dependencies](https://github.com/rexglue/rexglue-sdk/blob/v0.14.0/.github/actions/setup-toolchain/action.yml).
+the [ReXGlue dependencies](https://github.com/rexglue/rexglue-sdk/blob/v0.15.0/.github/actions/setup-toolchain/action.yml).
 
 ```sh
 sudo apt install clang-20 lld-20 cmake ninja-build g++-13 pkg-config libcairo2-dev libssl-dev libvulkan-dev libxkbcommon-x11-0
@@ -58,7 +58,7 @@ python tools.py build
 python tools.py run
 ```
 
-`sdk` builds [patched ReXGlue 0.14.0](../patches/sdk.json). `build` selects
+`sdk` builds [patched ReXGlue 0.15.0](../patches/sdk.json). `build` selects
 the disc manifest, generates C++, compiles the game and runs CTest.
 Rebuild after switching discs. The game checks `default.xex` at startup.
 

@@ -1,5 +1,6 @@
 #include "runtime_settings.h"
 #include <rex/gpu/graphics_system.h>
+#include <rex/platform/process.h>
 #include <stdexcept>
 #include <utility>
 
@@ -43,7 +44,6 @@ struct game_options final : rex::SettingOwner {
   REX_SETTING(bool, window_hidden, false, "Start the window hidden");
   REX_SETTING(bool, pc_settings, false, "Open PC settings");
   REX_SETTING(bool, cheats_menu, false, "Open the cheats menu");
-  REX_SETTING(std::string, perf_log_csv, "", "Frame counter CSV path");
 };
 constexpr std::pair<std::string_view, std::string_view> aliases[] = {
     {"anisotropic_override", "gpu.anisotropic_override"},
@@ -64,7 +64,9 @@ constexpr std::pair<std::string_view, std::string_view> aliases[] = {
     {"mnk_mouse_direct", "hid.mnk_mouse_direct"},
     {"mnk_mouse_deadzone", "hid.mnk_mouse_deadzone"},
     {"mnk_sensitivity", "hid.mnk_sensitivity"},
-    {"perf_log_csv", "lollipop.perf_log_csv"},
+    {"perf_log_csv", "perf.counters_csv"},
+    {"lollipop.perf_log_csv", "perf.counters_csv"},
+    {"lollipop_perf_log_csv", "perf.counters_csv"},
     {"present_dither", "gpu.xenos.present_dither"},
     {"present_letterbox", "gpu.xenos.present_letterbox"},
     {"readback_memexport", "gpu.xenos.readback_memexport"},
@@ -99,6 +101,13 @@ void register_settings() {
     }
     for (auto [old_name, name] : aliases)
       registry.AddAlias(old_name, name);
+    // The SDK only checks environment variables for registered names, skipping aliases.
+    if (auto csv = rex::platform::GetEnvironmentValue("REX_LOLLIPOP_PERF_LOG_CSV");
+        csv && !rex::platform::GetEnvironmentValue("REX_PERF_COUNTERS_CSV")) {
+      auto applied = registry.SetText(Source::kEnvironment, "perf.counters_csv", *csv);
+      if (!applied)
+        throw std::runtime_error(applied.error().GetDescription());
+    }
     // Old config files and launch arguments used a single scale for both axes.
     registry.AddAlias("resolution_scale", "lollipop.resolution_scale");
     return true;

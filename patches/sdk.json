@@ -1,25 +1,17 @@
 {
-  "version": "0.14.0",
-  "commit": "54dc932a01b044847f022810a6abbb9d4f8ca4d4",
+  "version": "0.15.0",
+  "commit": "0a5135fadf3befbf7782a7417cef68c730c5b443",
   "patches": [
-    "rexglue-fixes.patch",
-    "rexglue-shader-precompile.patch",
-    "rexglue-live-settings.patch",
-    "rexglue-input.patch",
+    "rexglue-counters.patch",
     "rexglue-game.patch",
-    "rexglue-unicode.patch",
-    "rexglue-shader-cancel.patch",
-    "rexglue-readback-lifetime.patch",
-    "rexglue-descriptor-heaps.patch",
-    "rexglue-dred.patch",
-    "rexglue-dxbc-bounds.patch",
-    "rexglue-achievement-toast.patch",
-    "rexglue-native-pso-cache.patch",
+    "rexglue-gpu-commands.patch",
+    "rexglue-graphics.patch",
+    "rexglue-input.patch",
+    "rexglue-presentation.patch",
+    "rexglue-shader-precompile.patch",
     "rexglue-shader-validation.patch",
-    "rexglue-shader-packets.patch",
-    "rexglue-memexport-ranges.patch",
-    "rexglue-copy-export-readback.patch",
-    "rexglue-render-failures.patch"
+    "rexglue-unicode.patch",
+    "rexglue-xmem-lzx.patch"
   ],
   "windows": {
     "runtime": [

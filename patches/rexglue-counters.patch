@@ -1,0 +1,57 @@
+diff --git a/src/base/CMakeLists.txt b/src/base/CMakeLists.txt
+--- a/src/base/CMakeLists.txt
++++ b/src/base/CMakeLists.txt
+@@ -193,6 +193,6 @@ target_compile_definitions(rexbase PUBLIC $<$<CONFIG:Debug>:REXGLUE_LOCK_RANK_CH
+ if (REXGLUE_ENABLE_PERF_COUNTERS)
+   target_sources(rexbase PRIVATE perf/counter.cpp)
+   target_compile_definitions(
+-    rexbase PUBLIC $<$<NOT:$<CONFIG:Release>>:REXGLUE_ENABLE_PERF_COUNTERS>
++    rexbase PUBLIC REXGLUE_ENABLE_PERF_COUNTERS
+   )
+ endif ()
+diff --git a/src/base/perf/counter.cpp b/src/base/perf/counter.cpp
+--- a/src/base/perf/counter.cpp
++++ b/src/base/perf/counter.cpp
+@@ -26,6 +26,10 @@
+ #include <utility>
+ #include <vector>
+
++#if defined(_MSC_VER)
++#include <share.h>
++#endif
++
+ namespace rex {
+
+ PerfSettings& GetPerfSettings() {
+@@ -283,7 +287,11 @@ void SetCSVLogPath(const std::filesystem::path& path) {
+     std::error_code ec;
+     std::filesystem::create_directories(path.parent_path(), ec);
+   }
++#if defined(_MSC_VER)
++  csv.file.open(path, std::ios::out | std::ios::trunc | std::ios::binary, _SH_DENYWR);
++#else
+   csv.file.open(path, std::ios::out | std::ios::trunc | std::ios::binary);
++#endif
+   if (!csv.file) {
+     csv.file.clear();
+     REXLOG_WARN("perf: failed to open CSV log at {}", rex::string::PathToUTF8(path));
+diff --git a/src/gpu/xenos/xenos_counters.h b/src/gpu/xenos/xenos_counters.h
+--- a/src/gpu/xenos/xenos_counters.h
++++ b/src/gpu/xenos/xenos_counters.h
+@@ -69,6 +69,16 @@ inline constexpr auto kXenosCounters = std::to_array<XenosCounter>({
+     {"pm4_read_ptr_writebacks"},
+     {"pm4_burst_dwords"},
+     {"host_viewport_recomputed"},
++    {"texture_cache_memory_mb", platform::CounterType::kGauge},
++    {"texture_cache_evictions"},
++    {"draw_calls_skipped_no_effect"},
++    {"host_us"},
++    {"memexport_sync_us"},
++    {"copy_export_draws"},
++    {"copy_export_cpu_mirrors"},
++    {"memexport_readbacks"},
++    {"memexport_readback_bytes"},
++    {"memexport_readback_failures"},
+ });
+
+ /**

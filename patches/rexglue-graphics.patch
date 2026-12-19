@@ -1,0 +1,548 @@
+diff --git a/include/rex/gpu/graphics_system.h b/include/rex/gpu/graphics_system.h
+--- a/include/rex/gpu/graphics_system.h
++++ b/include/rex/gpu/graphics_system.h
+@@ -10,16 +10,51 @@
+
+ #pragma once
+
++#include <functional>
++#include <optional>
++#include <string_view>
++#include <span>
+ #include <string>
++#include <vector>
+
+ #include <rex/module.h>
+ #include <rex/platform.h>
++#include <rex/result.h>
+ #include <rex/setting.h>
+ #include <rex/settings_registry.h>
+ #include <rex/types.h>
+
++namespace rex {
++class IPhysicalMemory;
++}
++
+ namespace rex::gpu {
+
++enum class ShaderPrecompileStage { kShaders, kPipelines, kComplete };
++using ShaderPrecompileCallback = std::function<void(ShaderPrecompileStage, u32, u32, u32)>;
++
++REX_GPU_API void ReportShaderPrecompile(ShaderPrecompileStage stage, u32 completed, u32 total,
++                                        u32 failed);
++REX_GPU_API void CancelShaderPrecompile();
++REX_GPU_API bool IsShaderPrecompileCancelled();
++
++using TextureDataCallback =
++    std::function<std::span<const u8>(u32 width, u32 height, u32 format, std::span<const u8> data)>;
++REX_GPU_API void SetTextureDataCallback(TextureDataCallback callback);
++REX_GPU_API bool UpdateTextureData(IPhysicalMemory& memory, u32 address, u32 width, u32 height,
++                                   u32 format, u32 size);
++
++// A failed rebuild may restore the old axes only while its request is still current.
++REX_GPU_API u64 GetResolutionScaleRevision();
++REX_GPU_API bool SetResolutionScale(std::string_view x, std::string_view y,
++                                    std::optional<u64> expected_revision = std::nullopt);
++
++struct GuestFrame {
++  u32 width = 0;
++  u32 height = 0;
++  std::vector<u8> rgba;
++};
++
+ struct FrameStats {
+   f64 frame_time_ms = 0.0; /**< Average time between title frames over the last second. */
+   f64 fps = 0.0;
+@@ -43,8 +78,8 @@ class REX_GPU_API GraphicsSettings final : public SettingOwner {
+               "Guest vblank rate in Hz, 0 for the refresh rate of the title's video mode. Ignored "
+               "when vsync is off",
+               Range{0.0, 1000.0});
+-  REX_SETTING(i32, resolution_scale_x, 1, "Draw resolution scale X", Range{1, 8}, kRequiresRestart);
+-  REX_SETTING(i32, resolution_scale_y, 1, "Draw resolution scale Y", Range{1, 8}, kRequiresRestart);
++  REX_SETTING(i32, resolution_scale_x, 1, "Draw resolution scale X", Range{1, 8});
++  REX_SETTING(i32, resolution_scale_y, 1, "Draw resolution scale Y", Range{1, 8});
+   REX_SETTING(i32, anisotropic_override, 3,
+               "Anisotropic filtering, -1 for the title's choice, 0 for off, 1 to 5 for 1x to 16x",
+               Range{-1, 5});
+@@ -55,7 +90,7 @@ class REX_GPU_API GraphicsSettings final : public SettingOwner {
+  * Vd calls and GPU register accesses to a Xenos driver. With no driver a project that presents
+  * itself calls ReportFrame and UISystem::DrawOverlays from its own present.
+  */
+-REX_DECLARE_INTERFACE(IGraphicsSystem, 4)
++REX_DECLARE_INTERFACE(IGraphicsSystem, 5)
+   virtual GraphicsSettings& GetSettings() = 0;
+
+   virtual bool HasDriver() const = 0;
+@@ -70,6 +105,18 @@ REX_DECLARE_INTERFACE(IGraphicsSystem, 4)
+
+   /** Returns the frame counters. Any thread. The result is a snapshot. */
+   virtual FrameStats GetFrameStats() const = 0;
++
++  /** Configure cache initialization before attaching a title. */
++  virtual void SetShaderPrecompile(bool blocking, ShaderPrecompileCallback callback) = 0;
++
++  /** Complete deferred shader storage initialization after attaching the title. */
++  [[nodiscard]] virtual Result<void> PrepareShaderStorage() = 0;
++
++  /** Capture the latest title image before scaling, dithering and overlays on the UI thread. */
++  [[nodiscard]] virtual Result<GuestFrame> CaptureGuestFrame() = 0;
++
++  /** Return the dither configuration used by the presenter, if it has painted. */
++  virtual bool GetAppliedDither() const = 0;
+ };
+
+ }  // namespace rex::gpu
+diff --git a/include/rex/gpu/xenos_graphics_driver.h b/include/rex/gpu/xenos_graphics_driver.h
+--- a/include/rex/gpu/xenos_graphics_driver.h
++++ b/include/rex/gpu/xenos_graphics_driver.h
+@@ -11,6 +11,7 @@
+ #pragma once
+
+ #include <rex/gpu/graphics_driver.h>
++#include <rex/gpu/graphics_system.h>
+ #include <rex/types.h>
+
+ namespace rex::gpu {
+@@ -38,6 +39,13 @@ class IXenosGraphicsDriver : public IGraphicsDriver {
+    */
+   virtual void EnableReadPointerWriteBack(u32 address, u32 block_size_log2) = 0;
+
++  virtual void SetBlockingShaderPrecompile(bool) {}
++  [[nodiscard]] virtual Result<void> PrepareShaderStorage() { return {}; }
++  [[nodiscard]] virtual Result<GuestFrame> CaptureGuestFrame() {
++    return Err<GuestFrame>(ErrorCategory::kRuntime, "Guest frame capture is unavailable");
++  }
++  virtual bool GetAppliedDither() const { return false; }
++
+   /** Reads a GPU register for the guest. Any guest thread. */
+   virtual u32 ReadRegister(u32 index) = 0;
+
+diff --git a/src/gpu/graphics_module.cpp b/src/gpu/graphics_module.cpp
+--- a/src/gpu/graphics_module.cpp
++++ b/src/gpu/graphics_module.cpp
+@@ -88,7 +88,8 @@ Result<void> GraphicsModule::Init() {
+     driver_.reset();
+     return std::unexpected(started.error());
+   }
+-  system_->SetOverlayHook([ui](IOverlayRenderer& renderer) { ui->DrawOverlays(renderer); });
++  system_->SetOverlayHook([ui](IOverlayRenderer& renderer) { ui->DrawOverlays(renderer); },
++                          [ui] { return ui->NeedsContinuousPaint(); });
+   return Ok();
+ }
+
+diff --git a/src/gpu/graphics_state.h b/src/gpu/graphics_state.h
+--- a/src/gpu/graphics_state.h
++++ b/src/gpu/graphics_state.h
+@@ -56,6 +56,7 @@ struct GraphicsSystem::State {
+
+   std::mutex hook_mutex;
+   MoveOnlyFunction<void(IOverlayRenderer&)> overlay_hook;
++  MoveOnlyFunction<bool()> continuous_paint;
+
+   std::mutex resize_mutex;
+   bool resize_pending = false;
+diff --git a/src/gpu/graphics_system.cpp b/src/gpu/graphics_system.cpp
+--- a/src/gpu/graphics_system.cpp
++++ b/src/gpu/graphics_system.cpp
+@@ -1,6 +1,8 @@
+ #include "gpu/graphics_system.h"
+
+ #include <algorithm>
++#include <atomic>
++#include <mutex>
+
+ #include <rex/logging/log_category.h>
+ #include <rex/platform.h>
+@@ -14,10 +16,101 @@ namespace rex::gpu {
+
+ namespace {
+
++std::atomic<std::shared_ptr<const ShaderPrecompileCallback>> shader_precompile_callback;
++std::atomic<bool> shader_precompile_cancelled{false};
++std::atomic<std::shared_ptr<const TextureDataCallback>> texture_data_callback;
++
++std::mutex scale_mutex;
++u64 scale_revision = 0;
++
+ constexpr auto kStatsWindow = std::chrono::seconds(1);
+
+ }  // namespace
+
++u64 GetResolutionScaleRevision() {
++  std::lock_guard lock(scale_mutex);
++  return scale_revision;
++}
++
++bool SetResolutionScale(std::string_view x, std::string_view y,
++                        std::optional<u64> expected_revision) {
++  // Deliver callbacks only after both axes are published and the lock is released.
++  SettingsBatch batch;
++  std::lock_guard lock(scale_mutex);
++  if (expected_revision && *expected_revision != scale_revision) {
++    return false;
++  }
++  auto* sx = REX_SETTINGS().Find("gpu.resolution_scale_x").value_or(nullptr);
++  auto* sy = REX_SETTINGS().Find("gpu.resolution_scale_y").value_or(nullptr);
++  auto writable = [](SettingBase* setting, std::string_view text) {
++    return setting && !setting->IsFrozen() && setting->GetLayer() != SettingLayer::kLock &&
++           setting->Check(text).has_value();
++  };
++  if (!writable(sx, x) || !writable(sy, y) || !sx->SetText(SettingLayer::kRuntime, x) ||
++      !sy->SetText(SettingLayer::kRuntime, y)) {
++    return false;
++  }
++  ++scale_revision;
++  return true;
++}
++
++void SetTextureDataCallback(TextureDataCallback callback) {
++  texture_data_callback.store(
++      callback ? std::make_shared<const TextureDataCallback>(std::move(callback)) : nullptr);
++}
++
++bool UpdateTextureData(IPhysicalMemory& memory, u32 address, u32 width, u32 height, u32 format,
++                       u32 size) {
++  auto callback = texture_data_callback.load();
++  if (!callback || !size) {
++    return false;
++  }
++  const auto data = memory.GetReadOnlyPhysicalSpan({address, size});
++  if (!data) {
++    return false;
++  }
++  const auto replacement =
++      (*callback)(width, height, format, {reinterpret_cast<const u8*>(data->data()), size});
++  return replacement.size() == size && memory.CopyToPhysical(address, std::as_bytes(replacement));
++}
++
++void ReportShaderPrecompile(ShaderPrecompileStage stage, u32 completed, u32 total, u32 failed) {
++  if (auto callback = shader_precompile_callback.load()) {
++    (*callback)(stage, completed, total, failed);
++  }
++}
++
++void CancelShaderPrecompile() { shader_precompile_cancelled.store(true); }
++
++bool IsShaderPrecompileCancelled() { return shader_precompile_cancelled.load(); }
++
++void GraphicsSystem::SetShaderPrecompile(bool blocking, ShaderPrecompileCallback callback) {
++  if (blocking) {
++    shader_precompile_cancelled.store(false);
++  }
++  blocking_shader_precompile_ = blocking;
++  shader_precompile_callback.store(
++      callback ? std::make_shared<const ShaderPrecompileCallback>(std::move(callback)) : nullptr);
++}
++
++Result<void> GraphicsSystem::PrepareShaderStorage() {
++  if (!state_->xenos) {
++    return Err(ErrorCategory::kRuntime, "Shader preparation needs an attached Xenos driver");
++  }
++  return state_->xenos->PrepareShaderStorage();
++}
++
++Result<GuestFrame> GraphicsSystem::CaptureGuestFrame() {
++  if (!state_->xenos) {
++    return Err<GuestFrame>(ErrorCategory::kRuntime, "Guest frame capture needs a Xenos driver");
++  }
++  return state_->xenos->CaptureGuestFrame();
++}
++
++bool GraphicsSystem::GetAppliedDither() const {
++  return state_->xenos && state_->xenos->GetAppliedDither();
++}
++
+ rex::gpu::GraphicsSettings::GraphicsSettings() : SettingOwner("gpu") {}
+
+ GraphicsSystem::GraphicsSystem() : state_(std::make_unique<State>(*this)) {}
+@@ -161,6 +254,9 @@ Result<void> GraphicsSystem::AttachTitle(const TitleInfo& info, IPhysicalMemory&
+     state_->memory = &memory;
+     return {};
+   }
++  if (state_->xenos) {
++    state_->xenos->SetBlockingShaderPrecompile(blocking_shader_precompile_);
++  }
+   return state_->driver->AttachTitle(info, memory, watch, interrupts);
+ }
+
+@@ -172,9 +268,11 @@ void GraphicsSystem::DetachTitle() {
+   }
+ }
+
+-void GraphicsSystem::SetOverlayHook(MoveOnlyFunction<void(IOverlayRenderer&)> hook) {
++void GraphicsSystem::SetOverlayHook(MoveOnlyFunction<void(IOverlayRenderer&)> hook,
++                                    MoveOnlyFunction<bool()> continuous_paint) {
+   std::lock_guard lock(state_->hook_mutex);
+   state_->overlay_hook = std::move(hook);
++  state_->continuous_paint = std::move(continuous_paint);
+ }
+
+ void GraphicsSystem::OnSurfaceResized(u32 width, u32 height) {
+diff --git a/src/gpu/graphics_system.h b/src/gpu/graphics_system.h
+--- a/src/gpu/graphics_system.h
++++ b/src/gpu/graphics_system.h
+@@ -38,6 +38,10 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsC
+   std::string GetDriverName() const override;
+   void ReportFrame() override;
+   rex::gpu::FrameStats GetFrameStats() const override;
++  void SetShaderPrecompile(bool blocking, ShaderPrecompileCallback callback) override;
++  [[nodiscard]] Result<void> PrepareShaderStorage() override;
++  [[nodiscard]] Result<GuestFrame> CaptureGuestFrame() override;
++  bool GetAppliedDither() const override;
+
+   [[nodiscard]] Result<void> AttachTitle(const TitleInfo& info, IPhysicalMemory& memory,
+                                          IPhysicalWriteWatch& watch,
+@@ -65,13 +69,15 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsC
+    *
+    * @param hook Called on the present thread between BeginPresent and EndPresent.
+    */
+-  void SetOverlayHook(MoveOnlyFunction<void(IOverlayRenderer&)> hook);
++  void SetOverlayHook(MoveOnlyFunction<void(IOverlayRenderer&)> hook,
++                      MoveOnlyFunction<bool()> continuous_paint = {});
+
+   /** Reports whether the driver is a Xenos driver that receives the Vd calls. */
+   bool HasXenos() const;
+
+  private:
+   rex::gpu::GraphicsSettings settings_;
++  bool blocking_shader_precompile_ = false;
+   struct State;
+   std::unique_ptr<State> state_;
+ };
+diff --git a/src/gpu/xenos/d3d12/d3d12_xenos_graphics_driver.cpp b/src/gpu/xenos/d3d12/d3d12_xenos_graphics_driver.cpp
+--- a/src/gpu/xenos/d3d12/d3d12_xenos_graphics_driver.cpp
++++ b/src/gpu/xenos/d3d12/d3d12_xenos_graphics_driver.cpp
+@@ -59,6 +59,11 @@ void D3D12XenosGraphicsDriver::CreateProvider(bool /*with_presentation*/) {
+       rex::gpu::d3d12::D3D12Provider::Create(d3d12_settings_.adapter.Get(), d3d12_settings_);
+ }
+
++void D3D12XenosGraphicsDriver::LogDeviceLoss() {
++  auto* device = static_cast<D3D12Provider*>(GetProvider())->GetDevice();
++  D3D12CommandProcessor::LogDeviceRemovalDiagnostics(device, device->GetDeviceRemovedReason());
++}
++
+ std::unique_ptr<CommandProcessor> D3D12XenosGraphicsDriver::CreateCommandProcessor() {
+   return std::make_unique<D3D12CommandProcessor>(this, title_info_, *physical_memory_,
+                                                  *write_watch_, *guest_interrupts_);
+diff --git a/src/gpu/xenos/d3d12/d3d12_xenos_graphics_driver.h b/src/gpu/xenos/d3d12/d3d12_xenos_graphics_driver.h
+--- a/src/gpu/xenos/d3d12/d3d12_xenos_graphics_driver.h
++++ b/src/gpu/xenos/d3d12/d3d12_xenos_graphics_driver.h
+@@ -34,6 +34,7 @@ class D3D12XenosGraphicsDriver : public XenosGraphicsDriverBase {
+   std::string_view GetName() const override { return "d3d12"; }
+
+  protected:
++  void LogDeviceLoss() override;
+   void CreateProvider(bool with_presentation) override;
+   std::unique_ptr<CommandProcessor> CreateCommandProcessor() override;
+
+diff --git a/src/gpu/xenos/d3d12/texture_cache.cpp b/src/gpu/xenos/d3d12/texture_cache.cpp
+--- a/src/gpu/xenos/d3d12/texture_cache.cpp
++++ b/src/gpu/xenos/d3d12/texture_cache.cpp
+@@ -1781,6 +1781,22 @@ bool D3D12TextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
+                                             host_block_height);
+       source_box.back = source_box.front + std::max(depth >> level, static_cast<u32>(1));
+       source_box_ptr = &source_box;
++    } else if (level && (texture_resolution_scale_x > 1 || texture_resolution_scale_y > 1)) {
++      // Small scaled mip footprints may exceed the destination's rounded-down mip.
++      const auto& footprint = location_source.PlacedFootprint.Footprint;
++      source_box = {};
++      source_box.right = std::min(
++          footprint.Width,
++          rex::RoundUpPow2(std::max((width * texture_resolution_scale_x) >> level, uint32_t(1)),
++                           host_block_width));
++      source_box.bottom = std::min(
++          footprint.Height,
++          rex::RoundUpPow2(std::max((height * texture_resolution_scale_y) >> level, uint32_t(1)),
++                           host_block_height));
++      source_box.back = footprint.Depth;
++      REX_ASSERT(source_box.right && source_box.right <= footprint.Width);
++      REX_ASSERT(source_box.bottom && source_box.bottom <= footprint.Height);
++      source_box_ptr = &source_box;
+     } else {
+       source_box_ptr = nullptr;
+     }
+@@ -1857,6 +1873,11 @@ ID3D12Resource* D3D12TextureCache::D3D12Texture::GetOrCreate3DAs2DResource(
+   desc.Alignment = 0;
+   desc.Width = GetKey().GetWidth();
+   desc.Height = GetKey().GetHeight();
++  // This wrapper is loaded with the same scale as its source texture.
++  if (GetKey().scaled_resolve) {
++    desc.Width *= d3d12_cache.GetDrawResolutionScaleX();
++    desc.Height *= d3d12_cache.GetDrawResolutionScaleY();
++  }
+   desc.DepthOrArraySize = 1;
+   desc.MipLevels = 1;
+   desc.Format = d3d12_cache.GetDXGIResourceFormat(GetKey());
+diff --git a/src/gpu/xenos/pipeline/texture/cache.cpp b/src/gpu/xenos/pipeline/texture/cache.cpp
+--- a/src/gpu/xenos/pipeline/texture/cache.cpp
++++ b/src/gpu/xenos/pipeline/texture/cache.cpp
+@@ -25,6 +25,7 @@
+ #include <rex/logging/log_category.h>
+ #include <rex/math.h>
+ #include <rex/bit.h>
++#include <rex/gpu/graphics_system.h>
+
+ namespace rex::gpu {
+
+@@ -118,6 +119,7 @@ void TextureCache::CompletedSubmissionUpdated(u64 completed_submission_index) {
+     if (found_texture_it != textures_.end()) {
+       REX_ASSERT(found_texture_it->second.get() == texture);
+       textures_.erase(found_texture_it);
++      REX_PERF_INC("texture_cache_evictions");
+     }
+   }
+   if (destroyed_any) {
+@@ -267,6 +269,32 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_l
+ void TextureCache::RequestTextures(u32 used_texture_mask) {
+   const auto& regs = GetRegisterFile();
+
++  // Check resident UI textures too: changing the input device must refresh a cached binding.
++  uint32_t replacement_mask = used_texture_mask, replacement_index;
++  while (rex::bit_scan_forward(replacement_mask, &replacement_index)) {
++    replacement_mask &= ~(UINT32_C(1) << replacement_index);
++    const auto fetch = regs.GetTextureFetch(replacement_index);
++    if (fetch.type != xenos::FetchConstantType::kTexture ||
++        fetch.format != xenos::TextureFormat::k_DXT4_5 || !fetch.tiled) {
++      continue;
++    }
++    TextureKey key;
++    GetTextureKeyFromFetchConstant(fetch, key, nullptr);
++    if (key.is_valid && key.base_page && key.tiled &&
++        key.format == xenos::TextureFormat::k_DXT4_5 &&
++        key.GetWidth() == key.GetHeight() &&
++        (key.GetWidth() == 128 || key.GetWidth() == 256)) {
++      const u32 address = u32(key.base_page) << 12;
++      const auto size = key.GetGuestLayout().base.level_data_extent_bytes;
++      // Host replacements need a GPU invalidation even when no CPU page watch is armed.
++      if (UpdateTextureData(GetSharedMemory().GetMemory(), address,
++                            key.GetWidth(), key.GetHeight(), u32(key.format), size)) {
++        auto watch_lock = GetSharedMemory().AcquireLock();
++        GetSharedMemory().OnPhysicalWrite({address, size}, true);
++      }
++    }
++  }
++
+   if (texture_became_outdated_.exchange(false, std::memory_order_acquire)) {
+     REX_PERF_INC("texture_binding_resets");
+     texture_bindings_outdated_check_ = UINT32_MAX;
+@@ -888,6 +916,8 @@ bool TextureCache::IsTextureBindingOutdated(const TextureBinding& binding) const
+
+ void TextureCache::UpdateTexturesTotalHostMemoryUsage(u64 add, u64 subtract) {
+   textures_total_host_memory_usage_ = textures_total_host_memory_usage_ - subtract + add;
++  REX_PERF_SET("texture_cache_memory_mb",
++               (textures_total_host_memory_usage_ + ((UINT32_C(1) << 20) - 1)) >> 20);
+   REX_PROFILE_PLOT(
+       "gpu/texture_cache/total_host_memory_usage_mb",
+       static_cast<u32>((textures_total_host_memory_usage_ + ((UINT32_C(1) << 20) - 1)) >> 20));
+diff --git a/src/gpu/xenos/xenos_graphics_driver_base.cpp b/src/gpu/xenos/xenos_graphics_driver_base.cpp
+--- a/src/gpu/xenos/xenos_graphics_driver_base.cpp
++++ b/src/gpu/xenos/xenos_graphics_driver_base.cpp
+@@ -151,7 +151,9 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
+     REXGPU_ERROR("Unable to initialize command processor");
+     return Err(ErrorCategory::kRuntime, "Unable to initialize command processor");
+   }
+-  command_processor_->SetDesiredSwapPostEffect(ParseSwapPostEffect(swap_post_effect.Get()));
++  swap_post_effect_watch_ = swap_post_effect.Bind([this](const std::string& value) {
++    command_processor_->SetDesiredSwapPostEffect(ParseSwapPostEffect(value));
++  });
+
+   vsync_worker_running_ = true;
+   auto thread = guest_interrupts_->StartHostThread("GPU VSync", [this](const std::stop_token&) {
+@@ -190,14 +192,37 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
+   }
+   vsync_worker_thread_ = std::move(*thread);
+
+-  if (const std::filesystem::path cache_root = REX_PATHS().cache_root.Get(); !cache_root.empty()) {
+-    REX_TRY_VOID(InitializeShaderStorage(cache_root, title_info_.title_id, false));
++  if (!blocking_shader_precompile_) {
++    const std::filesystem::path cache_root = REX_PATHS().cache_root.Get();
++    if (!cache_root.empty()) {
++      REX_TRY_VOID(InitializeShaderStorage(cache_root, title_info_.title_id, false));
++    }
+   }
+
+   return Ok();
+ }
+
++Result<void> XenosGraphicsDriverBase::PrepareShaderStorage() {
++  const std::filesystem::path cache_root = REX_PATHS().cache_root.Get();
++  if (!command_processor_ || !store_shaders.Get() || cache_root.empty()) {
++    return Err(ErrorCategory::kRuntime, "Shader preparation needs a title and shader storage");
++  }
++  return InitializeShaderStorage(cache_root, title_info_.title_id, true);
++}
++
++Result<GuestFrame> XenosGraphicsDriverBase::CaptureGuestFrame() {
++  auto* presenter = GetHostPresenter();
++  return presenter ? presenter->CaptureGuestFrame()
++                   : Err<GuestFrame>(ErrorCategory::kRuntime, "No guest output presenter");
++}
++
++bool XenosGraphicsDriverBase::GetAppliedDither() const {
++  const auto* presenter = GetHostPresenter();
++  return presenter && presenter->GetAppliedDither();
++}
++
+ void XenosGraphicsDriverBase::DetachTitle() {
++  swap_post_effect_watch_.Reset();
+   vsync_worker_running_ = false;
+   vsync_worker_thread_ = ScopeGuard();
+
+@@ -227,6 +252,7 @@ void XenosGraphicsDriverBase::OnHostGPULossFromAnyThread([[maybe_unused]] bool i
+   if (host_gpu_loss_reported_.test_and_set(std::memory_order_relaxed)) {
+     return;
+   }
++  LogDeviceLoss();
+   REXGPU_FATAL("Graphics device lost (probably due to an internal error)");
+ }
+
+diff --git a/src/gpu/xenos/xenos_graphics_driver_base.h b/src/gpu/xenos/xenos_graphics_driver_base.h
+--- a/src/gpu/xenos/xenos_graphics_driver_base.h
++++ b/src/gpu/xenos/xenos_graphics_driver_base.h
+@@ -74,6 +74,12 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
+                                          IPhysicalWriteWatch& watch,
+                                          IGuestInterrupts& interrupts) override;
+   void DetachTitle() override;
++  void SetBlockingShaderPrecompile(bool blocking) override {
++    blocking_shader_precompile_ = blocking;
++  }
++  [[nodiscard]] Result<void> PrepareShaderStorage() override;
++  [[nodiscard]] Result<GuestFrame> CaptureGuestFrame() override;
++  bool GetAppliedDither() const override;
+
+   FrameStatus WaitForFrame(u32 timeout_ms) override;
+   void ResizeSurface(u32 width, u32 height) override;
+@@ -157,6 +163,7 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
+   virtual void CreateProvider(bool with_presentation) = 0;
+
+   virtual std::unique_ptr<CommandProcessor> CreateCommandProcessor() = 0;
++  virtual void LogDeviceLoss() {}
+
+   void MarkVblank();
+
+@@ -176,11 +183,13 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
+   rex::log::OncePerKey<xenos::RegisterFile::kRegisterCount> unknown_read_once_;
+   rex::log::OncePerKey<xenos::RegisterFile::kRegisterCount> unknown_write_once_;
+   std::unique_ptr<CommandProcessor> command_processor_;
++  ScopeGuard swap_post_effect_watch_;
+
+  private:
+   std::unique_ptr<XenosPresentation> presentation_;
+
+   std::atomic_flag host_gpu_loss_reported_;
++  bool blocking_shader_precompile_ = false;
+   bool shader_storage_opened_ = false;
+   std::mutex frame_mutex_;
+   std::condition_variable frame_signal_;
+diff --git a/src/gpu/xenos/xenos_settings.h b/src/gpu/xenos/xenos_settings.h
+--- a/src/gpu/xenos/xenos_settings.h
++++ b/src/gpu/xenos/xenos_settings.h
+@@ -41,7 +41,7 @@ class XenosSettings : public SettingOwner {
+   REX_SETTING(bool, allow_invalid_fetch_constants, false, "Allow invalid fetch constants");
+   REX_SETTING(std::string, dump_shaders, "", "Path to dump shaders to");
+   REX_SETTING(std::string, swap_post_effect, "none", "Swap post effect",
+-              Allowed("none", "fxaa", "fxaa_extreme"), kRequiresRestart);
++              Allowed("none", "fxaa", "fxaa_extreme"));
+   REX_SETTING(bool, store_shaders, true,
+               "Keep compiled shaders on disk and load them on later runs to avoid stutter");
+   REX_SETTING(bool, mrt_edram_used_range_clamp_to_min, true,

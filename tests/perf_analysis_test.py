@@ -46,6 +46,10 @@ class FrameAnalysisTest(unittest.TestCase):
             self.assertEqual(result[f"P{percentile}Ms"], 10)
             self.assertEqual(result["MaxMs"], 100)
 
+    def test_native_gpu_wait_counter(self):
+        self.write(HEADER + ",gpu_wait_us", "20000,20,1,0,0,3000\n30000,30,2,0,0,7000\n")
+        self.assertEqual(measure(self.path)["MeanGPUFenceWaitMs"], 5)
+
     def test_optional_counters(self):
         self.write(HEADER + ",command_buffer_wait_us,texture_cache_memory_mb,texture_cache_evictions,draw_calls_skipped_no_effect",
                    "20000,20,1,0,0,3000,512,3,100\n30000,30,2,0,0,7000,448,5,200\n")
