@@ -56,7 +56,7 @@ int main() {
     auto& input = app.GetInput();
     auto& pad = app.pad();
     pad.set_connected(true);
-    int quit = 0, resumed = 0;
+    int quit = 0;
     lollipop::exit_flow flow(input, [&] { ++quit; });
     auto frame = [&] {
       ImGui::NewFrame();
@@ -65,12 +65,8 @@ int main() {
       return pending;
     };
     pad.state.buttons = 0x1000;
-    check(flow.request([&](bool failed) {
-      check(!failed, "Cancellation must resume settings without an error");
-      ++resumed;
-    }),
-          "Request quit from settings");
-    frame();
+    lollipop::request_main_menu_exit();
+    check(frame(), "Start a quit request from the main menu");
     check(paused && dialog_state == quit_dialog_state::idle, "Wait for opening A to release");
     pad.state.buttons = 0;
     frame();
@@ -109,14 +105,26 @@ int main() {
     dialog_state = quit_dialog_state::cancelled;
     frame();
     frame();
-    check(resumed == 0 && paused, "Wait for held B before returning to settings");
+    check(paused && dialog_state == quit_dialog_state::cancelled,
+          "Wait for held B before returning to the main menu");
     pad.state.buttons = 0;
     frame();
-    check(resumed == 1 && dialog_state == quit_dialog_state::idle, "Resume settings once");
+    check(!paused && dialog_state == quit_dialog_state::idle, "Resume the main menu");
     check(!frame(), "Cancellation must finish the exit flow");
     pad.state.buttons = 0x1000;
     guest = input.GetState(0).value().state;
     check(guest.buttons == 0x1000, "Cancellation must release its input blocker");
+    pad.state.buttons = 0;
+    lollipop::request_main_menu_exit();
+    frame();
+    check(paused && dialog_state == quit_dialog_state::requested, "Retry after cancellation");
+    dialog_state = quit_dialog_state::failed;
+    frame();
+    frame();
+    check(!frame() && !paused && !quit && dialog_state == quit_dialog_state::idle,
+          "A failed native dialog must return to the menu without quitting");
+    pad.state.buttons = 0x1000;
+    check(input.GetState(0).value().state.buttons == 0x1000, "Failure must release input");
     pad.state.buttons = 0;
     lollipop::request_main_menu_exit();
     frame();

@@ -24,14 +24,16 @@ fn language_overrides(destination: &Path) -> Vec<String> {
     args
 }
 
-fn shader_completion(text: &str) -> Result<bool> {
+fn shader_completion(text: &str) -> Result<Option<&'static str>> {
     let values: Vec<_> = text.split_whitespace().collect();
     match values.as_slice() {
-        ["0", "0", "0", "Unsupported"] => Ok(false),
+        ["0", "0", "0", "Unsupported"] => Ok(Some(
+            "Shader preparation skipped. This adapter lacks D3D12 rasterizer ordered views. Shaders will compile during play.",
+        )),
         [done, total, "0", "Complete"]
             if done == total && total.parse::<u64>().is_ok_and(|n| n > 0) =>
         {
-            Ok(true)
+            Ok(None)
         }
         _ => anyhow::bail!(
             "Shader preparation did not finish. Check cache/shader-precompile.log before retrying."
@@ -39,7 +41,11 @@ fn shader_completion(text: &str) -> Result<bool> {
     }
 }
 
-pub(super) fn play_game(tools: &mut Tools, destination: &Path, shaders: bool) -> Result<()> {
+pub(super) fn play_game(
+    tools: &mut Tools,
+    destination: &Path,
+    shaders: bool,
+) -> Result<Option<&'static str>> {
     let build = platform::build_directory(destination);
     let cache = destination.join("cache");
     let mut args = vec![
@@ -125,17 +131,12 @@ pub(super) fn play_game(tools: &mut Tools, destination: &Path, shaders: bool) ->
                     }
                 }
             }
-            Ok(())
         },
     )?;
-    if shaders && !shader_completion(&fs::read_to_string(report)?)? {
-        tools.report(
-            "Shader preparation skipped",
-            "This adapter does not support D3D12 rasterizer ordered views. Shaders will compile during play.",
-            -1,
-        );
+    if shaders {
+        return shader_completion(&fs::read_to_string(report)?);
     }
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -144,8 +145,9 @@ mod tests {
 
     #[test]
     fn shader_completion_requires_a_consistent_final_record() {
-        assert!(shader_completion("6483 6483 0 Complete\n").unwrap());
-        assert!(!shader_completion("0 0 0 Unsupported").unwrap());
+        assert_eq!(shader_completion("6483 6483 0 Complete\n").unwrap(), None);
+        let notice = shader_completion("0 0 0 Unsupported").unwrap().unwrap();
+        assert!(notice.contains("skipped") && notice.contains("during play"));
         for invalid in [
             "0 0 0 Complete",
             "1 2 0 Complete",

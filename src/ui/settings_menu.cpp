@@ -363,11 +363,10 @@ private:
     for (int i = 0; i < 6; ++i) {
       const auto suffix = std::to_string(i);
       const bool active = !categories_ && selected_ == i;
-      fields["rowLine" + suffix + "._visible"] =
-          i < int(rows.size()) && !modal_was_open ? "true" : "false";
-      fields["rowArrow" + suffix + "._visible"] =
-          active && i < int(rows.size()) && !modal_was_open ? "true" : "false";
-      if (i >= int(rows.size()) || modal_was_open) {
+      const bool visible = i < int(rows.size()) && !modal_was_open;
+      fields["rowLine" + suffix + "._visible"] = visible ? "true" : "false";
+      fields["rowArrow" + suffix + "._visible"] = active && visible ? "true" : "false";
+      if (!visible) {
         text("row" + suffix, "");
         text("value" + suffix, "");
         continue;
@@ -398,7 +397,7 @@ private:
         selected_ = i;
         categories_ = false;
         adjust(setting, io.MousePos.x < point(810, 0).x ? -1 : 1);
-      } else if (!modal_was_open && !entering_list && active && (horizontal || accept))
+      } else if (!entering_list && active && (horizontal || accept))
         adjust(setting, horizontal ? horizontal : 1);
     }
     const int row_count = int(rows.size());
@@ -427,8 +426,7 @@ private:
       if (i == 0 && draft_ != saved_)
         label += " *";
       text("action" + std::to_string(i), modal_was_open ? "" : label, active);
-      clicked[i] = hit(actions[i], action_x[i], 625, 230, 55) ||
-                   (!categories_ && !modal_was_open && accept && active);
+      clicked[i] = hit(actions[i], action_x[i], 625, 230, 55) || (accept && active);
     }
     save = clicked[0];
     reset = clicked[1];

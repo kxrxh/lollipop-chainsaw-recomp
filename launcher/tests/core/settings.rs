@@ -62,6 +62,11 @@ fn retired_frame_rates_migrate_without_discarding_the_profile() {
         let mut settings = Settings::parse(&text).unwrap();
         assert_eq!(settings.values["lollipop_fps"], "60");
         assert_eq!(settings.values["vsync"], "false");
+        assert!(!settings.is_modified());
+        settings.values.insert("lollipop_fps".into(), "30".into());
+        assert!(settings.is_modified());
+        settings.values.insert("lollipop_fps".into(), "60".into());
+        assert!(!settings.is_modified());
         let rendered = settings.render().unwrap();
         assert!(rendered.starts_with("# My settings\r\n"));
         assert!(rendered.contains("lollipop_fps = \"60\"\r\n"));

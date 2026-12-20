@@ -64,6 +64,7 @@ pub(super) fn build_game(
     destination: &Path,
     sdk: &Path,
     toolchain: &toolchain::Toolchain,
+    template: &str,
 ) -> Result<()> {
     let source = destination.join("out/source");
     files::sync_kit(kit, &source)?;
@@ -78,7 +79,7 @@ pub(super) fn build_game(
     let game = destination.join("game");
     let manifest_path = build.join("codegen.toml");
     let content = manifest(
-        &fs::read_to_string(source.join(super::validate_game(&game)?))?,
+        &fs::read_to_string(source.join(template))?,
         &game,
         &generated,
     )?;
@@ -132,7 +133,7 @@ pub(super) fn build_game(
             &["-t".into(), "targets".into(), "all".into()],
             "Checking build paths",
             false,
-            || Ok(()),
+            || {},
         )?;
         check_response_paths(&build, &targets)?;
     }

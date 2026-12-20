@@ -212,6 +212,15 @@ int main(int argc, char** argv) try {
       const auto observed = pipeline_record(record(pixel, 15, rov));
       const auto generic = pipeline_record(record(pixel, 15, 0));
       const auto expected = record(sibling, 5, rov);
+      const auto input = root / "seed.txt";
+      const auto output = root / "predictions.txt";
+      std::ofstream(input, std::ios::binary) << header << observed;
+      std::ostringstream report;
+      lollipop::predict_shader_inventory(root / "prediction", input, output, report);
+      const auto bytes = read_bytes(output);
+      check(std::string(bytes.begin(), bytes.end()) ==
+                header + observed + "\n# [inferred]\n" + pipeline_record(expected) + '\n',
+            "Separate predictions from a final record without a newline");
       lollipop::prepare_shader_inventory(root / "prediction", root / "predicted-cache",
                                          header + observed + '\n' + generic + '\n',
                                          [](auto, auto, auto) {});

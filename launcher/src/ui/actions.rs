@@ -95,7 +95,7 @@ pub(super) fn handle(window: &MainWindow, state: &mut State, name: &str, tx: &mp
                     } else {
                         Default::default()
                     };
-                    game::run(
+                    let notice = game::run(
                         &kit,
                         &destination,
                         &executable,
@@ -103,19 +103,24 @@ pub(super) fn handle(window: &MainWindow, state: &mut State, name: &str, tx: &mp
                         action,
                         report,
                     )?;
-                    let message = if shortcut {
-                        match updater::create_shortcut(&destination, &executable) {
-                            Ok(()) => "Desktop shortcut created.".into(),
+                    if shortcut {
+                        let message = match updater::create_shortcut(&destination, &executable) {
+                            Ok(()) => "Desktop shortcut created.".to_owned(),
                             Err(e) => format!(
                                 "Game setup finished. Couldn't create the desktop shortcut. {e}"
                             ),
-                        }
-                    } else if matches!(action, game::Action::Shaders) {
-                        "Shader preparation complete. Ready when you are.".into()
+                        };
+                        return Ok(match notice {
+                            Some(text) => format!("{text} {message}"),
+                            None => message,
+                        });
+                    }
+                    let success = if matches!(action, game::Action::Shaders) {
+                        "Shader preparation complete. Ready when you are."
                     } else {
-                        String::new()
+                        ""
                     };
-                    Ok(message)
+                    Ok(notice.unwrap_or(success).into())
                 })();
                 let _ = tx.send(Event::GameDone(outcome(result)));
             });

@@ -109,22 +109,29 @@ int main(int argc, char** argv) try {
     for (size_t i = 0; i < size; ++i)
       input[i] = static_cast<uint8_t>(i);
     const auto packed = lollipop::pack_keyboard_prompts(input);
-    const size_t chunks = (size + 131071) / 131072;
-    size_t cursor = 16 + 8 * chunks;
-    for (size_t i = 0; i < chunks; ++i) {
-      const auto table = 16 + 8 * i;
-      const size_t length = (size_t(packed.at(table)) << 24) |
-                            (size_t(packed.at(table + 1)) << 16) |
-                            (size_t(packed.at(table + 2)) << 8) | packed.at(table + 3);
-      const auto expected =
-          std::span(input).subspan(i * 131072, std::min(size - i * 131072, size_t{131072}));
-      std::vector<uint8_t> output(expected.size());
-      check(length <= packed.size() - cursor &&
-                lollipop::decode_package_lzx(std::span(packed).subspan(cursor, length), output) &&
-                std::ranges::equal(output, expected),
-            "Stored prompt package round trip");
-      cursor += length;
+    std::vector<uint8_t> output{42};
+    const auto consumed = lollipop::append_package_chunk(packed, output, size + 1);
+    check(output.front() == 42 && std::ranges::equal(std::span(output).subspan(1), input),
+          "Append a stored prompt package without disturbing earlier chunks");
+    check(consumed < packed.size() && packed.size() - consumed < 32768,
+          "Leave the sector padding outside the compressed chunk");
+  }
+  auto test_chunk = lollipop::pack_keyboard_prompts(decoded);
+  const auto rejects_chunk = [](std::span<const uint8_t> data, size_t limit) {
+    std::vector<uint8_t> output;
+    try {
+      lollipop::append_package_chunk(data, output, limit);
+      return false;
+    } catch (const std::runtime_error&) {
+      return true;
     }
+  };
+  check(rejects_chunk(test_chunk, 3), "Reject a chunk exceeding the output limit");
+  check(rejects_chunk(std::span(test_chunk).first(23), 4), "Reject a truncated package table");
+  for (size_t index : {0, 7, 11, 19, 23}) {
+    ++test_chunk[index];
+    check(rejects_chunk(test_chunk, 4), "Reject incorrect package header and block lengths");
+    --test_chunk[index];
   }
   input_fixture app("lollipop-keyboard-controls-test");
   lollipop::testing::settings_fixture fixture;

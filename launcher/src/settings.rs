@@ -29,6 +29,7 @@ pub(crate) fn available(root: Option<&Path>, field: &str, value: &str) -> bool {
 #[derive(Clone, Default)]
 pub struct Settings {
     pub values: BTreeMap<String, String>,
+    loaded_values: BTreeMap<String, String>,
     original: Option<String>,
 }
 
@@ -135,7 +136,7 @@ impl Settings {
                 );
             }
         }
-        let values = FIELDS
+        let values: BTreeMap<String, String> = FIELDS
             .iter()
             .map(|field| {
                 let value = if field.name == "window_size" {
@@ -154,6 +155,7 @@ impl Settings {
             })
             .collect();
         Ok(Self {
+            loaded_values: values.clone(),
             values,
             original: Some(text.into()),
         })
@@ -190,10 +192,7 @@ impl Settings {
     }
 
     pub fn is_modified(&self) -> bool {
-        self.values
-            != Self::parse(self.original.as_deref().unwrap_or(""))
-                .expect("Loaded settings were already validated")
-                .values
+        self.values != self.loaded_values
     }
 
     pub fn render(&self) -> Result<String> {

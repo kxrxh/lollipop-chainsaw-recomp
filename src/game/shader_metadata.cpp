@@ -65,33 +65,10 @@ void put(std::vector<uint8_t>& data, size_t position, uint32_t value) {
     data.at(position + i) = uint8_t(value >> (24 - i * 8));
 }
 
-std::vector<uint8_t> unpack_chunk(bytes data, size_t offset) {
-  reader input{data, offset};
-  if (input.word() != 0x9e2a83c1 || input.word() != 0x20000)
-    throw std::runtime_error("Unsupported cooked shader compression");
-  const size_t packed = input.word(), size = input.word();
-  if (!size || size > max_size)
-    throw std::runtime_error("Invalid cooked shader package size");
-  const size_t blocks = (size + 0x1ffff) / 0x20000;
-  reader payload{data, input.position + blocks * 8};
-  std::vector<uint8_t> result(size);
-  size_t written = 0, consumed = 0;
-  for (size_t i = 0; i < blocks; ++i) {
-    const size_t source = input.word(), target = input.word();
-    if (target != std::min(size - written, size_t(0x20000)) ||
-        !decode_package_lzx(payload.take(source), std::span(result).subspan(written, target)))
-      throw std::runtime_error("Could not decompress cooked shader metadata");
-    written += target;
-    consumed += source;
-  }
-  if (consumed != packed)
-    throw std::runtime_error("Cooked shader block sizes disagree");
-  return result;
-}
-
 std::vector<uint8_t> unpack_package(bytes data) {
+  std::vector<uint8_t> result;
   if (word(data, 4) == 0x20000) {
-    auto result = unpack_chunk(data, 0);
+    append_package_chunk(data, result, max_size);
     if (word(result, 0) != 0x9e2a83c1 || word(result, 4) != 0x0008032d)
       throw std::runtime_error("Unsupported compressed shader package version");
     return result;
@@ -107,20 +84,18 @@ std::vector<uint8_t> unpack_package(bytes data) {
     return {data.begin(), data.end()};
   if (method != 4 || !count)
     throw std::runtime_error("Unsupported cooked shader package compression");
-  std::vector<uint8_t> result;
   for (size_t i = 0; i < count; ++i) {
     const size_t offset = chunks.word(), size = chunks.word();
     const size_t packed_offset = chunks.word(), packed_size = chunks.word();
-    if (offset > max_size || size > max_size - offset || offset < result.size())
+    if (offset > max_size || size > max_size - offset || (i && offset != result.size()))
       throw std::runtime_error("Invalid cooked shader chunk range");
-    if (result.empty()) {
+    if (!i) {
       const auto header = reader{data}.take(offset);
       result.assign(header.begin(), header.end());
     }
-    const auto decoded = unpack_chunk(reader{data, packed_offset}.take(packed_size), 0);
-    if (decoded.size() != size || result.size() != offset)
-      throw std::runtime_error("Noncontiguous cooked shader chunks");
-    result.insert(result.end(), decoded.begin(), decoded.end());
+    append_package_chunk(reader{data, packed_offset}.take(packed_size), result, offset + size);
+    if (result.size() != offset + size)
+      throw std::runtime_error("Incomplete cooked shader chunk");
   }
   return result;
 }

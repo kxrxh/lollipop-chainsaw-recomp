@@ -4,6 +4,7 @@
 #include <atomic>
 #include <imgui.h>
 #include <rex/hid/input_system.h>
+#include <utility>
 
 namespace lollipop {
 namespace {
@@ -29,20 +30,14 @@ exit_flow::~exit_flow() {
   }
 }
 
-bool exit_flow::request(std::function<void(bool)> resume_settings) {
-  if (pending_ || native_quit().status() != quit_dialog_state::idle)
-    return false;
-  resume_settings_ = std::move(resume_settings);
-  pending_ = true;
-  previous_buttons_ = 0xFFFF;
-  input_.AcquireUIBlock();
-  set_settings_pause(true);
-  return true;
-}
-
 bool exit_flow::update(ImGuiIO& io) {
-  if (main_menu_pending.exchange(false) && !pending_)
-    request();
+  if (main_menu_pending.exchange(false) && !pending_ &&
+      native_quit().status() == quit_dialog_state::idle) {
+    pending_ = true;
+    previous_buttons_ = 0xFFFF;
+    input_.AcquireUIBlock();
+    set_settings_pause(true);
+  }
   if (!pending_)
     return false;
   ImGui::SetNextFrameWantCaptureKeyboard(true);
@@ -53,13 +48,9 @@ bool exit_flow::update(ImGuiIO& io) {
     if (!released(input_, io))
       return true;
     dialog.dismiss();
-    if (resume_settings_)
-      resume_settings_(failed_);
-    else
-      set_settings_pause(false);
+    set_settings_pause(false);
     input_.ReleaseUIBlock();
     pending_ = finishing_ = false;
-    resume_settings_ = {};
   } else if (state == quit_dialog_state::idle) {
     if (released(input_, io))
       dialog.request();
@@ -96,7 +87,6 @@ bool exit_flow::update(ImGuiIO& io) {
     quit_();
   } else if (state == quit_dialog_state::cancelled || state == quit_dialog_state::failed) {
     finishing_ = true;
-    failed_ = state == quit_dialog_state::failed;
   }
   return true;
 }

@@ -1,8 +1,10 @@
-#include "package_lzx.h"
+#include "game/package_lzx.h"
 
 #include <algorithm>
 #include <cstring>
 #include <new>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 #include <rex/filesystem/xmem_lzx.h>
@@ -42,6 +44,39 @@ bool lollipop::decode_package_lzx(std::span<const uint8_t> packed, std::span<uin
     packed = packed.subspan(header + encoded);
   }
   return !remaining && rex::filesystem::LZXDecompressXMem(stream, output, chunk_size) == 0;
+}
+
+size_t lollipop::append_package_chunk(std::span<const uint8_t> data, std::vector<uint8_t>& output,
+                                      size_t limit) {
+  const auto word = [&](size_t offset) {
+    return uint32_t(data[offset]) << 24 | uint32_t(data[offset + 1]) << 16 |
+           uint32_t(data[offset + 2]) << 8 | data[offset + 3];
+  };
+  if (data.size() < 16 || word(0) != 0x9e2a83c1 || word(4) != chunk_size)
+    throw std::runtime_error("Invalid compressed package header");
+  const size_t packed = word(8), decoded = word(12);
+  if (!packed || !decoded || output.size() > limit || decoded > limit - output.size())
+    throw std::runtime_error("Invalid compressed package size");
+  const size_t blocks = (decoded + chunk_size - 1) / chunk_size;
+  const size_t header = 16 + blocks * 8;
+  if (header > data.size() || packed > data.size() - header)
+    throw std::runtime_error("Truncated compressed package");
+  auto payload = data.subspan(header, packed);
+  const auto start = output.size();
+  output.resize(start + decoded);
+  auto remaining = std::span(output).subspan(start);
+  for (size_t block = 0; block < blocks; ++block) {
+    const size_t source = word(16 + block * 8), target = word(20 + block * 8);
+    if (source > payload.size() || target != std::min(chunk_size, remaining.size()) ||
+        !decode_package_lzx(payload.first(source), remaining.first(target)))
+      throw std::runtime_error("Could not decode compressed package block " +
+                               std::to_string(block));
+    payload = payload.subspan(source);
+    remaining = remaining.subspan(target);
+  }
+  if (!payload.empty())
+    throw std::runtime_error("Compressed package block sizes disagree");
+  return header + packed;
 }
 
 bool lollipop_async_package_lzx(PPCRegister& flags, PPCRegister& destination, PPCRegister& size,

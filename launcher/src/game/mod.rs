@@ -53,6 +53,7 @@ pub(crate) struct ImportSource<'a> {
     pub copy_id: Option<&'a str>,
 }
 
+/// Successful actions may carry a notice to display instead of the usual completion text.
 pub fn run(
     kit: &Path,
     destination: &Path,
@@ -60,7 +61,7 @@ pub fn run(
     source: Option<&Path>,
     action: Action,
     report: Reporter,
-) -> Result<()> {
+) -> Result<Option<&'static str>> {
     platform::require_game_support()?;
     if matches!(action, Action::Install) {
         initialize(destination)?;
@@ -81,7 +82,7 @@ pub(crate) fn run_locked(
     action: Action,
     report: Reporter,
     _lock: &fs::File,
-) -> Result<()> {
+) -> Result<Option<&'static str>> {
     platform::require_game_support()?;
     let copy_id = source.as_ref().and_then(|input| input.copy_id);
     let source = source.map(|input| input.path);
@@ -107,7 +108,7 @@ pub(crate) fn run_locked(
     }
     let mut tools = Tools::new(report, &destination.join("out/launcher/latest.log"))?;
     let mut updating = false;
-    let result = (|| -> Result<()> {
+    let result = (|| {
         platform::check_closed(destination, executable)?;
         if can_update(destination) {
             recover(destination)?;
@@ -180,9 +181,13 @@ pub(crate) fn run_locked(
             "Checking game files",
             "Checking your copy of the game.",
         );
-        if !game.exists() {
+        let template = if game.exists() {
+            validate_game(&game)?.1
+        } else {
             let source = source.context("Choose an Xbox 360 ISO file to import.")?;
-            if source.is_dir() {
+            let extracted = source.is_dir();
+            // The managed launcher already validated the source when computing its copy ID.
+            if extracted && copy_id.is_none() {
                 validate_game(source)?;
             }
             let import = destination.join("cache/disc-import");
@@ -191,7 +196,7 @@ pub(crate) fn run_locked(
                 fs::remove_dir_all(&import)?;
             }
             fs::create_dir_all(import.parent().context("Missing import directory")?)?;
-            if source.is_dir() {
+            if extracted {
                 tools.report("Copying game files", "Importing the selected folder.", -1);
                 files::sync_kit(source, &import)?;
             } else {
@@ -220,14 +225,18 @@ pub(crate) fn run_locked(
                 )?;
             }
             tools.report("Verifying game files", "Checking the imported copy.", -1);
-            validate_game(&import).inspect_err(|error| {
+            let (hash, template) = validate_game(&import).inspect_err(|error| {
                 if platform::managed() {
                     println!("wrong-input game {error}");
                 }
             })?;
+            ensure!(
+                !extracted || copy_id.is_none_or(|id| id == hash),
+                "The extracted game changed during import. Retry with the original copy."
+            );
             publish_import(destination, &import, copy_id)?;
-        }
-        validate_game(&game)?;
+            template
+        };
         recomplauncher::refresh(&tools, executable, destination);
         tools.begin_step(
             InstallStep::BuildTools,
@@ -240,7 +249,7 @@ pub(crate) fn run_locked(
             "Preparing game code",
             "Preparing the source files for compilation.",
         );
-        build_game(&tools, kit, destination, &sdk, &toolchain)?;
+        build_game(&tools, kit, destination, &sdk, &toolchain, template)?;
         tools.report("Installing game files", "Saving the new build.", -1);
         #[cfg(windows)]
         packages::copy_runtime(&runtime, &stage(destination))?;
@@ -278,7 +287,7 @@ fn finish_installation(
     destination: &Path,
     had_playable: bool,
     launcher: Option<&Path>,
-) -> Result<()> {
+) -> Result<Option<&'static str>> {
     publish(destination, had_playable)?;
     if let Some(executable) = launcher {
         install_launcher(executable, destination).context(
@@ -290,11 +299,11 @@ fn finish_installation(
         "Preparing shaders",
         "Preparing shaders for your graphics settings.",
     );
-    play_game(tools, destination, true).context(
+    let notice = play_game(tools, destination, true).context(
         "The game build is installed, but shader preparation failed. Use Prepare shaders to retry.",
     )?;
     tools.report("Installation complete", "Ready to play", 100);
-    Ok(())
+    Ok(notice)
 }
 
 #[cfg(all(test, any(windows, target_os = "linux")))]
@@ -335,7 +344,10 @@ mod tests {
             &destination.join("out/launcher/prepare-test.log"),
         )
         .unwrap();
-        finish_installation(&mut tools, &destination, update, None).unwrap();
+        assert_eq!(
+            finish_installation(&mut tools, &destination, update, None).unwrap(),
+            None
+        );
         assert!(ready(&destination));
         assert!(
             fs::read_to_string(destination.join("cache/shader-precompile-progress.txt"))

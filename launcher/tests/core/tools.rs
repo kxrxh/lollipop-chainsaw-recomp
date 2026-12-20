@@ -69,7 +69,7 @@ fn background_process_output_stays_in_the_log_without_replacing_progress() {
                 ],
                 "Preparing shaders",
                 report_output,
-                || Ok(()),
+                || {},
             )
             .unwrap();
         assert!(output.contains("GPU startup diagnostic"));

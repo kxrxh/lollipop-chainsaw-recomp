@@ -352,7 +352,11 @@ void merge_recorded_shaders(const std::filesystem::path& library,
   programs = std::move(merged);
 }
 
-void apply_variants(std::string_view text, std::map<uint64_t, shader_program>& programs) {
+using variant_sources = std::map<uint64_t, uint64_t>;
+
+variant_sources apply_variants(std::string_view text,
+                               std::map<uint64_t, shader_program>& programs) {
+  variant_sources origins;
   std::istringstream file{std::string(text)};
   std::string line;
   while (read_line(file, line)) {
@@ -381,8 +385,20 @@ void apply_variants(std::string_view text, std::map<uint64_t, shader_program>& p
     if (!count || count > variant.code.size() / 8 || rex::HashXXH3(variant.code) != target)
       throw std::runtime_error("Shader variant checksum mismatch");
     add_programs(programs, {std::move(variant)});
+    origins.emplace(target, source);
   }
+  return origins;
 }
+std::vector<std::filesystem::path> shader_files(const std::filesystem::path& game) {
+  std::vector<std::filesystem::path> files;
+  for (const auto& entry : std::filesystem::recursive_directory_iterator(game / "AshGame"))
+    if (entry.is_regular_file() && (entry.path().extension() == ".xxx" ||
+                                    entry.path().filename() == "GlobalShaderCache-Xbox360.bin"))
+      files.push_back(entry.path());
+  std::ranges::sort(files);
+  return files;
+}
+
 void scan_package(std::span<const uint8_t> data, std::map<uint64_t, shader_program>& programs) {
   add_programs(programs, scan_shader_containers(data));
   std::vector<uint8_t> plain;
@@ -393,36 +409,7 @@ void scan_package(std::span<const uint8_t> data, std::map<uint64_t, shader_progr
     if (match.empty())
       break;
     const size_t offset = size_t(match.begin() - data.begin());
-    if (data.size() - offset < 16)
-      throw std::runtime_error("Incomplete compressed shader package header");
-    search = offset + 8;
-    const size_t packed = be32(data, offset + 8), decoded = be32(data, offset + 12);
-    if (!packed || !decoded || decoded > max_file_size - plain.size())
-      throw std::runtime_error("Invalid compressed shader package size");
-    const size_t blocks = (decoded + 0x1ffff) / 0x20000;
-    size_t cursor = offset + 16 + blocks * 8;
-    if (cursor > data.size() || packed > data.size() - cursor)
-      throw std::runtime_error("Incomplete compressed shader package");
-    const size_t start = plain.size();
-    plain.resize(start + decoded);
-    size_t written = 0, consumed = 0;
-    for (size_t block = 0; block < blocks; ++block) {
-      const size_t source_size = be32(data, offset + 16 + block * 8);
-      const size_t target_size = be32(data, offset + 20 + block * 8);
-      if (!source_size || target_size != std::min(decoded - written, size_t(0x20000)) ||
-          source_size > packed - consumed ||
-          !decode_package_lzx(data.subspan(cursor, source_size),
-                              std::span(plain).subspan(start + written, target_size)))
-        throw std::runtime_error("Could not decode shader package at " + std::to_string(cursor) +
-                                 " (" + std::to_string(source_size) + "/" +
-                                 std::to_string(target_size) + " bytes)");
-      cursor += source_size;
-      consumed += source_size;
-      written += target_size;
-    }
-    if (consumed != packed || written != decoded)
-      throw std::runtime_error("Shader package block sizes do not match");
-    search = cursor;
+    search = offset + append_package_chunk(data.subspan(offset), plain, max_file_size);
   }
   add_programs(programs, scan_shader_containers(plain));
 }
@@ -467,9 +454,11 @@ struct prediction {
   std::map<uint64_t, shader_program> programs;
 };
 
-prediction predict(std::span<const std::filesystem::path> files, std::string_view inventory,
-                   const std::map<uint64_t, shader_program>& disc, const shader_progress& progress,
-                   std::ostream& report, bool all_candidates = false) {
+prediction predict(std::span<const std::filesystem::path> files, const descriptions& known,
+                   const variant_sources& origins,
+                   const std::map<uint64_t, shader_program>& available,
+                   const shader_progress& progress, std::ostream& report,
+                   bool all_candidates = false) {
   shader_asset_metadata assets;
   size_t skipped = 0;
   for (size_t i = 0; i < files.size(); ++i) {
@@ -485,33 +474,21 @@ prediction predict(std::span<const std::filesystem::path> files, std::string_vie
              << '\n';
     }
   }
-  auto programs = disc;
+  // Metadata may supply additional programs. Borrow both sets of bytecode for prediction.
+  std::map<uint64_t, const shader_program*> programs;
+  for (const auto& [hash, program] : available)
+    programs.emplace_hint(programs.end(), hash, &program);
   std::map<uint64_t, const shader_interface*> originals;
   for (const auto& [binding, shader] : assets.interfaces) {
     originals.try_emplace(shader.program.hash, &shader);
-    const auto [it, inserted] = programs.try_emplace(shader.program.hash, shader.program);
+    const auto [it, inserted] = programs.try_emplace(shader.program.hash, &shader.program);
     if (!inserted &&
-        (it->second.vertex != shader.program.vertex || it->second.code != shader.program.code))
+        (it->second->vertex != shader.program.vertex || it->second->code != shader.program.code))
       throw std::runtime_error("Shader fingerprint collision in material metadata");
   }
-  apply_variants(inventory, programs);
-  const auto known = parse_inventory(inventory);
-  std::map<uint64_t, uint64_t> origins;
-  {
-    std::istringstream records{std::string(inventory)};
-    std::string line;
-    while (read_line(records, line)) {
-      if (!line.starts_with("variant "))
-        continue;
-      std::istringstream record(line);
-      std::string tag;
-      uint64_t target = 0, source = 0;
-      record >> tag >> std::hex >> target >> source;
-      origins.emplace(target, source);
-    }
-  }
   const auto origin = [&](uint64_t hash) {
-    return origins.contains(hash) ? origins.at(hash) : hash;
+    const auto it = origins.find(hash);
+    return it == origins.end() ? hash : it->second;
   };
   using state = std::pair<uint64_t, std::array<uint8_t, 32>>;
   using pass = std::tuple<std::string, std::string, std::string>;
@@ -524,7 +501,7 @@ prediction predict(std::span<const std::filesystem::path> files, std::string_vie
     std::vector<uint8_t> result;
     if (originals.contains(source) && programs.contains(bound))
       for (const auto i : originals.at(source)->fetches) {
-        const auto fetch = std::span(programs.at(bound).code).subspan(i * 12, 12);
+        const auto fetch = std::span(programs.at(bound)->code).subspan(i * 12, 12);
         result.insert(result.end(), fetch.begin(), fetch.end());
       }
     return result;
@@ -570,7 +547,7 @@ prediction predict(std::span<const std::filesystem::path> files, std::string_vie
           if (!(modification & rov_state_mask) ||
               (modification & ~rov_state_mask) != pixel.pixel_modification ||
               le64(d, 8) != (pixel.pixel_modification & 65535) ||
-              link_shader_interfaces(vertex, programs.at(le64(d, 0)), pixel).hash != le64(d, 0))
+              link_shader_interfaces(vertex, *programs.at(le64(d, 0)), pixel).hash != le64(d, 0))
             continue;
           std::array<uint8_t, 32> fixed;
           std::ranges::copy(std::span(d).last<32>(), fixed.begin());
@@ -612,7 +589,7 @@ prediction predict(std::span<const std::filesystem::path> files, std::string_vie
         if (const auto found = seeds.find(k); found != seeds.end())
           for (const auto seed : found->second) {
             const auto& a = pixel.program.code;
-            const auto& b = programs.at(seed).code;
+            const auto& b = programs.at(seed)->code;
             size_t different = std::max(a.size(), b.size()) - std::min(a.size(), b.size());
             for (size_t j = 0; j < std::min(a.size(), b.size()); ++j)
               different += a[j] != b[j];
@@ -625,7 +602,7 @@ prediction predict(std::span<const std::filesystem::path> files, std::string_vie
               (!known_pixels.contains(p.hash) && layout != preferred.at(v.hash)) ||
               !used_layouts.insert(layout).second)
             continue;
-          auto linked = link_shader_interfaces(vertex, programs.at(bound), pixel);
+          auto linked = link_shader_interfaces(vertex, *programs.at(bound), pixel);
           if (known_pixels.contains(p.hash) && !known_vertices.contains(linked.hash))
             continue;
           for (const auto& [rov, fixed] : state_it->second) {
@@ -768,16 +745,9 @@ uint32_t prepare_shader_inventory(const std::filesystem::path& game,
   const auto directory = cache / "shaders/shareable";
   const auto library = cache / "shaders/disc-library.xsh";
   const auto identity = cache / "shaders/disc-library.id";
-  std::vector<std::filesystem::path> files;
+  const auto files = shader_files(game);
   std::string fingerprint =
       "lollipop-disc-shaders-v3\n" + std::to_string(rex::HashXXH3(executable)) + '\n';
-  for (const auto& entry : std::filesystem::recursive_directory_iterator(game / "AshGame")) {
-    if (!entry.is_regular_file() || (entry.path().extension() != ".xxx" &&
-                                     entry.path().filename() != "GlobalShaderCache-Xbox360.bin"))
-      continue;
-    files.push_back(entry.path());
-  }
-  std::ranges::sort(files);
   for (const auto& path : files)
     fingerprint +=
         path.lexically_relative(game).generic_string() + ':' +
@@ -852,7 +822,7 @@ uint32_t prepare_shader_inventory(const std::filesystem::path& game,
   if (std::ranges::any_of(
           pipelines, [](const auto& entry) { return le64(entry.second, 0) == loading_copy_hash; }))
     add_programs(programs, {make_loading_copy_shader()});
-  apply_variants(inventory, programs);
+  const auto origins = apply_variants(inventory, programs);
   if (!d3d12_pipelines) {
     merge_recordings();
     publish_file(runtime_library, serialize_programs(programs, vulkan_shader_header));
@@ -905,7 +875,7 @@ uint32_t prepare_shader_inventory(const std::filesystem::path& game,
   }
   if (!predictions_ready) {
     std::ostringstream report;
-    predicted = predict(files, inventory, programs, progress, report);
+    predicted = predict(files, pipelines, origins, programs, progress, report);
     publish_file(predicted_library, serialize_programs(predicted.programs));
     std::vector<uint8_t> data(pipeline_header.begin(), pipeline_header.end());
     for (const auto& [hash, description] : predicted.pipelines) {
@@ -1035,12 +1005,12 @@ void collect_shader_inventory(const std::filesystem::path& cache,
     }
     text += encode_locations(locations);
   }
-  std::map<uint64_t, bool> needed;
+  std::set<uint64_t> needed;
   for (const auto& [hash, description] : pipelines)
     for (size_t offset : {size_t(0), size_t(16)})
       if (const auto shader = le64(description, offset))
-        needed.emplace(shader, true);
-  for (const auto& [hash, unused] : needed) {
+        needed.insert(shader);
+  for (const auto hash : needed) {
     if (disc.contains(hash))
       continue;
     if (!observed.contains(hash))
@@ -1117,19 +1087,17 @@ void predict_shader_inventory(const std::filesystem::path& game,
                               bool all_candidates) {
   const auto bytes = read_file(inventory);
   std::string text(bytes.begin(), bytes.end());
-  parse_inventory(text);
-  std::vector<std::filesystem::path> files;
-  for (const auto& entry : std::filesystem::recursive_directory_iterator(game / "AshGame"))
-    if (entry.is_regular_file() && (entry.path().extension() == ".xxx" ||
-                                    entry.path().filename() == "GlobalShaderCache-Xbox360.bin"))
-      files.push_back(entry.path());
-  std::ranges::sort(files);
+  const auto known = parse_inventory(text);
+  const auto files = shader_files(game);
   std::map<uint64_t, shader_program> disc;
   for (const auto& path : files)
     scan_package(read_file(path), disc);
   auto available = disc;
-  apply_variants(text, available);
-  auto predicted = predict(files, text, disc, [](auto, auto, auto) {}, report, all_candidates);
+  const auto origins = apply_variants(text, available);
+  auto predicted =
+      predict(files, known, origins, available, [](auto, auto, auto) {}, report, all_candidates);
+  if (!text.ends_with('\n'))
+    text += '\n';
   text += "# [inferred]\n";
   for (const auto& [hash, program] : predicted.programs)
     if (!available.contains(hash))

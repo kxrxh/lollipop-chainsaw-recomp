@@ -51,12 +51,13 @@ pub fn initialize(destination: &Path) -> Result<()> {
     }
     files::atomic_write(&marker, IDENTITY.as_bytes())
 }
-pub fn validate_game(folder: &Path) -> Result<&'static str> {
+pub fn validate_game(folder: &Path) -> Result<(String, &'static str)> {
     ensure!(
         folder.join("default.xex").is_file(),
         "Missing default.xex. Check that your disc was fully extracted."
     );
-    let template = match files::hash_file(&folder.join("default.xex"))?.as_str() {
+    let hash = files::hash_file(&folder.join("default.xex"))?;
+    let template = match hash.as_str() {
         GAME_HASH => "lollipop_manifest.toml",
         JAPAN_GAME_HASH => "lollipop_japan_manifest.toml",
         _ => anyhow::bail!(
@@ -69,7 +70,7 @@ pub fn validate_game(folder: &Path) -> Result<&'static str> {
             "Missing game directory: {name}. Check that your disc was fully extracted."
         );
     }
-    Ok(template)
+    Ok((hash, template))
 }
 pub(crate) fn validate_source_location(source: &Path, destination: &Path) -> Result<PathBuf> {
     let source_path = platform::canonical_path(source)?;

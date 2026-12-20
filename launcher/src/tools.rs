@@ -90,7 +90,7 @@ impl Tools {
         args: &[String],
         activity: &str,
     ) -> Result<String> {
-        self.run_polled(program, directory, args, activity, true, || Ok(()))
+        self.run_polled(program, directory, args, activity, true, || {})
     }
     pub fn run_polled(
         &self,
@@ -99,7 +99,7 @@ impl Tools {
         args: &[String],
         activity: &str,
         report_output: bool,
-        mut poll: impl FnMut() -> Result<()>,
+        mut poll: impl FnMut(),
     ) -> Result<String> {
         self.log(&format!("{} {args:?}", program.display()))?;
         if report_output {
@@ -156,11 +156,7 @@ impl Tools {
             let out = scope.spawn(move || consume(Box::new(stdout)));
             let err = scope.spawn(move || consume(Box::new(stderr)));
             let status = loop {
-                if let Err(error) = poll() {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(error);
-                }
+                poll();
                 if let Some(status) = child.try_wait()? {
                     break status;
                 }

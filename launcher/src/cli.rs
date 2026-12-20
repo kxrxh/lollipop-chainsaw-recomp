@@ -86,9 +86,6 @@ pub fn run(request: &Request, executable: &Path) -> Result<()> {
     if request.prepare {
         println!("progress 0 Checking game files and installed version");
     }
-    if let Some(folder) = source.as_deref().filter(|path| path.is_dir()) {
-        game::validate_game(folder).inspect_err(|error| println!("wrong-input game {error}"))?;
-    }
     if !request.prepare {
         let report: Reporter = Arc::new(|progress| {
             let text =
@@ -102,7 +99,8 @@ pub fn run(request: &Request, executable: &Path) -> Result<()> {
             None,
             game::Action::Play,
             report,
-        );
+        )
+        .map(|_| ());
     }
     let preparation = Mutex::new(progress::Preparation::default());
     let report: Reporter = Arc::new(move |event| {
@@ -124,11 +122,13 @@ pub fn run(request: &Request, executable: &Path) -> Result<()> {
     let copy = source
         .as_ref()
         .map(|path| {
-            files::hash_file(&if path.is_dir() {
-                path.join("default.xex")
+            if path.is_dir() {
+                game::validate_game(path)
+                    .inspect_err(|error| println!("wrong-input game {error}"))
+                    .map(|(hash, _)| hash)
             } else {
-                path.to_owned()
-            })
+                files::hash_file(path)
+            }
         })
         .transpose()?;
     let marker = destination.join("out/launcher/recomplauncher-build.txt");
@@ -170,12 +170,14 @@ pub fn run(request: &Request, executable: &Path) -> Result<()> {
     } else {
         copy
     };
+    let build = platform::build_directory(&destination);
     let already_built = game::ready(&destination)
-        && game::build_complete(&platform::build_directory(&destination))
+        && game::build_complete(&build)
+        && build.join("shader-precompile-v1.ready").is_file()
         && previous.lines().next() == Some(identity.as_str());
     if already_built {
         println!("progress 0 Preparing shaders for the existing build");
-        game::run_locked(
+        let notice = game::run_locked(
             Path::new(""),
             &destination,
             executable,
@@ -184,7 +186,7 @@ pub fn run(request: &Request, executable: &Path) -> Result<()> {
             report,
             &lock,
         )?;
-        println!("progress 1 Shaders ready");
+        println!("progress 1 {}", notice.unwrap_or("Shaders ready"));
         return Ok(());
     }
     ensure!(
@@ -211,7 +213,7 @@ pub fn run(request: &Request, executable: &Path) -> Result<()> {
         InstallStep::COUNT
     );
     let kit = packages::extract_kit(&destination.join("cache/source"))?;
-    game::run_locked(
+    let notice = game::run_locked(
         &kit,
         &destination,
         executable,
@@ -225,7 +227,7 @@ pub fn run(request: &Request, executable: &Path) -> Result<()> {
     )?;
     let copy = copy.unwrap_or_default();
     files::atomic_write(&marker, format!("{identity}\n{copy}").as_bytes())?;
-    println!("progress 1 Installation complete");
+    println!("progress 1 {}", notice.unwrap_or("Installation complete"));
     Ok(())
 }
 
@@ -617,12 +619,20 @@ mod tests {
         // Stop rebuilds before unpacking tools or accessing the network.
         fs::create_dir_all(destination.join("cache")).unwrap();
         fs::write(destination.join("cache/source"), "blocked source cache").unwrap();
-        for helper in ["lollipop_shader_tool", "lollipop_dlc_tool"] {
+        for required in [
+            platform::executable("lollipop_shader_tool"),
+            platform::executable("lollipop_dlc_tool"),
+            "shader-precompile-v1.ready".into(),
+        ] {
             fs::write(&marker, &identity).unwrap();
-            let path = build.join(platform::executable(helper));
+            let path = build.join(&required);
             fs::remove_file(&path).unwrap();
+            assert!(game::ready(destination));
             assert!(run(&request, Path::new("unused")).is_err());
-            assert!(!marker.exists(), "missing {helper} should force a rebuild");
+            assert!(
+                !marker.exists(),
+                "missing {required} should force a rebuild"
+            );
             fs::write(path, "build fixture").unwrap();
         }
         fs::write(&marker, "previous release\noriginal copy").unwrap();

@@ -636,27 +636,11 @@ prompt_packages make_prompt_packages(std::span<const uint8_t> startup) {
       (digest != expected && digest != japan))
     throw std::runtime_error(
         "Keyboard prompts require the verified disc's Startup.xxx");
-  const auto total = read32(startup, 12);
-  if (read32(startup, 0) != 0x9e2a83c1 || read32(startup, 4) != 0x20000 ||
-      total != (digest == japan ? 1910923 : 1893850))
-    throw std::runtime_error("Unsupported startup compression");
-  const auto blocks = (total + 0x1ffff) / 0x20000;
-  size_t cursor = 16 + blocks * 8;
-  std::vector<uint8_t> package(total);
-  size_t output = 0;
-  for (unsigned block = 0; block < blocks; ++block) {
-    const auto packed_size = read32(startup, 16 + block * 8);
-    const auto size = read32(startup, 20 + block * 8);
-    if (cursor > startup.size() || packed_size > startup.size() - cursor ||
-        size > package.size() - output)
-      throw std::runtime_error("Invalid startup compression bounds");
-    const auto packed = startup.subspan(cursor, packed_size);
-    if (!decode_package_lzx(packed, std::span(package).subspan(output, size)))
-      throw std::runtime_error("Could not decompress startup artwork");
-    cursor += packed_size;
-    output += size;
-  }
-  if (output != total) throw std::runtime_error("Incomplete startup artwork");
+  const size_t total = digest == japan ? 1910923 : 1893850;
+  std::vector<uint8_t> package;
+  append_package_chunk(startup, package, total);
+  if (package.size() != total)
+    throw std::runtime_error("Incomplete startup artwork");
 #ifdef _WIN32
   gdiplus_session renderer;
 #endif

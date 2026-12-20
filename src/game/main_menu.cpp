@@ -25,32 +25,23 @@ uint32_t read(std::span<const uint8_t> data, size_t at, size_t count = 4, bool b
     value = (value << 8) | data[at + (big ? i : count - i - 1)];
   return value;
 }
-void decode_menu_package(std::span<const uint8_t> source, std::span<uint8_t> package,
-                         size_t chunks) {
+bytes decode_menu_package(std::span<const uint8_t> source, size_t chunks, size_t header,
+                          size_t size) {
+  bytes package;
+  package.reserve(size);
+  package.insert(package.end(), source.begin(), source.begin() + header);
   for (size_t i = 0; i < chunks; ++i) {
     const auto summary = 117 + i * 16;
-    size_t output = read(source, summary), remaining = read(source, summary + 4);
-    const auto packed = read(source, summary + 8);
-    if (read(source, packed) != 0x9e2a83c1 || read(source, packed + 4) != 0x20000 ||
-        read(source, packed + 12) != remaining)
-      throw std::runtime_error("Unsupported menu compression");
-    const auto blocks = (remaining + 0x1ffff) / 0x20000;
-    size_t cursor = packed + 16 + blocks * 8;
-    for (size_t block = 0; block < blocks; ++block) {
-      const auto count = read(source, packed + 16 + block * 8);
-      const auto size = read(source, packed + 20 + block * 8);
-      if (cursor > source.size() || count > source.size() - cursor || output > package.size() ||
-          size > package.size() - output || size > remaining ||
-          !decode_package_lzx(source.subspan(cursor, count),
-                              std::span(package).subspan(output, size)))
-        throw std::runtime_error("Could not decode native menu");
-      cursor += count;
-      output += size;
-      remaining -= size;
-    }
-    if (remaining)
-      throw std::runtime_error("Incomplete native menu");
+    const size_t offset = read(source, summary), decoded = read(source, summary + 4);
+    const size_t packed = read(source, summary + 8), length = read(source, summary + 12);
+    if (offset != package.size() || offset > size || decoded > size - offset ||
+        packed > source.size() || length > source.size() - packed)
+      throw std::runtime_error("Invalid native menu chunk range");
+    append_package_chunk(source.subspan(packed, length), package, offset + decoded);
+    if (package.size() != offset + decoded)
+      throw std::runtime_error("Incomplete native menu chunk");
   }
+  return package;
 }
 void put(bytes& data, size_t at, uint32_t value, size_t count = 4, bool big = true) {
   for (size_t i = 0; i < count; ++i) {
@@ -673,10 +664,9 @@ std::vector<uint8_t> make_options_menu(std::span<const uint8_t> source) {
     throw std::runtime_error("Options requires a verified disc package");
   const auto chunks = read(source, 113);
   const auto last = 117 + (chunks - 1) * 16;
-  bytes package(read(source, last) + read(source, last + 4));
   const auto header = read(source, 117);
-  std::copy_n(source.begin(), header, package.begin());
-  decode_menu_package(source, package, chunks);
+  auto package =
+      decode_menu_package(source, chunks, header, read(source, last) + read(source, last + 4));
   size_t record = read(package, 37);
   unsigned changed = 0;
   for (unsigned i = 0; i < read(package, 33); ++i) {
@@ -736,9 +726,7 @@ std::vector<uint8_t> make_main_menu(std::span<const uint8_t> source, std::string
     throw std::runtime_error("Quit Game requires the verified disc's MENU_PL.xxx");
   const bool japanese = digest == japan;
   const size_t header = japanese ? 0x815 : 0x809;
-  bytes package(japanese ? 8339562 : 8331940);
-  std::copy_n(source.begin(), header, package.begin());
-  decode_menu_package(source, package, 11);
+  auto package = decode_menu_package(source, 11, header, japanese ? 8339562 : 8331940);
   // Keep all existing export/bulk-data offsets; append only the changed movie.
   const size_t export_record = japanese ? 33546 : 33378;
   const size_t movie_export = japanese ? 2298565 : 2296941;
