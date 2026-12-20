@@ -220,6 +220,69 @@ int main(int argc, char** argv) try {
       const auto prepared = root / "predicted-cache/shaders/shareable/565707D0.rov.d3d12.xpso";
       check(std::filesystem::file_size(prepared) == 12 + 2 * (8 + expected.size()),
             "Precompile the recorded and predicted specializations without the generic PSO");
+      const auto cache = root / "predicted-cache";
+      const auto guessed = record(pixel, 15, rov ^ (1ull << 52));
+      const auto other = record(pixel, 15, rov ^ (1ull << 53));
+      const auto seed = header + "# [recorded]\n" + observed + "\n# [inferred]\n" +
+                        pipeline_record(guessed) + "\n# [generic]\n" + generic + '\n';
+      const auto prepare = [&](const std::string& inventory) {
+        lollipop::prepare_shader_inventory(root / "prediction", cache, inventory,
+                                           [](auto, auto, auto) {});
+      };
+      const auto collect = [&](const char* name) {
+        const auto output = cache / name;
+        lollipop::collect_shader_inventory(cache, output, "Test");
+        const auto bytes = read_bytes(output);
+        return std::string(bytes.begin(), bytes.end());
+      };
+      prepare(seed);
+      const auto first = collect("cold.txt");
+      check(first.contains("# [recorded]\n" + observed + "\n# [inferred]\n" +
+                           pipeline_record(guessed) + "\n# [generic]\n" + generic + '\n') &&
+                !first.contains(pipeline_record(expected)),
+            "Preserve bundled provenance without promoting unplayed predictions");
+      check(collect("cold.txt") == first, "A repeated collection keeps inferred modes separate");
+      std::ofstream(cache / "legacy.txt") << header << observed << '\n'
+                                          << pipeline_record(guessed) << '\n';
+      check(collect("legacy.txt") == first, "A flat legacy collection cannot promote guesses");
+      write(cache / "shaders/bundled-inventory.txt", std::array<uint8_t, 1>{0});
+      prepare(seed);
+      check(collect("repaired.txt") == first, "Repair a damaged inventory snapshot at startup");
+      const auto log = prepared.parent_path() / "565707D0.rov.d3d12.observed";
+      write(log, {});
+      std::ostringstream discovery;
+      lollipop::discover_shader_pipelines(cache / "cold.txt", std::array{prepared}, discovery);
+      check(
+          discovery.str().starts_with("# Already covered: 0, reusable: 0, need full collection: 0"),
+          "Discovery ignores pipelines that were only preloaded");
+      auto live = read_bytes(prepared);
+      le64(live, rex::HashXXH3(other));
+      live.insert(live.end(), other.begin(), other.end());
+      write(prepared, live);
+      const auto replacement = header + observed + '\n';
+      prepare(replacement);
+      const auto upgraded = collect("upgraded.txt");
+      check(upgraded.contains(pipeline_record(other)) &&
+                !upgraded.contains(pipeline_record(guessed)),
+            "Retire old guesses while preserving a different observed mode");
+      check(!collect("legacy.txt").contains(pipeline_record(guessed)),
+            "An existing collection cannot reintroduce a retired guess");
+      prepare(seed);
+      std::vector<uint8_t> draws;
+      le64(draws, rex::HashXXH3(guessed));
+      le64(draws, rex::HashXXH3(expected));
+      write(log, draws);
+      const auto played = collect("cold.txt");
+      check(!played.contains("# [inferred]") && played.contains(pipeline_record(guessed)) &&
+                played.contains(pipeline_record(expected)) && played.contains(generic),
+            "Promote real cache hits on bundled and automatic predictions");
+      prepare(replacement);
+      check(collect("played-upgrade.txt").contains(pipeline_record(guessed)),
+            "An independently observed mode survives retirement of its seed");
+      write(cache / "shaders/automatic.xpso", std::array<uint8_t, 1>{0});
+      prepare(replacement);
+      check(collect("recovered.txt").contains(pipeline_record(guessed)),
+            "Recover observed draws even when automatic prediction history is damaged");
     }
     auto alias_pixel = pixel;
     be32(alias_pixel, 68, 0x0051);

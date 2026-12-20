@@ -94,7 +94,24 @@ def main(args):
                 raise RuntimeError("Unexpected resource binding mode.")
             if game.command("get gpu.xenos.async_shader_compilation") != "ok false":
                 raise RuntimeError("Missing pipelines did not finish before drawing.")
+            if WINDOWS and name == "warm":
+                # The first visit to a different scale should only build PSOs used by draws.
+                scale = 2 if game.command("get resolution_scale") == "ok 1" else 1
+                offset = len(text)
+                game.command(f"set resolution_scale {scale}")
+                game.log_contains(f"Live draw resolution scale applied: {scale}x{scale}", 60, offset)
+                game.log_contains(f"Frame output {1280 * scale}x{720 * scale}", 30, offset)
+                if re.search(r"Created \d+ graphics pipelines .*from the storage", read_text(log)[offset:]):
+                    raise RuntimeError(f"Live scaling replayed the full pipeline library. See {log}")
+                game.wait(lambda: game.command("capture") == f"ok {1280 * scale}x{720 * scale}",
+                          30, "Guest frame did not reach the new resolution")
             game.command("quit")
             game.clean_exit()
+            if WINDOWS:
+                recording = root / "cache/shaders/shareable/565707D0.rov.d3d12.xpso"
+                data = recording.read_bytes()
+                keys = [data[i:i + 8] for i in range(12, len(data), 72)]
+                if (len(data) - 12) % 72 or len(keys) != len(set(keys)):
+                    raise RuntimeError("Incomplete or duplicated D3D12 pipeline records after shutdown.")
             print(f"{name}: prepared shaders once, reached gameplay and captured a frame.")
     print(f"Evidence: {root}")

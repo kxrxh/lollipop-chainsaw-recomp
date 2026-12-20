@@ -125,7 +125,7 @@ fn malformed_and_duplicate_settings_are_rejected() {
         "window_height = 479",
         "window_height = 8193",
         "resolution_scale = 0",
-        "resolution_scale = 9",
+        "resolution_scale = 8",
         "anisotropic_override = -2",
         "anisotropic_override = 6",
     ] {
@@ -202,7 +202,7 @@ fn native_loader_accepts_the_launcher_profile_when_available() {
             ("fullscreen", "false", "false", "true"),
             ("vsync", "false", "false", "true"),
             ("present_letterbox", "false", "false", "true"),
-            ("resolution_scale", "3", "1", "8"),
+            ("resolution_scale", "3", "1", "7"),
             ("swap_post_effect", "fxaa", "none", "fxaa_extreme"),
             ("anisotropic_override", "4", "-1", "5"),
             ("lollipop_fps", "60", "30", "60"),

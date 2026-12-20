@@ -211,7 +211,7 @@ int main(int argc, char** argv) try {
     if (minimum || maximum) {
       for (const auto& [name, low, high] :
            {std::tuple{"window_width", "640", "8192"}, std::tuple{"window_height", "480", "8192"},
-            std::tuple{"resolution_scale", "1", "8"}, std::tuple{"anisotropic_override", "-1", "5"},
+            std::tuple{"resolution_scale", "1", "7"}, std::tuple{"anisotropic_override", "-1", "5"},
             std::tuple{"lollipop_fps", "30", "60"},
             std::tuple{"lollipop_shadow_resolution", "0", "1024"},
             std::tuple{"lollipop_music_volume", "0", "10"},
@@ -369,7 +369,7 @@ int main(int argc, char** argv) try {
       {"window_height", "479"},
       {"window_height", "8193"},
       {"resolution_scale", "0"},
-      {"resolution_scale", "9"},
+      {"resolution_scale", "8"},
       {"anisotropic_override", "-2"},
       {"anisotropic_override", "6"},
       {"lollipop_music_volume", "11"},

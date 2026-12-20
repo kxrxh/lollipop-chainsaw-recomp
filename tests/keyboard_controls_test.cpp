@@ -264,6 +264,32 @@ int main(int argc, char** argv) try {
   pad.state.buttons = 4096;
   state();
   check(!input.IsKeyboardActive(), "Repressing a pad button takes over while a stick stays held");
+  mouse(Button::kLeft, false);
+  pad.state = {};
+  state();
+  auto& left = input.GetSettings().left_stick_deadzone;
+  auto& right = input.GetSettings().right_stick_deadzone;
+  check(left.Set(0.50) && right.Set(0.25), "Set separate stick deadzones for hints");
+  input.NotifyKeyboardActivity();
+  pad.state.thumb_lx = 9000;
+  check(state().thumb_lx == 0 && input.IsKeyboardActive(),
+        "Left stick motion inside the configured deadzone keeps keyboard hints");
+  pad.state.thumb_rx = pad.state.thumb_ry = 6000;
+  check(state().thumb_rx == 6000 && !input.IsKeyboardActive(),
+        "Right stick diagonal outside the radial deadzone selects gamepad hints");
+  input.NotifyKeyboardActivity();
+  pad.state.thumb_rx += 100;
+  state();
+  check(input.IsKeyboardActive(), "A held diagonal with minor drift cannot steal hints");
+  pad.state = {};
+  state();
+  check(left.Set(0.25) && right.Set(0.50), "Swap stick deadzones for hints");
+  pad.state.thumb_ry = 9000;
+  check(state().thumb_ry == 0 && input.IsKeyboardActive(),
+        "Right stick motion inside the configured deadzone keeps keyboard hints");
+  pad.state.thumb_lx = pad.state.thumb_ly = 6000;
+  check(state().thumb_lx == 6000 && !input.IsKeyboardActive(),
+        "Left stick diagonal outside the radial deadzone selects gamepad hints");
   pad.set_connected(false);
   settings::SetFlagByName("mnk_mode", "false");
   check(state().buttons == 0, "Controller-only mode disables keyboard");

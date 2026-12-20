@@ -11,7 +11,10 @@
     "rexglue-shader-precompile.patch",
     "rexglue-shader-validation.patch",
     "rexglue-unicode.patch",
-    "rexglue-xmem-lzx.patch"
+    "rexglue-xmem-lzx.patch",
+    "rexglue-input-state.patch",
+    "rexglue-gpu-lifetime.patch",
+    "rexglue-shader-storage.patch"
   ],
   "windows": {
     "runtime": [

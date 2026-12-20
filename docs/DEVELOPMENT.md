@@ -86,6 +86,18 @@ inferred from similar draws. Prefer a recording when replacing an inferred
 mode. Entries without a known mode preserve shader relationships and skip
 precompilation until a matching draw is recorded.
 
+Keep the `# [recorded]`, `# [inferred]` and `# [generic]` section markers when
+editing an inventory. Collect after running the current build at least once.
+The collector reads the bundled inventory snapshot, automatic predictions
+and the `.observed` draw log alongside the ROV cache. A preloaded mode moves
+to the recorded group only when the game selects a ready pipeline for a draw.
+Keep those files together when transferring a cache for collection.
+
+The native D3D12 cache under `cache/shaders/local` is disposable. When the
+adapter or build changes, startup can retire recognized native blobs from
+other generations of this title after 14 days of inactivity. Shareable
+recordings and the user directory are independent of this cleanup.
+
 ## Frame timing
 
 ```sh

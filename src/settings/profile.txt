@@ -5,7 +5,7 @@ window_height int 480 8192
 fullscreen bool
 vsync bool
 present_letterbox bool
-resolution_scale int 1 8
+resolution_scale int 1 7
 swap_post_effect choice none fxaa fxaa_extreme
 anisotropic_override int -1 5
 lollipop_shadow_resolution choice 0 256 512 1024

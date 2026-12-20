@@ -40,7 +40,7 @@ struct game_options final : rex::SettingOwner {
               rex::kInitOnly);
   REX_SETTING(std::string, shader_progress, "", "Shader preparation progress file",
               rex::kInitOnly);
-  REX_SETTING(int32_t, resolution_scale, 2, "Draw resolution scale on both axes", rex::Range{1, 8});
+  REX_SETTING(int32_t, resolution_scale, 2, "Draw resolution scale on both axes", rex::Range{1, 7});
   REX_SETTING(bool, window_hidden, false, "Start the window hidden");
   REX_SETTING(bool, pc_settings, false, "Open PC settings");
   REX_SETTING(bool, cheats_menu, false, "Open the cheats menu");

@@ -94,7 +94,10 @@ def main(args):
                 previous = status
             time.sleep(0.1)
         status = read_text(report)
-        if process.returncode or not re.fullmatch(r"\d+ \d+ 0 Complete\n", status):
+        if not process.returncode and status == "0 0 0 Unsupported\n":
+            print("Shader preparation skipped. D3D12 rasterizer ordered views are unavailable.")
+            return
+        if process.returncode or not re.fullmatch(r"([1-9]\d*) \1 0 Complete\n", status):
             print("\n".join(read_text(cache / "shader-precompile.log").splitlines()[-30:]))
             raise RuntimeError("Shader preparation did not finish. Check the runtime log before retrying.")
     print("Shaders ready")

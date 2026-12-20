@@ -24,6 +24,21 @@ fn language_overrides(destination: &Path) -> Vec<String> {
     args
 }
 
+fn shader_completion(text: &str) -> Result<bool> {
+    let values: Vec<_> = text.split_whitespace().collect();
+    match values.as_slice() {
+        ["0", "0", "0", "Unsupported"] => Ok(false),
+        [done, total, "0", "Complete"]
+            if done == total && total.parse::<u64>().is_ok_and(|n| n > 0) =>
+        {
+            Ok(true)
+        }
+        _ => anyhow::bail!(
+            "Shader preparation did not finish. Check cache/shader-precompile.log before retrying."
+        ),
+    }
+}
+
 pub(super) fn play_game(tools: &mut Tools, destination: &Path, shaders: bool) -> Result<()> {
     let build = platform::build_directory(destination);
     let cache = destination.join("cache");
@@ -113,16 +128,11 @@ pub(super) fn play_game(tools: &mut Tools, destination: &Path, shaders: bool) ->
             Ok(())
         },
     )?;
-    if shaders {
-        let text = fs::read_to_string(report)?;
-        let values: Vec<_> = text.split_whitespace().collect();
-        ensure!(
-            values.len() == 4
-                && values[0].parse::<u64>().is_ok()
-                && values[1].parse::<u64>().is_ok()
-                && values[2] == "0"
-                && values[3] == "Complete",
-            "Shader preparation did not finish. Check cache/shader-precompile.log before retrying."
+    if shaders && !shader_completion(&fs::read_to_string(report)?)? {
+        tools.report(
+            "Shader preparation skipped",
+            "This adapter does not support D3D12 rasterizer ordered views. Shaders will compile during play.",
+            -1,
         );
     }
     Ok(())
@@ -131,6 +141,25 @@ pub(super) fn play_game(tools: &mut Tools, destination: &Path, shaders: bool) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shader_completion_requires_a_consistent_final_record() {
+        assert!(shader_completion("6483 6483 0 Complete\n").unwrap());
+        assert!(!shader_completion("0 0 0 Unsupported").unwrap());
+        for invalid in [
+            "0 0 0 Complete",
+            "1 2 0 Complete",
+            "2 1 0 Complete",
+            "2 2 1 Complete",
+            "2 2 0 Unsupported",
+            "0 0 1 Failed",
+            "1 1 0 Complete extra",
+            "x x 0 Complete",
+            "",
+        ] {
+            assert!(shader_completion(invalid).is_err(), "{invalid}");
+        }
+    }
 
     #[test]
     fn managed_launch_falls_back_only_for_missing_languages() {

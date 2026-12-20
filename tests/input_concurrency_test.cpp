@@ -2,10 +2,95 @@
 
 #include <array>
 #include <iostream>
+#include <stdexcept>
 #include <string_view>
+
+#include <SDL3/SDL.h>
+
+namespace {
+
+void check_sdl_events(input_fixture& app) {
+  auto& input = app.GetInput();
+  SDL_VirtualJoystickDesc desc;
+  SDL_INIT_INTERFACE(&desc);
+  desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+  desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+  desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+  desc.vendor_id = 0xa123;
+  desc.product_id = 0xb456;
+  desc.name = "Input test pad";
+  auto attach = [&] {
+    auto id = SDL_AttachVirtualJoystick(&desc);
+    if (!id)
+      throw std::runtime_error(SDL_GetError());
+    return id;
+  };
+  auto detach = [](SDL_JoystickID id) {
+    if (!SDL_DetachVirtualJoystick(id))
+      throw std::runtime_error(SDL_GetError());
+  };
+  auto push = [](SDL_Event event) {
+    if (!SDL_PushEvent(&event))
+      throw std::runtime_error(SDL_GetError());
+  };
+
+  // One pad vanishes before the next drain. Only its replacement may receive input.
+  const auto transient = attach();
+  detach(transient);
+  const auto pad = attach();
+  unsigned user = 0;
+  for (; user < rex::hid::IInputSystem::kMaxUsers; ++user) {
+    auto info = input.GetPadInfo(user);
+    if (info && info->vendor == desc.vendor_id && info->product == desc.product_id)
+      break;
+  }
+  if (user == rex::hid::IInputSystem::kMaxUsers)
+    throw std::runtime_error("Virtual pad was not assigned");
+  app.RunFrame();
+  (void)input.TakePadPresses(user);
+
+  // Device revision polls must handle bursts even when no one reads this pad.
+  SDL_Event axis{};
+  axis.gaxis.type = SDL_EVENT_GAMEPAD_AXIS_MOTION;
+  axis.gaxis.which = pad;
+  axis.gaxis.axis = SDL_GAMEPAD_AXIS_LEFTX;
+  SDL_Event button{};
+  button.gbutton.which = pad;
+  button.gbutton.button = SDL_GAMEPAD_BUTTON_SOUTH;
+  for (int batch = 0; batch < 128; ++batch) {
+    for (int i = 0; i < 128; ++i) {
+      axis.gaxis.value = static_cast<Sint16>(batch * 128 + i);
+      push(axis);
+    }
+    if (batch == 1) {
+      button.gbutton.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+      button.gbutton.down = true;
+      push(button);
+      button.gbutton.type = SDL_EVENT_GAMEPAD_BUTTON_UP;
+      button.gbutton.down = false;
+      push(button);
+    }
+    (void)input.GetPadInfo(user);
+    app.RunFrame();
+  }
+  const auto state = input.GetState(user).value().state;
+  if (state.thumb_lx != 16383 || state.buttons ||
+      input.TakePadPresses(user).value() != rex::hid::kPadA ||
+      input.TakePadPresses(user).value() != 0)
+    throw std::runtime_error("Lost SDL axis sample or short button press");
+  detach(pad);
+  if (input.GetPadInfo(user))
+    throw std::runtime_error("Removed virtual pad remained connected");
+}
+
+} // namespace
 
 int main(int argc, char** argv) try {
   if (argc == 2 && std::string_view(argv[1]) == "--sdl") {
+    // Keep a free user slot even on a host with four physical controllers.
+    if (!SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT, "0xa123/0xb456",
+                                 SDL_HINT_OVERRIDE))
+      throw std::runtime_error(SDL_GetError());
     input_fixture app("lollipop-sdl-input-test", true, "sdl3");
     // The guest must finish a pad read even while the UI thread is busy drawing a menu.
     // No physical controller is needed to exercise device discovery.
@@ -13,6 +98,7 @@ int main(int argc, char** argv) try {
     guest.join();
     app.RunFrame();
     (void)app.GetInput().GetStateForUI(0);
+    check_sdl_events(app);
     return 0;
   }
   input_fixture app("lollipop-input-test");
@@ -32,6 +118,32 @@ int main(int argc, char** argv) try {
   guest = input.GetState(0).value().state;
   if (guest.buttons != 0 || guest.left_trigger != 0 || guest.right_trigger != 0)
     return 4;
+  const auto focus = [&](bool focused) {
+    rex::InputEvent event{.type = focused ? rex::InputEvent::Type::kFocusGained
+                                          : rex::InputEvent::Type::kFocusLost};
+    input.OnInputEvent(event);
+  };
+  const auto check_suppressed = [&] {
+    const auto state = input.GetState(0).value().state;
+    if (state.buttons || state.left_trigger || state.right_trigger ||
+        input.TakePadPresses(0).value())
+      throw std::runtime_error("A focus change replayed a held menu action");
+  };
+  focus(false);
+  check_suppressed();
+  focus(true);
+  check_suppressed();
+  // Start with no mask. Closing the menu in the background must still latch every held control.
+  observed->state = {};
+  check_suppressed();
+  input.AcquireUIBlock();
+  observed->state.buttons = 0x3010;
+  observed->state.left_trigger = observed->state.right_trigger = 255;
+  focus(false);
+  input.ReleaseUIBlock();
+  check_suppressed();
+  focus(true);
+  check_suppressed();
   // New actions still work while the closing buttons remain held.
   observed->state.buttons = 0xB010;
   guest = input.GetState(0).value().state;
@@ -46,9 +158,11 @@ int main(int argc, char** argv) try {
   if (guest.buttons != 0x1000)
     return 10;
   // A physical release clears only that trigger's mask.
+  focus(false);
   observed->state.left_trigger = 0;
   (void)input.GetState(0);
   observed->state.left_trigger = 255;
+  focus(true);
   guest = input.GetState(0).value().state;
   if (guest.buttons != 0x1000 || guest.left_trigger != 255 || guest.right_trigger != 0)
     return 11;

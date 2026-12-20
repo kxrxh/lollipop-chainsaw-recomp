@@ -7,6 +7,7 @@
 #include <format>
 #include <fstream>
 #include <future>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 #ifdef _WIN32
@@ -16,6 +17,7 @@
 #endif
 
 #include <rex/app/title_app.h>
+#include <rex/exit_code.h>
 #include <rex/gpu/graphics_system.h>
 #include <rex/hid/input_system.h>
 #include <rex/kernel/title_paths.h>
@@ -170,13 +172,11 @@ protected:
         prefetch_recompiled_code();
       }
       const auto driver = GetGraphics().GetDriverName();
-      const bool can_prepare =
-          !cache.empty() && settings::Query<bool>("store_shaders") &&
-          (driver == "vulkan" ||
-           (driver == "d3d12" && settings::GetFlagByName("render_target_path_d3d12") == "rov"));
+      const bool can_prepare = !cache.empty() && settings::Query<bool>("store_shaders") &&
+                               (driver == "vulkan" || driver == "d3d12");
       if (prepare_only && !can_prepare)
         throw std::runtime_error(
-            "Shader preparation requires a cache directory and a Vulkan or D3D12 ROV "
+            "Shader preparation requires a cache directory and a Vulkan or D3D12 "
             "renderer with shader storage enabled.");
       if (can_prepare) {
         REX_TRY_VOID(prepare_shaders(title, game, cache));
@@ -205,7 +205,18 @@ protected:
       std::ofstream(rex::string::to_path(path), std::ios::trunc) << "0 0 1 Failed\n";
   }
 
-  void OnTitleExit(rex::kernel::TitleExitReason) override { RequestShutdown(); }
+  void OnTitleExit(rex::kernel::TitleExitReason reason) override {
+    using enum rex::kernel::TitleExitReason;
+    constexpr auto status = [](rex::kernel::TitleExitReason why) {
+      return why == kNormalExit || why == kHardExit ? rex::ExitCode::kSuccess
+                                                    : rex::ExitCode::kFailure;
+    };
+    static_assert(int(status(kNormalExit)) == 0 && int(status(kHardExit)) == 0);
+    static_assert(int(status(kBugCheck)) != 0 && int(status(kTitleDataError)) != 0);
+    if (status(reason) != rex::ExitCode::kSuccess)
+      REXLOG_ERROR("Title exited with {}", rex::kernel::GetTitleExitReasonName(reason));
+    rex::app::RequestShutdown(int(status(reason)));
+  }
 
   void OnRun() override {
     while (!rex::app::IsShutdownRequested() && RunFrame())
@@ -253,8 +264,6 @@ private:
       state->completed = completed;
       state->total = total;
       state->failed = std::max(state->failed, failed);
-      if (stage == "Complete")
-        state->compiled = true;
       const auto now = std::chrono::steady_clock::now();
       if (!progress.empty() &&
           (completed == total || now - last > std::chrono::milliseconds(100))) {
@@ -264,17 +273,38 @@ private:
       }
     };
     auto& gpu = GetGraphics();
+    using stage_type = rex::gpu::ShaderPrecompileStage;
+    struct storage_result {
+      stage_type stage;
+      uint32_t completed, total, failed;
+    };
+    std::optional<storage_result> result;
     gpu.SetShaderPrecompile(true, [&](auto stage, auto completed, auto total, auto failed) {
-      using enum rex::gpu::ShaderPrecompileStage;
-      report(stage == kShaders     ? "Compiling shader variants"
-             : stage == kPipelines ? "Creating graphics pipelines"
-                                   : "Complete",
+      using enum stage_type;
+      if (stage == kComplete || stage == kUnsupported) {
+        std::lock_guard lock(state->mutex);
+        result = {stage, completed, total, failed};
+        return;
+      }
+      report(stage == kShaders ? "Compiling shader variants" : "Creating graphics pipelines",
              completed, total, failed);
     });
     rex::ScopeGuard reset([&] { gpu.SetShaderPrecompile(false, {}); });
     REX_TRY_VOID(title.AttachForLaunch());
     auto worker = std::async(std::launch::async, [&] {
       const bool vulkan = gpu.GetDriverName() == "vulkan";
+      if (!vulkan && !gpu.UsesROV()) {
+        // Leave the RTV recording available for play without seeding an unused ROV cache.
+        auto prepared = gpu.PrepareShaderStorage();
+        if (!prepared)
+          throw std::runtime_error(prepared.error().GetDescription());
+        if (!result || result->stage != stage_type::kUnsupported || result->failed ||
+            result->completed != result->total)
+          throw std::runtime_error("Could not confirm the D3D12 render target path.");
+        REXLOG_WARN("Skipping ROV shader preparation because the renderer selected RTV");
+        report("Unsupported", 0, 0);
+        return;
+      }
 #ifdef _WIN32
       auto resource = FindResourceA(nullptr, MAKEINTRESOURCEA(104), RT_RCDATA);
       auto data = resource ? LoadResource(nullptr, resource) : nullptr;
@@ -302,10 +332,15 @@ private:
       auto prepared = gpu.PrepareShaderStorage();
       if (!prepared)
         throw std::runtime_error(prepared.error().GetDescription());
-      if (vulkan && !rex::app::IsShutdownRequested()) {
-        // Vulkan replays its own recorded pipeline state after importing the disc shader library.
-        report("Complete", program_count, program_count);
-      }
+      if (rex::app::IsShutdownRequested())
+        return;
+      if (!result || result->stage != stage_type::kComplete || result->failed || state->failed ||
+          result->completed != result->total || (!vulkan && !result->total) || !program_count)
+        throw std::runtime_error("Some shader pipelines could not be prepared.");
+      // Vulkan may have no recorded pipelines on first launch. Count imports only after
+      // the driver confirms successful storage initialization and replay.
+      const auto count = vulkan ? program_count : result->total;
+      report("Complete", count, count);
     });
     while (worker.wait_for(std::chrono::milliseconds(2)) != std::future_status::ready) {
       if (!RunFrame())
@@ -313,8 +348,6 @@ private:
     }
     try {
       worker.get();
-      if (!rex::app::IsShutdownRequested() && (!state->compiled || state->failed))
-        throw std::runtime_error("Some shader pipelines could not be prepared.");
     } catch (const std::exception& e) {
       if (!rex::app::IsShutdownRequested()) {
         report("Failed", 0, 0, 1);

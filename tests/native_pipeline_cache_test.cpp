@@ -67,6 +67,25 @@ int main(int argc, char** argv) try {
   check(bool(rex::platform::WriteHostFile(blocked, "file")), "Create unwritable cache fixture");
   cache.SetDirectory(blocked / "cache");
   check(!cache.Store(42, blob) && cache.Load(42).empty(), "An unavailable cache is a normal miss");
+  const auto local = root / "shaders/local";
+  const auto prior = local / "565707D0-1111111111111111-2222222222222222";
+  const auto current = local / "565707D0-1111111111111111-3333333333333333";
+  const auto old_blob = prior / "000000000000002A.pso";
+  const auto unrelated = prior / "000000000000002B.pso";
+  cache.SetDirectory(prior);
+  check(cache.Store(42, blob), "Write an older native generation");
+  std::ofstream(unrelated) << "unrelated";
+  std::ofstream(prior / "recording.xpso") << "recorded";
+  cache.SetDirectory(current);
+  check(std::filesystem::exists(old_blob), "Keep recently used native generations");
+  const auto stale = std::filesystem::file_time_type::clock::now() - std::chrono::days(15);
+  for (const auto& path : {old_blob, unrelated, prior / "recording.xpso", prior})
+    std::filesystem::last_write_time(path, stale);
+  rex::gpu::NativePipelineCache next;
+  next.SetDirectory(current);
+  check(!std::filesystem::exists(old_blob) && std::filesystem::exists(unrelated) &&
+            std::filesystem::exists(prior / "recording.xpso"),
+        "Retire only recognized stale native blobs from other identities");
   std::filesystem::remove_all(root);
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';

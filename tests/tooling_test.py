@@ -110,6 +110,31 @@ class ToolingTest(unittest.TestCase):
             self.assertTrue((self.root / "logs").is_dir())
             self.assertIn(f"--log.file_name={self.root.resolve() / 'logs/lollipop.log'}", run.call_args.args[0])
 
+    def test_shader_preparation_checks_the_final_counts(self):
+        build = self.root / "build"
+        build.mkdir()
+        (build / build_tools.executable("lollipop")).touch()
+        (build / "shader-precompile-v1.ready").touch()
+        (build / "shader-precompile-headless-v1.ready").touch()
+        parser = run_game.argparse.ArgumentParser()
+        run_game.add_arguments(parser)
+        args = parser.parse_args(["--build-directory", str(build), "--precompile-shaders",
+                                  "--cache-directory", str(self.root / "cache")])
+        with patch.object(run_game.subprocess, "Popen") as start, patch.object(run_game, "read_text") as read:
+            process = start.return_value.__enter__.return_value
+            process.poll.return_value = process.returncode = 0
+            for record in ("1 1 0 Complete", "0 0 0 Unsupported"):
+                read.return_value = record + "\n"
+                run_game.main(args)
+            for record in ("1 2 0 Complete", "0 0 0 Complete", "1 1 1 Complete", "1 1 0 Unsupported"):
+                read.return_value = record + "\n"
+                with self.assertRaises(RuntimeError):
+                    run_game.main(args)
+            process.returncode = 1
+            read.return_value = "1 1 0 Complete\n"
+            with self.assertRaises(RuntimeError):
+                run_game.main(args)
+
     # CTest on Windows can drop empty Git config values while retaining their keys.
     @patch.dict(os.environ, GIT_CONFIG_COUNT="0")
     def test_sdk_patch_stack_can_resume_and_repeat_overlapping_edits(self):
