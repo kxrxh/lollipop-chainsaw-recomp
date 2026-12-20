@@ -73,6 +73,8 @@ std::vector<uint8_t> container() {
   be32(data, 40, 12);
   for (unsigned i = 76; i < 88; ++i)
     data[i] = uint8_t(i);
+  // Both control-flow opcodes are NOPs. Keep the payload distinct from the zero vertex fixture.
+  data[82] = data[84] = 0;
   return data;
 }
 std::vector<uint8_t> compress(std::span<const uint8_t> input) {
@@ -236,20 +238,32 @@ int main(int argc, char** argv) try {
         return std::string(bytes.begin(), bytes.end());
       };
       prepare(seed);
+      const auto log = prepared.parent_path() / "565707D0.rov.d3d12.observed";
+      rejects([&] { collect("unpaired.txt"); });
+      write(log, {});
       const auto first = collect("cold.txt");
       check(first.contains("# [recorded]\n" + observed + "\n# [inferred]\n" +
                            pipeline_record(guessed) + "\n# [generic]\n" + generic + '\n') &&
                 !first.contains(pipeline_record(expected)),
             "Preserve bundled provenance without promoting unplayed predictions");
       check(collect("cold.txt") == first, "A repeated collection keeps inferred modes separate");
+      for (auto marker :
+           {"# Automatically inferred candidates; not observed draw records.", "# [inferred]"}) {
+        std::ofstream(cache / "predicted.txt") << seed << marker << '\n'
+                                               << pipeline_record(expected) << '\n';
+        check(collect("predicted.txt") == first && collect("predicted.txt") == first,
+              "Predictions cannot become recordings by collecting twice");
+      }
+      std::filesystem::remove(cache / "shaders/bundled-inventory.txt");
+      rejects([&] { collect("incomplete.txt"); });
+      prepare(seed);
       std::ofstream(cache / "legacy.txt") << header << observed << '\n'
-                                          << pipeline_record(guessed) << '\n';
+                                          << pipeline_record(guessed) << '\n'
+                                          << pipeline_record(other) << '\n';
       check(collect("legacy.txt") == first, "A flat legacy collection cannot promote guesses");
       write(cache / "shaders/bundled-inventory.txt", std::array<uint8_t, 1>{0});
       prepare(seed);
       check(collect("repaired.txt") == first, "Repair a damaged inventory snapshot at startup");
-      const auto log = prepared.parent_path() / "565707D0.rov.d3d12.observed";
-      write(log, {});
       std::ostringstream discovery;
       lollipop::discover_shader_pipelines(cache / "cold.txt", std::array{prepared}, discovery);
       check(
@@ -259,6 +273,9 @@ int main(int argc, char** argv) try {
       le64(live, rex::HashXXH3(other));
       live.insert(live.end(), other.begin(), other.end());
       write(prepared, live);
+      std::vector<uint8_t> selected;
+      le64(selected, rex::HashXXH3(other));
+      write(log, selected);
       const auto replacement = header + observed + '\n';
       prepare(replacement);
       const auto upgraded = collect("upgraded.txt");
@@ -402,6 +419,10 @@ int main(int argc, char** argv) try {
     rejects([&] { lollipop::link_shader_interfaces(vertex, layout, pixel); });
   }
   check(lollipop::read_shader_library(valid_library).size() == 1, "Read validated shader library");
+  std::vector<uint8_t> invalid_exec(24);
+  be32(invalid_exec, 0, 0x2001);
+  be32(invalid_exec, 4, 0x2000);
+  rejects([&] { lollipop::read_shader_library(library(invalid_exec)); });
   rejects([&] { lollipop::read_shader_library(library(std::array<uint8_t, 8>{})); });
   rejects([&] { lollipop::read_shader_library(library(std::vector<uint8_t>(65536 * 4))); });
   for (size_t size = 9; size < valid_library.size(); ++size)
@@ -458,6 +479,13 @@ int main(int argc, char** argv) try {
     be32(expected, 4, 0x20261017);
     check(bytes == expected && count == 1 && lollipop::read_shader_library(bytes).size() == count,
           "Vulkan shader storage preserves the SDK version and microcode");
+    const auto disc = cache / "shaders/disc-library.xsh";
+    for (const auto& changed : {library(invalid_exec), library(std::vector<uint8_t>(12))}) {
+      write(disc, changed);
+      lollipop::prepare_shader_inventory(
+          root / "game", cache, header, [](auto, auto, auto) {}, {}, false);
+      check(read_bytes(disc) == valid_library, "Rebuild a changed but correctly hashed library");
+    }
   }
   auto variant = programs[0].code;
   variant[5] ^= 3;
@@ -511,6 +539,12 @@ int main(int argc, char** argv) try {
   std::vector<uint8_t> pipelines{'X', 'E', 'P', 'S', 'D', 'X', 'R', 'O', 0x20, 0x26, 0x12, 0x08};
   le64(pipelines, rex::HashXXH3(description));
   pipelines.insert(pipelines.end(), description.begin(), description.end());
+  const auto mark_observed = [](std::filesystem::path path, std::span<const uint8_t> records) {
+    std::vector<uint8_t> log;
+    for (size_t i = 12; i + 72 <= records.size(); i += 72)
+      log.insert(log.end(), records.begin() + i, records.begin() + i + 8);
+    write(path.replace_extension(".observed"), log);
+  };
   {
     const auto cache = root / "executable-cache";
     const auto collected = cache / "collected.txt";
@@ -525,6 +559,7 @@ int main(int argc, char** argv) try {
     image.insert(image.end(), variant.begin(), variant.end());
     write(runtime / "565707D0.xsh", library(variant));
     write(runtime / "565707D0.rov.d3d12.xpso", pipelines);
+    mark_observed(runtime / "565707D0.rov.d3d12.xpso", pipelines);
     auto collect = [&] {
       replay(cache, bundled.str(), image);
       lollipop::collect_shader_inventory(cache, collected, "Executable discovery");
@@ -560,6 +595,7 @@ int main(int argc, char** argv) try {
           "Clear stale locations when an image has no executable records");
   }
   write(cached_pipelines, pipelines);
+  mark_observed(cached_pipelines, {});
   const auto output = root / "collected.txt";
   {
     const auto automatic = root / "cache/shaders/automatic.xpso";
@@ -577,6 +613,7 @@ int main(int argc, char** argv) try {
     check(std::filesystem::file_size(cached_pipelines) == 12,
           "Retire old speculative pipelines when predictions are rebuilt");
     write(cached_pipelines, pipelines);
+    mark_observed(cached_pipelines, pipelines);
   }
   lollipop::collect_shader_inventory(root / "cache", output, "Synthetic variant");
   lollipop::collect_shader_inventory(root / "cache", output, "Merged synthetic variant");
@@ -668,6 +705,8 @@ int main(int argc, char** argv) try {
     add(d);
     write(recording, cache);
     std::ostringstream report;
+    rejects([&] { lollipop::discover_shader_pipelines(baseline, std::array{recording}, report); });
+    mark_observed(recording, cache);
     lollipop::discover_shader_pipelines(baseline, std::array{recording, recording}, report);
     auto reusable = missing_shader;
     reusable[2 * 32 + 1] = '1';
@@ -711,6 +750,7 @@ int main(int argc, char** argv) try {
                               }),
           "Prepare the exact engine copy shader without any warm-up play");
     const auto collected_copy = root / "generated-copy-inventory.txt";
+    mark_observed(generated_cache / "shaders/shareable/565707D0.rov.d3d12.xpso", {});
     lollipop::collect_shader_inventory(generated_cache, collected_copy, "Generated copy");
     std::ifstream collected_file(collected_copy);
     const std::string collected_text((std::istreambuf_iterator<char>(collected_file)), {});

@@ -11,6 +11,7 @@
 
 #include <rex/gpu/pipeline_creation.h>
 #include <rex/gpu/pipeline_observations.h>
+#include <rex/platform/file.h>
 
 namespace {
 void check(bool value, const char* message) {
@@ -54,6 +55,27 @@ void check_workers() {
   }
 }
 
+void check_storage_errors(const std::filesystem::path& path) {
+  using namespace rex::platform;
+  std::fstream file;
+  check(OpenStorageFile(file, path), "Create pipeline storage");
+  AppendStorageFile(file, "abcd", 4);
+  check(file.flush().good(), "Flush the initial record");
+  file.setstate(std::ios::badbit);
+  AppendStorageFile(file, "lost", 4);
+  ResetStorageFile(file, path, 0);
+  check(!file && std::filesystem::file_size(path) == 4, "Reopen must not hide a write failure");
+  file.close();
+  check(OpenStorageFile(file, path), "Start a new generation");
+  char bytes[8]{};
+  check(ReadStorageFile(file, bytes, 8) == 4 && file.eof(), "Short read at end of storage");
+  ResetStorageFile(file, path, 2);
+  check(file && std::filesystem::file_size(path) == 2, "Repair a partial tail after EOF");
+  ResetStorageFile(file, path.parent_path(), 0);
+  check(!file && !file.is_open(), "Failed resize must leave storage unusable");
+  std::filesystem::remove(path);
+}
+
 void check_observations() {
   namespace fs = std::filesystem;
   const auto directory =
@@ -61,6 +83,7 @@ void check_observations() {
       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
   check(fs::create_directories(directory), "Isolated fixture directory");
   const auto storage = directory / "game.rov.d3d12.xpso";
+  check_storage_errors(storage);
   const auto observed = directory / "game.rov.d3d12.observed";
   constexpr uint64_t hash = 0x0807060504030201ull;
   rex::gpu::PipelineObservations log;

@@ -51,6 +51,13 @@ public:
       in_call.fetch_sub(1);
       return state;
     }
+    rex::u16 TakeDevicePresses(rex::hid::PadDeviceID) override {
+      if (!press_between_reads)
+        return 0;
+      press_between_reads = false;
+      state.buttons |= rex::hid::kPadA;
+      return rex::hid::kPadA;
+    }
     rex::Result<rex::hid::PadCapabilities> GetDeviceCapabilities(rex::hid::PadDeviceID) override {
       return rex::hid::PadCapabilities{};
     }
@@ -65,6 +72,7 @@ public:
     }
 
     rex::hid::PadState state;
+    bool press_between_reads = false;
     bool connected = false;
     rex::u64 revision = 1;
     std::atomic<bool> concurrent{false};

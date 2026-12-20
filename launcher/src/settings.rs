@@ -125,6 +125,9 @@ impl Settings {
                 if legacy_deadzone(&name, &value) {
                     value = "0.99".into();
                 }
+                if name == "resolution_scale" && value == "8" {
+                    value = "7".into();
+                }
                 validate(&name, &value)?;
                 ensure!(
                     stored.insert(name.clone(), value).is_none(),

@@ -59,6 +59,18 @@ bool check_failed_wait() {
 } // namespace
 
 int main() {
+  using rex::gpu::CanBeginSubmission;
+  static_assert(!CanBeginSubmission(0, 1, false));
+  static_assert(!CanBeginSubmission(1, 1, true));
+  static_assert(!CanBeginSubmission(UINT64_MAX, 1, false));
+  static_assert(CanBeginSubmission(1, 1, false));
+  std::vector<uint32_t> drained;
+  auto idle = [&](uint32_t family) { drained.push_back(family); };
+  rex::gpu::DrainVulkanQueues(false, true, 1, 2, idle);
+  rex::gpu::DrainVulkanQueues(true, true, 3, 3, idle);
+  rex::gpu::DrainVulkanQueues(true, true, 4, 5, idle);
+  if (drained != std::vector<uint32_t>{2, 3, 4, 5})
+    return 2;
   using rex::gpu::IsD3D12QueueIdle;
   static_assert(IsD3D12QueueIdle(false, false, 0, 1));
   static_assert(!IsD3D12QueueIdle(true, false, 0, 1), "The first submission failed to close");
@@ -78,7 +90,8 @@ int main() {
   static_assert(GetResolveReadbackAction(kFast, true, 64, 64, 0, 2) == kWaitForCurrent);
   static_assert(GetResolveReadbackAction(kFast, true, 64, 64, 2, UINT64_MAX) == kWaitForCurrent);
   static_assert(GetResolveReadbackAction(kFull, true, 64, 64, 2, 2) == kWaitForCurrent);
-  static_assert(GetResolveReadbackAction(kSome, true, 64, 64, 2, 1) == kSkip);
+  static_assert(GetResolveReadbackAction(kSome, true, 64, 64, 2, 1, false) == kWaitForCurrent);
+  static_assert(GetResolveReadbackAction(kSome, true, 64, 64, 2, 1, true) == kSkip);
   static_assert(GetResolveReadbackAction(kSome, false, 64, 0, 0, 0) == kWaitForCurrent);
   static_assert(GetResolveReadbackAction(kDisabled, false, 64, 0, 0, 0) == kSkip);
   if (!check_failed_wait()) {

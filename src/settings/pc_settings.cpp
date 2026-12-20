@@ -268,6 +268,8 @@ std::optional<pc_values> parse_profile(std::istream& file) {
     }
     if (name == "lollipop_fps" && (value == "90" || value == "120"))
       value = "60";
+    if (name == "resolution_scale" && value == "8")
+      value = "7";
     if (name == "left_stick_deadzone_percentage" || name == "right_stick_deadzone_percentage") {
       double deadzone{};
       const auto [end, error] =

@@ -20,11 +20,12 @@ Rerun CTest with `ctest --test-dir out/build/win-amd64-release --output-on-failu
 
 ### Live tests
 
-Both checks isolate saves, caches and captures under `out/`.
+These checks isolate saves, caches and captures under `out/`.
 
 | Command | Coverage |
 | --- | --- |
 | `python tools.py test-shaders` | Cold and warm shader caches |
+| `python tools.py test-shaders --switch-backends` | Windows RTV and Vulkan replay, asynchronous compilation and disc cache repair |
 | `python tools.py test-settings` | Windows D3D12 display changes, effects, render-scale rollback and [FPS limits](../scripts/live_settings.py) |
 
 To test with a copy of existing saves, add `--save-directory user` to `test-settings`.
@@ -88,10 +89,11 @@ precompilation until a matching draw is recorded.
 
 Keep the `# [recorded]`, `# [inferred]` and `# [generic]` section markers when
 editing an inventory. Collect after running the current build at least once.
-The collector reads the bundled inventory snapshot, automatic predictions
-and the `.observed` draw log alongside the ROV cache. A preloaded mode moves
-to the recorded group only when the game selects a ready pipeline for a draw.
-Keep those files together when transferring a cache for collection.
+Collection requires the bundled inventory snapshot and the ROV cache with
+its matching `.observed` draw log. Only selected pipelines count as new
+recordings. Preserve the section markers when merging inventories.
+For discovery, copy or rename the `.xpso` and `.observed` files together
+so both have the same stem.
 
 The native D3D12 cache under `cache/shaders/local` is disposable. When the
 adapter or build changes, startup can retire recognized native blobs from

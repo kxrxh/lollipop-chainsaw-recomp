@@ -105,6 +105,16 @@ fn settings_migrate_legacy_fps_and_preserve_unedited_controls() {
 }
 
 #[test]
+fn migrate_legacy_scale_only_on_load() {
+    let mut profile = Settings::parse("resolution_scale = \"8\"\nlollipop_fps = 60").unwrap();
+    assert_eq!(profile.values["resolution_scale"], "7");
+    assert_eq!(profile.values["lollipop_fps"], "60");
+    assert!(profile.render().unwrap().contains("resolution_scale = \"7\""));
+    profile.values.insert("resolution_scale".into(), "8".into());
+    assert!(profile.render().is_err());
+}
+
+#[test]
 fn malformed_and_duplicate_settings_are_rejected() {
     for text in [
         "lollipop_fps = 60\nlollipop_fps = 30",
@@ -125,7 +135,7 @@ fn malformed_and_duplicate_settings_are_rejected() {
         "window_height = 479",
         "window_height = 8193",
         "resolution_scale = 0",
-        "resolution_scale = 8",
+        "resolution_scale = 9",
         "anisotropic_override = -2",
         "anisotropic_override = 6",
     ] {

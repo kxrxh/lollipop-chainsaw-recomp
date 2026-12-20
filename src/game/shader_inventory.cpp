@@ -199,18 +199,26 @@ bool generic_pipeline(std::span<const uint8_t> description) {
   return le64(description, 16) && !(le64(description, 24) & rov_state_mask);
 }
 
-descriptions parse_inventory(std::string_view text, std::set<uint64_t>* inferred = nullptr) {
+descriptions parse_inventory(std::string_view text, std::set<uint64_t>* inferred = nullptr,
+                             std::set<uint64_t>* recorded = nullptr) {
   std::istringstream file{std::string(text)};
   std::string line;
   if (!read_line(file, line) || line != pipeline_inventory_header)
     throw std::runtime_error("Unsupported pipeline inventory");
   descriptions result;
   bool guessing = false;
+  bool recording = false;
   while (read_line(file, line)) {
-    if (line == "# [inferred]" || line.starts_with("# Legacy draw records with ROV modes inferred"))
+    if (line == "# [inferred]" ||
+        line.starts_with("# Legacy draw records with ROV modes inferred") ||
+        line.starts_with("# Automatically inferred candidates")) {
       guessing = true;
-    if (line == "# [recorded]" || line == "# [generic]")
+      recording = false;
+    }
+    if (line == "# [recorded]" || line == "# [generic]") {
       guessing = false;
+      recording = line == "# [recorded]";
+    }
     if (line.empty() || line.starts_with('#') || line.starts_with("variant ") ||
         line.starts_with("executable "))
       continue;
@@ -226,6 +234,8 @@ descriptions parse_inventory(std::string_view text, std::set<uint64_t>* inferred
       description[i] = uint8_t(value);
     }
     const auto hash = rex::HashXXH3(description);
+    if (recorded && recording)
+      recorded->insert(hash);
     if (result.emplace(hash, description).second && inferred && guessing &&
         !generic_pipeline(description))
       inferred->insert(hash);
@@ -233,21 +243,21 @@ descriptions parse_inventory(std::string_view text, std::set<uint64_t>* inferred
   return result;
 }
 
-std::set<uint64_t> observed_draws(const std::filesystem::path& directory) {
-  const auto path = directory / "565707D0.rov.d3d12.observed";
+std::set<uint64_t> observed_draws(std::filesystem::path path, bool required) {
+  path.replace_extension(".observed");
   std::set<uint64_t> draws;
   if (std::filesystem::is_regular_file(path)) {
     const auto data = read_file(path);
     // A crash may leave an incomplete last hash. The SDK repairs it on open.
     for (size_t i = 0; i + 8 <= data.size(); i += 8)
       draws.insert(le64(data, i));
+  } else if (required) {
+    throw std::runtime_error("Missing draw log " + path.string() + ". Copy it with the recording.");
   }
   return draws;
 }
 
 descriptions bundled_pipelines(const std::filesystem::path& path, std::set<uint64_t>& inferred) {
-  if (!std::filesystem::is_regular_file(path))
-    return {};
   const auto bytes = read_file(path);
   return parse_inventory(
       std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()), &inferred);
@@ -725,6 +735,7 @@ std::vector<shader_program> read_shader_library(std::span<const uint8_t> data) {
        !std::ranges::equal(data.first(shader_header.size()), vulkan_shader_header)))
     throw std::runtime_error("Unsupported shader library");
   std::vector<shader_program> programs;
+  std::vector<uint32_t> words;
   size_t offset = shader_header.size();
   while (offset < data.size()) {
     if (data.size() - offset < 12)
@@ -738,6 +749,11 @@ std::vector<shader_program> read_shader_library(std::span<const uint8_t> data) {
     const auto code = data.subspan(offset, size_t(length));
     if (rex::HashXXH3(code) != hash)
       throw std::runtime_error("Shader library checksum mismatch");
+    words.resize(code.size() / 4);
+    for (size_t i = 0; i < words.size(); ++i)
+      words[i] = be32(code, i * 4);
+    if (!rex::xenos::ucode::IsValidShaderCode(words))
+      throw std::runtime_error("Invalid control flow in shader library");
     programs.push_back(
         {hash, (count_type >> 31) == 0, std::vector<uint8_t>(code.begin(), code.end())});
     offset += size_t(length);
@@ -772,11 +788,15 @@ uint32_t prepare_shader_inventory(const std::filesystem::path& game,
   std::map<uint64_t, shader_program> programs;
   std::ifstream stamp_file(identity);
   std::string previous;
-  stamp_file >> previous;
+  uint64_t expected_hash = 0;
+  stamp_file >> previous >> expected_hash;
   stamp_file.close();
   if (previous == stamp && std::filesystem::is_regular_file(library)) {
     try {
-      add_programs(programs, read_shader_library(read_file(library)));
+      const auto bytes = read_file(library);
+      if (rex::HashXXH3(bytes) != expected_hash)
+        throw std::runtime_error("Disc shader cache changed");
+      add_programs(programs, read_shader_library(bytes));
     } catch (const std::runtime_error&) {
       programs.clear();
       progress("Rebuilding disc shader cache", 0, 0);
@@ -797,8 +817,10 @@ uint32_t prepare_shader_inventory(const std::filesystem::path& game,
       throw std::runtime_error("No supported shaders were found on this disc");
     // Only cache programs that a fresh installation can find without location records.
     add_programs(programs, scan_shader_containers(executable));
-    publish_file(library, serialize_programs(programs));
-    publish_file(identity, {reinterpret_cast<const uint8_t*>(stamp.data()), stamp.size()});
+    const auto bytes = serialize_programs(programs);
+    const auto id = stamp + " " + std::to_string(rex::HashXXH3(bytes));
+    publish_file(library, bytes);
+    publish_file(identity, {reinterpret_cast<const uint8_t*>(id.data()), id.size()});
   }
   const auto locations_path = cache / "shaders/executable-inventory.txt";
   auto locations = read_locations(inventory);
@@ -911,7 +933,7 @@ uint32_t prepare_shader_inventory(const std::filesystem::path& game,
   const auto pipeline_file = directory / "565707D0.rov.d3d12.xpso";
   const auto bundled = cache / "shaders/bundled-inventory.txt";
   if (std::filesystem::is_regular_file(pipeline_file)) {
-    const auto draws = observed_draws(directory);
+    const auto draws = observed_draws(pipeline_file, false);
     std::set<uint64_t> old_guesses;
     bool have_history = false;
     if (std::filesystem::is_regular_file(bundled)) {
@@ -961,36 +983,29 @@ void collect_shader_inventory(const std::filesystem::path& cache,
     throw std::runtime_error("Describe the scenes covered by this collection");
   const auto source = cache / "shaders/shareable/565707D0.rov.d3d12.xpso";
   auto pipelines = read_pipelines(read_file(source));
-  const auto draws = observed_draws(source.parent_path());
+  const auto draws = observed_draws(source, true);
   std::set<uint64_t> inferred;
   const auto bundled = cache / "shaders/bundled-inventory.txt";
-  auto seeds = bundled_pipelines(bundled, inferred);
-  const auto automatic = cache / "shaders/automatic.xpso";
-  if (std::filesystem::is_regular_file(automatic))
-    for (const auto& [hash, description] : read_pipelines(read_file(automatic)))
-      if (!draws.contains(hash))
-        pipelines.erase(hash);
-  pipelines.merge(seeds);
+  if (!std::filesystem::is_regular_file(bundled))
+    throw std::runtime_error("Missing bundled inventory snapshot. Copy it with the recording.");
+  // A cache contains preloaded candidates even when the automatic inventory is absent.
+  // Import additions only if a draw actually selected them.
+  std::erase_if(pipelines, [&](const auto& entry) { return !draws.contains(entry.first); });
+  pipelines.merge(bundled_pipelines(bundled, inferred));
   std::string previous_text;
   if (std::filesystem::is_regular_file(output)) {
     const auto previous = read_file(output);
     previous_text.assign(reinterpret_cast<const char*>(previous.data()), previous.size());
-    std::set<uint64_t> previous_inferred;
-    auto prior = parse_inventory(previous_text, &previous_inferred);
-    if (std::filesystem::is_regular_file(bundled)) {
-      // Older flat collections included every guess. Only explicitly recorded keys
-      // provide independent evidence. Do not resurrect retired guesses on a merge.
-      if (previous_text.contains("# [recorded]"))
-        for (const auto& [hash, description] : prior)
-          if (!previous_inferred.contains(hash))
-            inferred.erase(hash);
-      for (uint64_t hash : previous_inferred)
-        if (!pipelines.contains(hash))
-          prior.erase(hash);
-    } else {
-      inferred.merge(previous_inferred);
+    std::set<uint64_t> recorded;
+    auto prior = parse_inventory(previous_text, nullptr, &recorded);
+    for (const auto& [hash, description] : prior) {
+      if (recorded.contains(hash)) {
+        inferred.erase(hash);
+        pipelines.emplace(hash, description);
+      } else if (generic_pipeline(description)) {
+        pipelines.emplace(hash, description);
+      }
     }
-    pipelines.merge(prior);
   }
   std::map<uint64_t, shader_program> disc;
   add_programs(disc, read_shader_library(read_file(cache / "shaders/disc-library.xsh")));
@@ -1055,12 +1070,8 @@ void discover_shader_pipelines(const std::filesystem::path& inventory,
   for (const auto& path : recordings) {
     try {
       auto records = read_pipelines(read_file(path));
-      const auto directory = path.parent_path();
-      if (path.filename() == "565707D0.rov.d3d12.xpso" &&
-          std::filesystem::is_regular_file(directory / "565707D0.rov.d3d12.observed")) {
-        const auto draws = observed_draws(directory);
-        std::erase_if(records, [&](const auto& entry) { return !draws.contains(entry.first); });
-      }
+      const auto draws = observed_draws(path, true);
+      std::erase_if(records, [&](const auto& entry) { return !draws.contains(entry.first); });
       observed.merge(records);
     } catch (const std::runtime_error& error) {
       throw std::runtime_error(path.string() + ": " + error.what());
@@ -1119,7 +1130,7 @@ void predict_shader_inventory(const std::filesystem::path& game,
   auto available = disc;
   apply_variants(text, available);
   auto predicted = predict(files, text, disc, [](auto, auto, auto) {}, report, all_candidates);
-  text += "# Automatically inferred candidates; not observed draw records.\n";
+  text += "# [inferred]\n";
   for (const auto& [hash, program] : predicted.programs)
     if (!available.contains(hash))
       text += encode_variant(program, disc);

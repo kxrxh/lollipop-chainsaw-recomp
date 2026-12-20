@@ -13,6 +13,8 @@ def add_arguments(parser):
     test_arguments(parser, "shader-startup")
     parser.add_argument("--bindless", action="store_true")
     parser.add_argument("--prepare-only", action="store_true")
+    parser.add_argument("--switch-backends", action="store_true",
+                        help="Exercise RTV and Vulkan replay in one isolated Windows cache")
 
 
 def verify_vulkan_library(cache, expected):
@@ -30,7 +32,72 @@ def verify_vulkan_library(cache, expected):
         raise RuntimeError(f"Vulkan retained {count} of {expected} prepared shaders.")
 
 
+def check_renderer_switch(args, root):
+    cache = root / "cache"
+    shareable = cache / "shaders/shareable"
+    rtv = shareable / "565707D0.rtv.d3d12.xpso"
+    library = cache / "shaders/disc-library.xsh"
+    for name in ("rtv", "vulkan", "rtv-return", "vulkan-repair", "rtv-retry"):
+        vulkan = name.startswith("vulkan")
+        log, progress, control = root / f"{name}.log", root / f"{name}.txt", root / name
+        flags = [f"--log.file_name={log}", f"--lollipop.shader_progress={progress}",
+                 f"--lollipop.test_directory={control}", "--gpu.xenos.store_shaders=true",
+                 "--lollipop.window_hidden=true", "--ui.fullscreen=false", "--apu.mute=true",
+                 "--gpu.xenos.async_shader_compilation=true"]
+        if vulkan:
+            flags.append("--gpu.driver=vulkan")
+        else:
+            flags.extend(["--gpu.driver=d3d12", "--gpu.d3d12.render_target_path=rtv",
+                          "--gpu.d3d12.bindless=true"])
+        if name == "vulkan-repair":
+            # Drop one whole record. All remaining per-program checksums are still valid.
+            words = struct.unpack_from("<I", original, 16)[0] & 0x7fffffff
+            library.write_bytes(original[:8] + original[20 + 4 * words:])
+        arguments = launch_arguments(args.game_directory, root / "user", cache, flags)
+        with GameSession(args.build_directory, arguments, control, log) as game:
+            def captured():
+                if not control.is_dir() or not read_text(progress).strip().endswith(("Complete", "Unsupported")):
+                    return False
+                try:
+                    return game.command("capture").startswith("ok ")
+                except RuntimeError as error:
+                    if "No guest output frame is available" in str(error):
+                        return False
+                    raise
+
+            game.wait(captured, 600, "Renderer did not reach a frame", interval=0.25)
+            if game.command("get gpu.xenos.async_shader_compilation") != "ok true":
+                raise RuntimeError("Asynchronous compilation was not enabled.")
+            if not vulkan and game.command("get gpu.d3d12.bindless") != "ok true":
+                raise RuntimeError("D3D12 bindless rendering was not enabled.")
+            game.command("quit")
+            game.clean_exit()
+        status = read_text(progress).strip()
+        if vulkan:
+            if not re.fullmatch(r"([1-9]\d*) \1 0 Complete", status):
+                raise RuntimeError(f"Vulkan preparation failed. See {log}")
+            verify_vulkan_library(cache, int(status.split()[0]))
+            if name == "vulkan":
+                original = library.read_bytes()
+            elif library.read_bytes() != original:
+                raise RuntimeError("A changed disc shader library was not rebuilt.")
+        elif status != "0 0 0 Unsupported":
+            raise RuntimeError(f"Expected RTV without ROV preparation. See {log}")
+        if name == "rtv":
+            recording = rtv.read_bytes()
+            if len(recording) <= 12 or (len(recording) - 12) % 72:
+                raise RuntimeError("Expected complete RTV pipeline records.")
+        elif not rtv.read_bytes().startswith(recording):
+            raise RuntimeError(f"Lost RTV recordings after {name}. See {log}")
+        print(f"{name} passed with {status}")
+    print(f"Evidence: {root}")
+
+
 def main(args):
+    if args.switch_backends:
+        if not WINDOWS or args.prepare_only or args.bindless:
+            raise ValueError("--switch-backends runs both renderers on Windows and sets its own binding mode.")
+        return check_renderer_switch(args, new_output(args.output_directory))
     root = new_output(args.output_directory)
     for name in ("cold", "warm"):
         log, report, control = root / f"{name}.log", root / f"{name}-progress.txt", root / f"{name}-control"

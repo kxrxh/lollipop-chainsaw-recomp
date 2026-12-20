@@ -39,6 +39,7 @@ def probe_tools(executable, codegen, root):
     inventory, recording, manifest = (root / name for name in ("inventory.txt", "recording.xpso", "manifest.toml"))
     inventory.write_text("lollipop-pipelines-v1 d3d12-rov 20261208\n", encoding="utf-8")
     recording.write_bytes(b"XEPSDXRO\x20\x26\x12\x08")
+    recording.with_suffix(".observed").write_bytes(b"")
     manifest.write_text("", encoding="utf-8")
     for source, arguments, code, expected in [
         (executable.with_name("lollipop_shader_tool" + executable.suffix),

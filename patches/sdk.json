@@ -14,7 +14,8 @@
     "rexglue-xmem-lzx.patch",
     "rexglue-input-state.patch",
     "rexglue-gpu-lifetime.patch",
-    "rexglue-shader-storage.patch"
+    "rexglue-shader-storage.patch",
+    "rexglue-recovery.patch"
   ],
   "windows": {
     "runtime": [

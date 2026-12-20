@@ -105,6 +105,22 @@ int main(int argc, char** argv) try {
   auto& input = app.GetInput();
   auto* observed = &app.pad();
   observed->set_connected(true);
+  (void)input.TakePadPresses(0);
+  observed->press_between_reads = true;
+  if (input.TakePadPresses(0).value() != rex::hid::kPadA || input.TakePadPresses(0).value())
+    throw std::runtime_error("A latched press must not repeat as a held transition");
+  observed->state = {};
+  (void)input.GetState(0);
+  input.AcquireUIBlock();
+  observed->press_between_reads = true;
+  input.ReleaseUIBlock();
+  if (input.GetState(0).value().state.buttons || input.TakePadPresses(0).value())
+    throw std::runtime_error("A transition at menu close must remain blocked");
+  observed->state = {};
+  (void)input.GetState(0);
+  observed->state.buttons = rex::hid::kPadA;
+  if (input.TakePadPresses(0).value() != rex::hid::kPadA)
+    throw std::runtime_error("Repress after release must reach the guest");
   observed->state.buttons = 0x3010; // A, B and Start can close settings.
   observed->state.left_trigger = observed->state.right_trigger = 255;
   input.AcquireUIBlock();

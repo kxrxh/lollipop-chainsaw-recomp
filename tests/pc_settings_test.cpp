@@ -283,7 +283,8 @@ int main(int argc, char** argv) try {
       std::ofstream file(path);
       file << "vsync = \"false\"\n";
       if (legacy60)
-        file << "left_stick_deadzone_percentage = 1\nright_stick_deadzone_percentage = \"0.995\"\n";
+        file << "resolution_scale = \"8\"\n"
+             << "left_stick_deadzone_percentage = 1\nright_stick_deadzone_percentage = \"0.995\"\n";
       if (duplicate)
         file << "lollipop_music_volume = \"6\"\nlollipop_music_volume = \"4\"\n";
       else
@@ -291,7 +292,9 @@ int main(int argc, char** argv) try {
     }
     configure_pc_settings(path);
     if (legacy60)
-      check(lollipop::settings::Query<double>("left_stick_deadzone_percentage") == 0.99 &&
+      check(lollipop::settings::GetFlagByName("resolution_scale_x") == "7" &&
+                lollipop::settings::GetFlagByName("resolution_scale_y") == "7" &&
+                lollipop::settings::Query<double>("left_stick_deadzone_percentage") == 0.99 &&
                 lollipop::settings::Query<double>("right_stick_deadzone_percentage") == 0.99,
             "Legacy deadzones above the SDK cap migrate without losing the profile");
     check(lollipop::settings::GetFlagByName("vsync") == (duplicate ? "true" : "false") &&
