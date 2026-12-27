@@ -426,7 +426,8 @@ private:
       if (i == 0 && draft_ != saved_)
         label += " *";
       text("action" + std::to_string(i), modal_was_open ? "" : label, active);
-      clicked[i] = hit(actions[i], action_x[i], 625, 230, 55) || (accept && active);
+      clicked[i] =
+          hit(actions[i], action_x[i], 625, 230, 55) || (!entering_list && accept && active);
     }
     save = clicked[0];
     reset = clicked[1];

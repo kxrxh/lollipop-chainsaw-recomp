@@ -17,26 +17,9 @@ namespace lollipop {
 
 std::span<const pc_setting> pc_settings() {
   static const pc_setting settings[] = {
-      {"lollipop_language",
-       "Text language",
-       "Menus and dialogue subtitles.",
-       "INT",
-       -1,
-       {{"INT", "English"},
-        {"DEU", "German"},
-        {"ESM", "Spanish (Latin America)"},
-        {"ESN", "Spanish"},
-        {"FRA", "French"},
-        {"ITA", "Italian"},
-        {"PTB", "Portuguese (Brazil)"},
-        {"RUS", "Russian"},
-        {"JPN", "Japanese"}}},
-      {"lollipop_voice_language",
-       "Audio language",
-       "Spoken dialogue. Uses voices included on your disc.",
-       "auto",
-       -1,
-       {{"auto", "Game default"}, {"INT", "English"}, {"JPN", "Japanese"}}},
+      // Only the launcher offers language selection. Preserve both fields on save.
+      {"lollipop_language", "", "", "INT", -1, {}},
+      {"lollipop_voice_language", "", "", "auto", -1, {}},
       {"window_width",
        "Window resolution",
        "Fullscreen uses desktop resolution.",
@@ -357,19 +340,17 @@ bool save_pc_settings(const std::filesystem::path& path, const pc_values& values
     error = "Invalid settings. Nothing was saved.";
     return false;
   }
-  if (edits.size() != values.size()) {
-    std::ifstream file(path);
-    if (file) {
-      auto previous = parse_profile(file);
-      if (!previous) {
-        error = "Could not read the previous settings.";
-        return false;
-      }
-      edits.merge(*previous);
-    } else if (std::error_code ec; std::filesystem::exists(path, ec) || ec) {
+  // Startup ignores an invalid profile. Never overwrite it with fallback defaults.
+  if (std::ifstream file(path); file) {
+    auto previous = parse_profile(file);
+    if (!previous) {
       error = "Could not read the previous settings.";
       return false;
     }
+    edits.merge(*previous);
+  } else if (std::error_code ec; std::filesystem::exists(path, ec) || ec) {
+    error = "Could not read the previous settings.";
+    return false;
   }
   return write_profile(path, edits, error);
 }

@@ -334,7 +334,8 @@ int main(int argc, char** argv) try {
   for (const auto& option : pc_settings())
     if (std::string_view(option.name) == "lollipop_language" ||
         std::string_view(option.name) == "lollipop_voice_language")
-      check(option.page == -1, "Restart-only language selectors belong in the launcher");
+      check(option.page == -1 && option.choices.empty(),
+            "Restart-only language selectors belong in the launcher");
   check(validate_pc_edits(values), "Recommended profile validates");
   check(lollipop::requires_restart("resolution_scale", "vulkan") &&
             !lollipop::requires_restart("resolution_scale", "d3d12") &&
@@ -365,6 +366,13 @@ int main(int argc, char** argv) try {
   values["lollipop_language"] = "JPN";
   values["lollipop_voice_language"] = "INT";
   values["lollipop_sfx_volume"] = "7";
+  if (!path.parent_path().empty())
+    std::filesystem::create_directories(path.parent_path());
+  std::ofstream(path) << "lollipop_language=DEU\nmnk_sensitivity=29\nvsync=true\nvsync=false\n";
+  const auto malformed = read();
+  check(!save_pc_settings(path, values, error) && !error.empty() && read() == malformed,
+        "A full save without launch overrides must preserve a malformed profile");
+  std::ofstream(path) << "lollipop_language=DEU\nmnk_sensitivity=29\nvsync=false\n";
   check(save_pc_settings(path, values, error), "Save selected profile");
   const std::pair<const char*, const char*> invalid_values[] = {
       {"mnk_sensitivity", "nan"},

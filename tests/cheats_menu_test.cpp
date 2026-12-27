@@ -107,6 +107,15 @@ int main() try {
   frame();
   check(options->NeedsContinuousPaint() && !paused(),
         "Native Options must not force world pause and silence menu audio");
+  // Enter Display, wrap to Back, return to categories and re-enter Display.
+  for (const auto button : {0x1000, 1, 0x2000, 0x1000}) {
+    buttons(button);
+    buttons(0);
+  }
+  check(options->NeedsContinuousPaint() && lollipop::settings::Query<bool>("lollipop_pc_settings"),
+        "Re-entering the category must not also activate the selected Back action");
+  buttons(0x2000);
+  buttons(0);
   f6();
   check(paused(), "Cheats still pauses over native Options");
   f6();
