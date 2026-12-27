@@ -15,14 +15,27 @@ endif()
 find_package(rexglue 0.16.1 EXACT REQUIRED CONFIG)
 
 include(FetchContent)
+set(ach_revision ba51afdb16f59bd6bb3a7171a39c9b7ef2ae96f6)
 FetchContent_Declare(ach
     # Ninja appends .rsp to object paths. Leave room under the Windows path limit.
     BINARY_DIR "${CMAKE_BINARY_DIR}/ach"
-    URL https://codeload.github.com/elripalda/RecompAchievements/tar.gz/ba51afdb16f59bd6bb3a7171a39c9b7ef2ae96f6
+    URL https://codeload.github.com/elripalda/RecompAchievements/tar.gz/${ach_revision}
     URL_HASH SHA256=bd41354c79eddff9b3aaae96958799b4709735a59e9cde07be0dbeb8cc067cc4
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     SOURCE_SUBDIR sdk)
 FetchContent_MakeAvailable(ach)
+if(NOT TARGET rl_achievements)
+    # Brackets in the install path can prevent CMake from stripping the archive root.
+    add_subdirectory("${ach_SOURCE_DIR}/RecompAchievements-${ach_revision}/sdk" "${ach_BINARY_DIR}")
+endif()
+
+get_target_property(ach_sdk rl_achievements SOURCE_DIR)
+if(ach_sdk MATCHES "\\[")
+    # The SDK's own glob also treats literal brackets as a character class.
+    string(REPLACE "[" "[[]" ach_glob "${ach_sdk}/third_party/rcheevos/src")
+    file(GLOB ach_runtime "${ach_glob}/runtime/*.c" "${ach_glob}/util/*.c")
+    target_sources(rl_achievements PRIVATE ${ach_runtime})
+endif()
 
 set(LOLLIPOP_MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/lollipop_manifest.toml"
     CACHE FILEPATH "Code-generation manifest")

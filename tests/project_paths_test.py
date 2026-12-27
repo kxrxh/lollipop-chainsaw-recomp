@@ -71,6 +71,9 @@ def main(args):
                  f"-DLOLLIPOP_GENERATED_DIR={args.generated_directory.resolve()}", "-DBUILD_TESTING=OFF", "-DCMAKE_BUILD_TYPE=Release"], env=tools.env)
             targets = run([tools.ninja, "-C", build, "-t", "targets", "all"], env=tools.env, capture=True).stdout
             if WINDOWS:
+                for source in ("rl_achievements.c", "rc_runtime.c"):
+                    if f"{source}.obj:" not in targets:
+                        raise RuntimeError(f"Missing achievements source in {build}: {source}")
                 for obj in re.findall(r"^(.+\.obj): ", targets, re.M):
                     response = str(build / obj) + ".rsp"
                     if len(response.encode("utf-16-le")) // 2 >= 260:
