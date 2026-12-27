@@ -23,7 +23,7 @@ def main(args):
         return
     tools = get_build_tools(args.llvm_directory)
     sdk = args.rexglue_directory.resolve().parents[2]
-    with tempfile.TemporaryDirectory(prefix="lollipop-path-test-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="lc-") as temporary:
         root = Path(temporary)
         installer = root / "launcher output [1]" / executable("Lollipop Chainsaw Launcher")
         # Invoke the public entrypoint from outside the checkout.
@@ -62,17 +62,29 @@ def main(args):
             if any(re.search(r"^(game|user|cache|out|generated|tests|scripts|launcher/tests)/|\.(ps1|py|cs|csproj|xaml)$|default\.xex$|launcher/assets/(LICENSE\.(NET|Markdig)|NOTICES\.NET)$", name) for name in names):
                 raise RuntimeError("Launcher payload contains private data, tests or development scripts.")
             archive.extractall(player_source)
-        with zipfile.ZipFile(ROOT / "out/launcher/sdk.zip") as archive:
-            archive.extractall(player_sdk)
-        run([tools.cmake, "-S", player_source, "-B", build, "-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={tools.ninja}",
-             f"-DCMAKE_CXX_COMPILER={tools.clangxx}", f"-Drexglue_DIR={player_sdk / 'lib/cmake/rexglue'}",
-             f"-DLOLLIPOP_GENERATED_DIR={args.generated_directory.resolve()}", "-DBUILD_TESTING=OFF", "-DCMAKE_BUILD_TYPE=Release"], env=tools.env)
-        targets = run([tools.ninja, "-C", build, "-t", "targets", "all"], env=tools.env, capture=True).stdout
+
+        def configure(build, sdk):
+            with zipfile.ZipFile(ROOT / "out/launcher/sdk.zip") as archive:
+                archive.extractall(sdk)
+            run([tools.cmake, "-S", player_source, "-B", build, "-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={tools.ninja}",
+                 f"-DCMAKE_CXX_COMPILER={tools.clangxx}", f"-Drexglue_DIR={sdk / 'lib/cmake/rexglue'}",
+                 f"-DLOLLIPOP_GENERATED_DIR={args.generated_directory.resolve()}", "-DBUILD_TESTING=OFF", "-DCMAKE_BUILD_TYPE=Release"], env=tools.env)
+            targets = run([tools.ninja, "-C", build, "-t", "targets", "all"], env=tools.env, capture=True).stdout
+            if WINDOWS:
+                for obj in re.findall(r"^(.+\.obj): ", targets, re.M):
+                    response = str(build / obj) + ".rsp"
+                    if len(response.encode("utf-16-le")) // 2 >= 260:
+                        raise RuntimeError(f"Ninja response path too long: {response}")
+            return targets
+
         if WINDOWS:
-            for obj in re.findall(r"^(.+\.obj): ", targets, re.M):
-                response = str(build / obj) + ".rsp"
-                if len(response.encode("utf-16-le")) // 2 >= 260:
-                    raise RuntimeError(f"Ninja response path too long: {response}")
+            # At 75 units CMake used to retain one extra SDK path component,
+            # leaving the shader helper's allocator .obj.rsp at 264 units.
+            folder = "installation [clean]"
+            padding = max(1, 75 - len(str(root / folder).encode("utf-16-le")) // 2 - 1)
+            install = root / ("x" * padding) / folder
+            configure(install / "out/build/win", install / "out/tools/sdk/0123456789abcdef")
+        targets = configure(build, player_sdk)
         if re.search(r"(?m)^lollipop_([a-z_]*test|header_check|setup_check)(\.exe)?:", targets):
             raise RuntimeError("Player build includes development targets.")
         for helper in ("lollipop_shader_tool", "lollipop_dlc_tool"):

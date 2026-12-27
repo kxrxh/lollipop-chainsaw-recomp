@@ -8,6 +8,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 if(WIN32 AND CMAKE_GENERATOR MATCHES "Ninja")
     # Keep object paths containing shell metacharacters out of cmd.exe commands.
     set(CMAKE_NINJA_FORCE_RESPONSE_FILE ON)
+    # Shorten nested SDK object names early enough for Ninja's .obj.rsp files.
+    set(CMAKE_OBJECT_PATH_MAX 235)
 endif()
 
 find_package(rexglue 0.16.1 EXACT REQUIRED CONFIG)
