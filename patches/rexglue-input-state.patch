@@ -133,7 +133,7 @@ diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver
    switch (event.gaxis.axis) {
      case SDL_GAMEPAD_AXIS_LEFTX:
        pad.thumb_lx = event.gaxis.value;
-@@ -366,23 +393,24 @@ void SDL3InputDriver::State::OnButtonLocked(const SDL_Event& event) {
+@@ -366,23 +393,25 @@ void SDL3InputDriver::State::OnButtonLocked(const SDL_Event& event) {
    static_assert(SDL_GAMEPAD_BUTTON_SOUTH == 0);
    static_assert(SDL_GAMEPAD_BUTTON_DPAD_RIGHT == 14);
 
@@ -148,8 +148,9 @@ diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver
    if (event.gbutton.down) {
 -    controller->state.buttons = static_cast<u16>(controller->state.buttons | bit);
 -    controller->presses = static_cast<u16>(controller->presses | bit);
++    if (!(state.buttons & bit))
++      presses |= bit;
 +    state.buttons |= bit;
-+    presses |= bit;
    } else {
 -    controller->state.buttons = static_cast<u16>(controller->state.buttons & ~bit);
 +    state.buttons = static_cast<u16>(state.buttons & ~bit);
@@ -164,7 +165,7 @@ diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver
        return &controller;
      }
    }
-@@ -404,7 +432,17 @@ void SDL3InputDriver::State::Pump() const {
+@@ -404,7 +433,17 @@ void SDL3InputDriver::State::Pump() const {
    }
    // The UI thread can wait for the input system mutex that Pump holds. The pump is posted to
    // prevent a deadlock, and the pads are polled on the calling thread.
@@ -183,7 +184,7 @@ diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver
    SDL_UpdateJoysticks();
  }
 
-@@ -547,6 +585,15 @@ void SDL3InputDriver::EnumerateDevices(std::vector<PadDevice>& out) {
+@@ -547,6 +586,15 @@ void SDL3InputDriver::EnumerateDevices(std::vector<PadDevice>& out) {
  }
 
  Result<PadState> SDL3InputDriver::GetDeviceState(PadDeviceID id) {
@@ -199,7 +200,7 @@ diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver
    if (!state_ || !state_->gamepad_up) {
      return std::unexpected(NotConnected());
    }
-@@ -556,7 +603,14 @@ Result<PadState> SDL3InputDriver::GetDeviceState(PadDeviceID id) {
+@@ -556,7 +604,14 @@ Result<PadState> SDL3InputDriver::GetDeviceState(PadDeviceID id) {
    if (!controller) {
      return std::unexpected(NotConnected());
    }
@@ -215,7 +216,7 @@ diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver
  }
 
  u16 SDL3InputDriver::TakeDevicePresses(PadDeviceID id) {
-@@ -568,7 +622,9 @@ u16 SDL3InputDriver::TakeDevicePresses(PadDeviceID id) {
+@@ -568,7 +623,9 @@ u16 SDL3InputDriver::TakeDevicePresses(PadDeviceID id) {
    if (!controller) {
      return 0;
    }

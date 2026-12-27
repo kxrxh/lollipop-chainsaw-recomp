@@ -57,18 +57,19 @@ void check_sdl_events(input_fixture& app) {
   SDL_Event button{};
   button.gbutton.which = pad;
   button.gbutton.button = SDL_GAMEPAD_BUTTON_SOUTH;
+  auto set_a = [&](bool down) {
+    button.gbutton.type = down ? SDL_EVENT_GAMEPAD_BUTTON_DOWN : SDL_EVENT_GAMEPAD_BUTTON_UP;
+    button.gbutton.down = down;
+    push(button);
+  };
   for (int batch = 0; batch < 128; ++batch) {
     for (int i = 0; i < 128; ++i) {
       axis.gaxis.value = static_cast<Sint16>(batch * 128 + i);
       push(axis);
     }
     if (batch == 1) {
-      button.gbutton.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
-      button.gbutton.down = true;
-      push(button);
-      button.gbutton.type = SDL_EVENT_GAMEPAD_BUTTON_UP;
-      button.gbutton.down = false;
-      push(button);
+      set_a(true);
+      set_a(false);
     }
     (void)input.GetPadInfo(user);
     app.RunFrame();
@@ -78,6 +79,23 @@ void check_sdl_events(input_fixture& app) {
       input.TakePadPresses(user).value() != rex::hid::kPadA ||
       input.TakePadPresses(user).value() != 0)
     throw std::runtime_error("Lost SDL axis sample or short button press");
+  input.AcquireUIBlock();
+  set_a(true);
+  input.ReleaseUIBlock();
+  if (input.GetState(user).value().state.buttons || input.TakePadPresses(user).value())
+    throw std::runtime_error("The button used to close a menu reached gameplay");
+  // Both events arrive before the next game poll. The second hold is a new action.
+  set_a(false);
+  set_a(true);
+  if (input.GetState(user).value().state.buttons != rex::hid::kPadA ||
+      input.GetState(user).value().state.buttons != rex::hid::kPadA ||
+      input.TakePadPresses(user).value() != rex::hid::kPadA || input.TakePadPresses(user).value())
+    throw std::runtime_error("A fresh SDL press was lost after closing a menu");
+  input.AcquireUIBlock();
+  input.ReleaseUIBlock();
+  set_a(true);
+  if (input.GetState(user).value().state.buttons || input.TakePadPresses(user).value())
+    throw std::runtime_error("Duplicate down event replayed the button used to close a menu");
   detach(pad);
   if (input.GetPadInfo(user))
     throw std::runtime_error("Removed virtual pad remained connected");
