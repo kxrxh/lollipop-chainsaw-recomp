@@ -529,6 +529,31 @@ int main(int argc, char** argv) try {
   be32(invalid_exec, 0, 0x2001);
   be32(invalid_exec, 4, 0x2000);
   rejects([&] { lollipop::read_shader_library(library(invalid_exec)); });
+  {
+    auto invalid = raw;
+    be32(invalid, 8, uint32_t(invalid_exec.size()));
+    be32(invalid, 40, uint32_t(invalid_exec.size()));
+    invalid.resize(76);
+    invalid.insert(invalid.end(), invalid_exec.begin(), invalid_exec.end());
+    const auto cache = root / "bad-code-cache";
+    write(root / "bad-code/AshGame/valid.xxx", serialized);
+    write(root / "bad-code/AshGame/invalid.xxx", invalid);
+    for (bool d3d12 : {false, true}) {
+      rejects([&] {
+        lollipop::prepare_shader_inventory(
+            root / "bad-code", cache, header, [](auto, auto, auto) {}, {}, d3d12);
+      });
+      check(!std::filesystem::exists(cache / "shaders/disc-library.xsh") &&
+                !std::filesystem::exists(cache / "shaders/disc-library.id") &&
+                !std::filesystem::exists(cache / "shaders/shareable/565707D0.xsh"),
+            "Reject invalid EXEC before publishing any shader library or cache identity");
+    }
+    const auto packed = compress(invalid);
+    std::vector<uint8_t> compressed;
+    append_be32(compressed, {uint32_t(invalid.size()), uint32_t(packed.size())});
+    compressed.insert(compressed.end(), packed.begin(), packed.end());
+    rejects([&] { lollipop::scan_shader_containers(compressed); });
+  }
   rejects([&] { lollipop::read_shader_library(library(std::array<uint8_t, 8>{})); });
   rejects([&] { lollipop::read_shader_library(library(std::vector<uint8_t>(65536 * 4))); });
   for (size_t size = 9; size < valid_library.size(); ++size)
@@ -543,6 +568,14 @@ int main(int argc, char** argv) try {
           check(completed <= total, "Progress uses real work counts");
         });
   };
+  {
+    auto invalid = programs[0].code;
+    be32(invalid, 4, 0x2000); // EXEC points outside this one-instruction program.
+    std::ostringstream variant;
+    variant << header << "variant " << std::hex << rex::HashXXH3(invalid) << ' ' << programs[0].hash
+            << " 1 ffffffff 2000\n";
+    rejects([&] { prepare(variant.str()); });
+  }
   {
     std::vector<uint8_t> truncated(16);
     be32(truncated, 8, 0x9e2a83c1);
@@ -686,6 +719,9 @@ int main(int argc, char** argv) try {
     std::ofstream(locations) << truncated.str();
     check(collect() == first, "Discard a cached one-word shader even when its checksum matches");
     rejects([&] { replay(root / "short-shader", header + truncated.str(), image); });
+    std::ostringstream bad_code;
+    bad_code << header << "executable " << std::hex << rex::HashXXH3(invalid_exec) << " 0 18 1\n";
+    rejects([&] { replay(root / "invalid-shader", bad_code.str(), invalid_exec); });
     rejects([&] { replay(root / "bad-location", bundled.str() + "executable 1 0 c 1\n", image); });
     // The same program moves and changes byte order in a different executable.
     image.insert(image.begin() + 12, 4, 0);

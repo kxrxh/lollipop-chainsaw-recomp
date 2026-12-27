@@ -129,6 +129,13 @@ uint32_t be32(std::span<const uint8_t> data, size_t offset) {
   return uint32_t(data[offset]) << 24 | uint32_t(data[offset + 1]) << 16 |
          uint32_t(data[offset + 2]) << 8 | data[offset + 3];
 }
+void validate_shader_code(std::span<const uint8_t> code, std::vector<uint32_t>& words) {
+  words.resize(code.size() / 4);
+  for (size_t i = 0; i < words.size(); ++i)
+    words[i] = be32(code, i * 4);
+  if (!rex::xenos::ucode::IsValidShaderCode(words))
+    throw std::runtime_error("Invalid control flow in shader library");
+}
 uint32_t le32(std::span<const uint8_t> data, size_t offset) {
   return uint32_t(data[offset]) | uint32_t(data[offset + 1]) << 8 |
          uint32_t(data[offset + 2]) << 16 | uint32_t(data[offset + 3]) << 24;
@@ -380,6 +387,8 @@ shader_program executable_shader(uint64_t hash, executable_location location,
       std::reverse(code.begin() + i, code.begin() + i + 4);
   if (rex::HashXXH3(code) != hash)
     throw std::runtime_error("Executable shader does not match the supported disc");
+  std::vector<uint32_t> words;
+  validate_shader_code(code, words);
   return {hash, bool(flags & 1), std::move(code)};
 }
 
@@ -424,6 +433,7 @@ using variant_sources = std::map<uint64_t, uint64_t>;
 variant_sources apply_variants(std::string_view text,
                                std::map<uint64_t, shader_program>& programs) {
   variant_sources origins;
+  std::vector<uint32_t> words;
   std::istringstream file{std::string(text)};
   std::string line;
   while (read_line(file, line)) {
@@ -451,6 +461,7 @@ variant_sources apply_variants(std::string_view text,
     }
     if (!count || count > variant.code.size() / 8 || rex::HashXXH3(variant.code) != target)
       throw std::runtime_error("Shader variant checksum mismatch");
+    validate_shader_code(variant.code, words);
     add_programs(programs, {std::move(variant)});
     origins.emplace(target, source);
   }
@@ -717,6 +728,10 @@ prediction predict(const material_inventory& materials, const descriptions& know
     needed.insert(le64(d, 16));
   }
   std::erase_if(result.programs, [&](const auto& item) { return !needed.contains(item.first); });
+  std::vector<uint32_t> words;
+  for (const auto& [hash, program] : result.programs)
+    if (!available.contains(hash))
+      validate_shader_code(program.code, words);
   report << "# Material groups: " << assets.groups.size()
          << ", shader programs: " << originals.size()
          << ", shader interfaces: " << assets.interfaces.size()
@@ -729,7 +744,8 @@ prediction predict(const material_inventory& materials, const descriptions& know
 }
 } // namespace
 
-static std::vector<shader_program> scan_raw_containers(std::span<const uint8_t> data) {
+static std::vector<shader_program> scan_raw_containers(std::span<const uint8_t> data,
+                                                       std::vector<uint32_t>& words) {
   std::vector<shader_program> programs;
   for (size_t offset = 0; offset + 28 <= data.size(); ++offset) {
     const uint32_t signature = be32(data, offset);
@@ -747,6 +763,7 @@ static std::vector<shader_program> scan_raw_containers(std::span<const uint8_t> 
         length > physical_size - start)
       continue;
     const auto code = bytes.subspan(virtual_size + start, length);
+    validate_shader_code(code, words);
     programs.push_back(
         {rex::HashXXH3(code), vertex, std::vector<uint8_t>(code.begin(), code.end())});
   }
@@ -754,7 +771,8 @@ static std::vector<shader_program> scan_raw_containers(std::span<const uint8_t> 
 }
 
 std::vector<shader_program> scan_shader_containers(std::span<const uint8_t> data) {
-  auto programs = scan_raw_containers(data);
+  std::vector<uint32_t> words;
+  auto programs = scan_raw_containers(data, words);
   for (size_t offset = 0; offset + 22 <= data.size(); ++offset) {
     if (data[offset + 8] != 0xff)
       continue;
@@ -766,7 +784,7 @@ std::vector<shader_program> scan_shader_containers(std::span<const uint8_t> data
     std::vector<uint8_t> container(decoded);
     if (!decode_package_lzx(data.subspan(offset + 8, packed), container))
       continue;
-    auto found = scan_raw_containers(container);
+    auto found = scan_raw_containers(container, words);
     programs.insert(programs.end(), std::make_move_iterator(found.begin()),
                     std::make_move_iterator(found.end()));
   }
@@ -793,11 +811,7 @@ std::vector<shader_program> read_shader_library(std::span<const uint8_t> data) {
     const auto code = data.subspan(offset, size_t(length));
     if (rex::HashXXH3(code) != hash)
       throw std::runtime_error("Shader library checksum mismatch");
-    words.resize(code.size() / 4);
-    for (size_t i = 0; i < words.size(); ++i)
-      words[i] = be32(code, i * 4);
-    if (!rex::xenos::ucode::IsValidShaderCode(words))
-      throw std::runtime_error("Invalid control flow in shader library");
+    validate_shader_code(code, words);
     programs.push_back(
         {hash, (count_type >> 31) == 0, std::vector<uint8_t>(code.begin(), code.end())});
     offset += size_t(length);
