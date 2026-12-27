@@ -30,6 +30,17 @@ These checks isolate saves, caches and captures under `out/`.
 
 To test with a copy of existing saves, add `--save-directory user` to `test-settings`.
 
+### Reading performance logs
+
+Check `Video settings at launch` and any later changes to `Frame output`.
+With performance counters enabled, D3D12 logs the first frame queue wait over
+25 ms. If more occur in the next 119 frames, the summary includes the first
+wait in its count, total and peak. Count it once. Other fence waits, such as a
+queue drain during a resolution change, are logged separately.
+
+Check `Audio underruns at title unload` after a clean exit. A zero count can
+still occur when dialogue timing drifts relative to the video.
+
 ## Game integration
 
 Make guest calls on their owning thread. Patch UI packages in the cache and keep

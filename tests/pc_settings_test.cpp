@@ -105,12 +105,16 @@ int main(int argc, char** argv) try {
   values["window_height"] = "1440";
   if (mode == "--overrides") {
     std::filesystem::create_directories(path.parent_path());
-    std::ofstream(path) << "vsync = false\nwindow_width = 1600\n";
+    std::ofstream(path) << "  resolution_scale=1\nlollipop_fps=\"30\"\nvsync= false\n"
+                           "window_width\t=1600\n";
     check(lollipop::settings::SetFlagFromCommandLine("mnk_sensitivity", "75") &&
               lollipop::settings::SetFlagFromCommandLine("window_width", "1920"),
           "Install launch overrides");
     configure_pc_settings(path);
     auto edits = lollipop::read_pc_settings();
+    check(edits.at("lollipop_fps") == "30" && edits.at("resolution_scale") == "1" &&
+              lollipop::settings::GetFlagByName("resolution_scale_y") == "1",
+          "Compact assignments apply the FPS cap and both render scale axes");
     check(edits.at("vsync") == "false" && edits.at("mnk_sensitivity") == "75",
           "A launch override outside the menu range cannot invalidate unrelated file entries");
     edits["resolution_scale"] = "3";
@@ -129,11 +133,14 @@ int main(int argc, char** argv) try {
           "Ignore stale rollback notifications");
     check(!lollipop::restore_resolution_scale(path, "2", "0") && read() == restored,
           "An invalid rollback cannot corrupt a profile");
-    std::ofstream(path) << "vsync = true\nmnk_sensitivity = 75\n";
-    configure_pc_settings(path);
-    check(lollipop::settings::GetFlagByName("vsync") == "false",
-          "An invalid supplied value still rejects the entire file even when overridden");
-    std::ofstream(path) << "window_width = 1600\nvsync = true\nvsync = false\n";
+    for (const auto* invalid :
+         {"mnk_sensitivity=75", "lollipop_fps==60", "resolution_scale=1 extra", "=1"}) {
+      std::ofstream(path) << "vsync=true\n" << invalid << '\n';
+      configure_pc_settings(path);
+      check(lollipop::settings::GetFlagByName("vsync") == "false",
+            "An invalid supplied value still rejects the entire file even when overridden");
+    }
+    std::ofstream(path) << "window_width = 1600\nvsync=true\nvsync = false\n";
     const auto malformed = read();
     check(!save_pc_settings(path, edits, error) && !error.empty() && read() == malformed,
           "Keep hidden preferences intact when the previous profile cannot be merged");

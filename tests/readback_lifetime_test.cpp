@@ -5,6 +5,7 @@
 #include <utility>
 #include <vector>
 
+#include <rex/gpu/frame_queue.h>
 #include <rex/gpu/readback_lifetime.h>
 
 namespace {
@@ -59,6 +60,24 @@ bool check_failed_wait() {
 } // namespace
 
 int main() {
+  static_assert(rex::gpu::kD3D12QueueFrames == 2);
+  rex::gpu::FrameQueueWaits waits;
+  for (uint64_t frame = 500; frame < 740; ++frame) {
+    const auto offset = (frame - 500) % 120;
+    if (waits.Record(frame, offset == 42 ? 90000 : 30000) != (offset == 0) ||
+        waits.Due(frame) != (offset == 119)) {
+      std::cerr << "A continuous GPU wait should log one example per 120 frames\n";
+      return 1;
+    }
+    if (waits.Due(frame)) {
+      if (waits.count != 120 || waits.peak_us != 90000 || waits.total_us != 3660000)
+        return 1;
+      waits = {};
+    }
+  }
+  if (waits.Due(900) || !waits.Record(900, 26000) || !waits.Due(1019))
+    return 1;
+
   using rex::gpu::CanBeginSubmission;
   static_assert(!CanBeginSubmission(0, 1, false));
   static_assert(!CanBeginSubmission(1, 1, true));

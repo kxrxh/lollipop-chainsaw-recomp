@@ -17,6 +17,7 @@
 #endif
 
 #include <rex/app/title_app.h>
+#include <rex/apu/audio_system.h>
 #include <rex/exit_code.h>
 #include <rex/gpu/graphics_system.h>
 #include <rex/hid/input_system.h>
@@ -171,6 +172,15 @@ protected:
         set_game_ui_memory(title.GetMembase().GetBase());
       }
       const auto driver = GetGraphics().GetDriverName();
+      if (!prepare_only) {
+        REXLOG_INFO("Video settings at launch: {}, {} FPS limit, VSync {}, render scale {}x{}, "
+                    "anti-aliasing {}, depth of field {}",
+                    driver, settings::GetFlagByName("lollipop_fps"),
+                    settings::GetFlagByName("vsync"), settings::GetFlagByName("resolution_scale_x"),
+                    settings::GetFlagByName("resolution_scale_y"),
+                    settings::GetFlagByName("swap_post_effect"),
+                    settings::GetFlagByName("lollipop_depth_of_field"));
+      }
       const bool can_prepare = !cache.empty() && settings::Query<bool>("store_shaders") &&
                                (driver == "vulkan" || driver == "d3d12");
       if (prepare_only && !can_prepare)
@@ -230,6 +240,8 @@ protected:
   }
 
   void OnTitleUnload(rex::kernel::TitleRuntime&) override {
+    if (const auto* audio = REX_AUDIO())
+      REXLOG_INFO("Audio underruns at title unload: {}", audio->GetStats().underruns);
     game_loading_guard_.Reset();
     game_loading_.reset();
     achievement_listener_.Reset();

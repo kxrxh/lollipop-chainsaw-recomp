@@ -125,9 +125,27 @@ fn migrate_legacy_scale_only_on_load() {
 }
 
 #[test]
+fn compact_profile_assignments_round_trip() {
+    let text =
+        "  resolution_scale=3\r\nlollipop_fps=\"30\"\r\nvsync= false\r\nmnk_sensitivity\t=2.5\r\n";
+    let mut profile = Settings::parse(text).unwrap();
+    assert_eq!(profile.values["resolution_scale"], "3");
+    assert_eq!(profile.values["lollipop_fps"], "30");
+    assert_eq!(profile.values["vsync"], "false");
+    profile.values.insert("lollipop_fps".into(), "60".into());
+    let rendered = profile.render().unwrap();
+    assert!(rendered.contains("mnk_sensitivity\t=2.5\r\n"));
+    assert_eq!(Settings::parse(&rendered).unwrap().values, profile.values);
+}
+
+#[test]
 fn malformed_and_duplicate_settings_are_rejected() {
     for text in [
         "lollipop_fps = 60\nlollipop_fps = 30",
+        "lollipop_fps=30\nlollipop_fps = 60",
+        "lollipop_fps==60",
+        "resolution_scale=1 extra",
+        "=1",
         "fullscreen = perhaps",
         "garbage",
         "lollipop_music_volume = +6",

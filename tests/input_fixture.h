@@ -86,6 +86,7 @@ public:
   }
 
   test_pad& pad() { return *active_pad_; }
+  static inline std::atomic<unsigned> window_wakes{0};
 
 private:
   rex::AppSysRequirements GetRequirements() const override { return {.input = true, .ui = ui_}; }
@@ -128,7 +129,7 @@ private:
       }
       return true;
     }
-    void WakeUp() override {}
+    void WakeUp() override { ++window_wakes; }
     rex::Result<rex::u32> ShowMessageBox(rex::MessageType, std::string_view, std::string_view,
                                          std::span<const std::string>) override {
       return 0;

@@ -38,7 +38,7 @@ fn assignment(line: &str) -> Result<Option<(String, String)>> {
         return Ok(None);
     }
     static PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"^\s*([A-Za-z_]\w*)\s+=\s*(?:"((?:\\.|[^"\\])*)"|([^\s"]+))\s*$"#)
+        Regex::new(r#"^\s*([A-Za-z_]\w*)\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^\s"]+))\s*$"#)
             .expect("constant settings regex")
     });
     let capture = PATTERN

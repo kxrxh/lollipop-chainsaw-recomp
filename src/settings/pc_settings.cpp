@@ -256,10 +256,13 @@ std::optional<pc_values> parse_profile(std::istream& file) {
     if (words.eof() || words.peek() == '#')
       continue;
     std::string name, value;
-    char equals = 0;
-    if (!(words >> name >> equals >> std::quoted(value)) || equals != '=' ||
+    if (!std::getline(words, name, '=') || !(words >> std::quoted(value)) ||
         !(words >> std::ws).eof())
       return std::nullopt;
+    const auto key_end = name.find_last_not_of(" \t\r\n\v\f");
+    if (key_end == std::string::npos)
+      return std::nullopt;
+    name.resize(key_end + 1);
     if (name == "lollipop_60fps") {
       if (value != "true" && value != "false")
         return std::nullopt;

@@ -46,9 +46,14 @@ and stick deadzones in **Options → Controls**.
 
 ## Frame rate and display
 
-Choose 60 FPS (default) or 30 FPS in **Options → Graphics**. Movies may run at 30 FPS.
-Lower **Render resolution** to reduce GPU load. **Window resolution** only affects
-windowed mode. Borderless fullscreen uses the desktop resolution.
+Choose a frame rate limit of 60 FPS (default) or 30 FPS in **Options → Graphics**.
+Movies may run at 30 FPS.
+
+If controls feel delayed or gameplay runs below the limit, try **Render resolution**
+at **1280 x 720** and **Shadow resolution** at **Original**. Compare the same
+scene. If the frame rate still varies, try the 30 FPS limit. Changing **Window
+resolution** alone leaves GPU rendering at the same resolution. Borderless
+fullscreen uses the desktop resolution.
 
 ## Saves and updates
 
@@ -74,8 +79,10 @@ In RecompLauncher, start from `recompdata/` for these paths.
 
 Known issues include dialogue sync errors and scenery flicker.
 
-For bug reports, copy `logs/lollipop.log` before relaunching. Include the
-game version, OS, GPU, driver, resolution, FPS cap, checkpoint and reproduction steps.
+For bug reports, copy `logs/lollipop.log` before relaunching. Include the game
+version, OS, GPU, driver, render resolution, FPS cap, checkpoint and reproduction
+steps. For dialogue sync issues, include the scene, voice language and whether
+the delay grows over time.
 
 ## Native Linux
 

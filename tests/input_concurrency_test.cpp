@@ -92,11 +92,19 @@ int main(int argc, char** argv) try {
                                  SDL_HINT_OVERRIDE))
       throw std::runtime_error(SDL_GetError());
     input_fixture app("lollipop-sdl-input-test", true, "sdl3");
-    // The guest must finish a pad read even while the UI thread is busy drawing a menu.
-    // No physical controller is needed to exercise device discovery.
-    std::jthread guest([&] { (void)app.GetInput().GetState(0); });
-    guest.join();
-    app.RunFrame();
+    // A guest burst while the UI is busy needs one event pump. After the UI catches up,
+    // the next burst must be able to schedule another one.
+    for (int burst = 0; burst < 2; ++burst) {
+      input_fixture::window_wakes = 0;
+      std::jthread guest([&] {
+        for (int i = 0; i < 128; ++i)
+          (void)app.GetInput().GetState(0);
+      });
+      guest.join();
+      if (input_fixture::window_wakes != 1)
+        throw std::runtime_error("Expected one pending UI wake for a burst of guest polls");
+      app.RunFrame();
+    }
     (void)app.GetInput().GetStateForUI(0);
     check_sdl_events(app);
     return 0;
