@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -120,6 +121,15 @@ class ToolingTest(unittest.TestCase):
             with self.subTest(length=len(data), header=data[:12]), self.assertRaises(RuntimeError):
                 shader_startup.verify_d3d12_recording(data, b"DXRO")
 
+    def test_shader_preparation_only_queues_referenced_programs(self):
+        data = (b"XEPSDXRO\xd0\x4c\x24\x44" + struct.pack("<5Q36x", 1, 25, 1, 0, 0)
+                + struct.pack("<5Q36x", 2, 25, 2, 26, 1) + struct.pack("<5Q36x", 3, 25, 2, 26, 1))
+        log = "Queued 2 shader programs, processed 3 variants (0 failed)"
+        shader_startup.verify_d3d12_recording(data, b"DXRO", log)
+        for invalid in ("", log.replace("2 shader", "3 shader"), log.replace("3 variants", "4 variants")):
+            with self.subTest(log=invalid), self.assertRaises(RuntimeError):
+                shader_startup.verify_d3d12_recording(data, b"DXRO", invalid)
+
     def test_shader_preparation_checks_the_final_counts(self):
         build = self.root / "build"
         build.mkdir()
@@ -144,6 +154,13 @@ class ToolingTest(unittest.TestCase):
             read.return_value = "1 1 0 Complete\n"
             with self.assertRaises(RuntimeError):
                 run_game.main(args)
+
+    def test_pinned_sdk_patches_have_distinct_targets(self):
+        owners = {}
+        for patch_name in sdk_package.SDK_PATCHES:
+            patch_text = (build_tools.ROOT / "patches" / patch_name).read_text(encoding="utf-8")
+            for name in re.findall(r"^\+\+\+ b/(.+)$", patch_text, re.M):
+                self.assertEqual(owners.setdefault(name, patch_name), patch_name, name)
 
     # CTest on Windows can drop empty Git config values while retaining their keys.
     @patch.dict(os.environ, GIT_CONFIG_COUNT="0")

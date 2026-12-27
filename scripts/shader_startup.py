@@ -32,15 +32,27 @@ def verify_vulkan_library(cache, expected):
         raise RuntimeError(f"Vulkan retained {count} of {expected} prepared shaders.")
 
 
-def verify_d3d12_recording(data, api):
+def verify_d3d12_recording(data, api, preparation_log=None):
     # CombineVersions with the default fast vertex math and texture fetch modes.
     header = b"XEPS" + api + struct.pack(">I", (0x20261222 + 0x20261222) | 0x90000000)
-    record = struct.Struct("<Q68x")  # Description hash and packed PipelineDescription.
+    # Description hash, vertex and pixel program hashes and their modifications.
+    record = struct.Struct("<5Q36x")
     if not data.startswith(header) or len(data) <= len(header) or (len(data) - len(header)) % record.size:
         raise RuntimeError("Missing, outdated or incomplete D3D12 pipeline records after shutdown.")
-    keys = [key for key, in record.iter_unpack(memoryview(data)[len(header):])]
-    if len(keys) != len(set(keys)):
-        raise RuntimeError("Duplicated D3D12 pipeline records after shutdown.")
+    keys, variants = set(), set()
+    for key, vs, vs_mod, ps, ps_mod in record.iter_unpack(memoryview(data)[len(header):]):
+        if key in keys:
+            raise RuntimeError("Duplicated D3D12 pipeline records after shutdown.")
+        keys.add(key)
+        if preparation_log is not None:
+            variants.add((vs, vs_mod))
+            if ps:
+                variants.add((ps, ps_mod))
+    if preparation_log is not None:
+        programs = len({shader for shader, _ in variants})
+        expected = f"Queued {programs} shader programs, processed {len(variants)} variants (0 failed)"
+        if expected not in preparation_log:
+            raise RuntimeError(f"Shader preparation did not match saved pipelines. Expected '{expected}'.")
 
 
 def check_renderer_switch(args, root):
@@ -157,7 +169,10 @@ def main(args):
                     raise RuntimeError(f"Unexpected D3D12 diagnostics with the debug layer off; see {log}")
             if args.prepare_only:
                 game.clean_exit()
-                if not WINDOWS:
+                if WINDOWS:
+                    recording = root / "cache/shaders/shareable/565707D0.rov.d3d12.xpso"
+                    verify_d3d12_recording(recording.read_bytes(), b"DXRO", text)
+                else:
                     verify_vulkan_library(root / "cache", int(read_text(report).split()[0]))
                 if re.search(r"SDL video driver:|Frame output|Original game settings imported", text):
                     raise RuntimeError(f"Background preparation opened the UI or started gameplay; see {log}")
