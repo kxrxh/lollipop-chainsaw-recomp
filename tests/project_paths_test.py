@@ -78,7 +78,7 @@ def main(args):
         for helper in ("lollipop_shader_tool", "lollipop_dlc_tool"):
             commands = run([tools.ninja, "-C", build, "-t", "commands", helper], env=tools.env, capture=True).stdout
             if "rexglue_host_alloc_stub.cpp" not in commands:
-                raise RuntimeError(f"Player helper does not link the SDK allocator: {helper}")
+                raise RuntimeError(f"Helper does not link the SDK allocator: {helper}")
         build_environment = tools.env
         if WINDOWS:
             # Keep only the supplied tools on PATH, as in a fresh launcher install.
@@ -86,6 +86,8 @@ def main(args):
             build_environment = dict(tools.env, PATH=";".join(map(str, (
                 player_sdk / "bin", tools.clangxx.parent, tools.cmake.parent, tools.ninja.parent))))
         run([tools.cmake, "--build", build, "--parallel", "6", "--target",
-             "lollipop", "lollipop_shader_tool", "lollipop_dlc_tool"], env=build_environment)
+             "lollipop", "lollipop_dlc_tool"], env=build_environment)
+        if (build / executable("lollipop_shader_tool")).exists():
+            raise RuntimeError("Player setup built the developer shader tool.")
         if WINDOWS and any(not (build / name).is_file() for name in RUNTIME):
             raise RuntimeError("Runtime staging failed at a long Unicode player path.")

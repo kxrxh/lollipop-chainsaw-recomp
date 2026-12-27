@@ -78,6 +78,60 @@ fn interrupted_repair_restores_ready_build_and_keeps_saves() {
 
 #[test]
 #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+fn incomplete_update_is_set_aside_before_restoring_a_working_backup() {
+    let temp = temp_dir();
+    let root = temp.path();
+    playable_installation(root);
+    let state = game::build_state(root);
+    let active = platform::build_directory(root);
+    let id = "0123456789abcdef0123456789abcdef";
+    playable_build(&state.join(id));
+    fs::remove_file(active.join(packages::RUNTIME[0])).unwrap();
+    fs::write(active.join("bindings.toml"), "custom bindings").unwrap();
+    fs::write(state.join("publish.pending"), format!("{id}\nready")).unwrap();
+    fs::write(state.join("setup.pending"), "Updating").unwrap();
+
+    // Neither copy may be discarded when both are incomplete.
+    let runtime = state.join(id).join(packages::RUNTIME[0]);
+    fs::remove_file(&runtime).unwrap();
+    assert!(game::recover(root).is_err());
+    assert!(state.join("publish.pending").exists());
+    assert!(active.join("bindings.toml").exists());
+    fs::write(runtime, "restored runtime").unwrap();
+
+    game::recover(root).unwrap();
+    game::recover(root).unwrap();
+    assert!(game::ready(root));
+    assert!(!state.join("publish.pending").exists());
+    assert_eq!(
+        fs::read_to_string(state.join(format!("incomplete-{id}/bindings.toml"))).unwrap(),
+        "custom bindings"
+    );
+}
+
+#[test]
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+fn early_play_and_shader_preparation_leave_an_empty_folder_installable() {
+    let temp = temp_dir();
+    let root = temp.path();
+    for action in [game::Action::Play, game::Action::Shaders] {
+        let error = game::run(
+            root,
+            root,
+            &root.join("launcher"),
+            None,
+            action,
+            std::sync::Arc::new(|_| {}),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("Run setup first"));
+        assert!(!root.join("out").exists());
+    }
+    game::initialize(root).unwrap();
+}
+
+#[test]
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
 fn interrupted_staging_preserves_only_a_previously_playable_build() {
     let temp = temp_dir();
     let root = temp.path();
@@ -93,13 +147,15 @@ fn interrupted_staging_preserves_only_a_previously_playable_build() {
         assert!(game::ready(root));
     }
     #[cfg(not(feature = "main-source"))]
-    {
+    for source in [None, Some(root.join("ejected/disc.iso"))] {
+        // The UI can still remember an ISO from removable media. Repair must
+        // recover the existing build before the missing source kit stops it.
         fs::write(&pending, "Updating").unwrap();
         let result = game::run(
             &root.join("missing source kit"),
             root,
             &root.join("launcher"),
-            None,
+            source.as_deref(),
             game::Action::Repair,
             std::sync::Arc::new(|_| {}),
         );
@@ -195,9 +251,11 @@ fn publish_rejects_an_older_game_without_replacing_the_installation() {
         let active = platform::build_directory(root);
         let stage = game::stage(root);
         playable_build(&stage);
-        for name in ["lollipop_shader_tool", "lollipop_dlc_tool"] {
-            fs::write(stage.join(platform::executable(name)), "helper").unwrap();
-        }
+        fs::write(
+            stage.join(platform::executable("lollipop_dlc_tool")),
+            "helper",
+        )
+        .unwrap();
         if !installed.is_empty() {
             fs::write(active.join("recomp-version.txt"), installed).unwrap();
         }

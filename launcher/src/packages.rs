@@ -2,6 +2,7 @@ use crate::{files, tools::Tools};
 use anyhow::{Result, ensure};
 use std::{
     fs,
+    io::{Cursor, Read},
     path::{Path, PathBuf},
 };
 
@@ -11,18 +12,56 @@ mod main_source;
 #[cfg(feature = "main-source")]
 pub use main_source::download_main_kit;
 
+// The cache name identifies the embedded archive. Check the actual tree before
+// sync_kit uses it to replace (or remove) files in the working source directory.
+fn kit_matches(folder: &Path) -> Result<bool> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(KIT))?;
+    let mut count = 0;
+    let mut expected = Vec::new();
+    for entry in walkdir::WalkDir::new(folder) {
+        let entry = entry?;
+        if entry.file_type().is_dir() {
+            continue;
+        }
+        let name = entry
+            .path()
+            .strip_prefix(folder)?
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        let Ok(mut member) = archive.by_name(&name) else {
+            return Ok(false);
+        };
+        if !entry.file_type().is_file() || entry.metadata()?.len() != member.size() {
+            return Ok(false);
+        }
+        expected.clear();
+        member.read_to_end(&mut expected)?;
+        if fs::read(entry.path())? != expected {
+            return Ok(false);
+        }
+        count += 1;
+    }
+    Ok(count == archive.len())
+}
+
 pub fn extract_kit(cache: &Path) -> Result<PathBuf> {
     let folder = cache.join(&files::hash(KIT)[..16]);
     files::no_links(&folder)?;
     if folder.is_dir() {
-        return Ok(folder);
+        if kit_matches(&folder)? {
+            return Ok(folder);
+        }
+        fs::rename(
+            &folder,
+            cache.join(format!("incomplete-{}", uuid::Uuid::new_v4().simple())),
+        )?;
     }
     fs::create_dir_all(cache)?;
     let stage = tempfile::tempdir_in(cache)?;
     files::extract_zip(KIT, stage.path())?;
     match files::move_directory(stage.path(), &folder) {
         Ok(()) => (),
-        Err(_) if folder.is_dir() => (),
+        Err(_) if folder.is_dir() && kit_matches(&folder)? => (),
         Err(e) => return Err(e),
     }
     Ok(folder)

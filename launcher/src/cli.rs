@@ -84,6 +84,7 @@ pub fn run(request: &Request, executable: &Path) -> Result<()> {
         .map(|path| game::validate_source_location(path, &destination))
         .transpose()?;
     if request.prepare {
+        game::check_existing_game(&destination)?;
         println!("progress 0 Checking game files and installed version");
     }
     if !request.prepare {
@@ -341,40 +342,42 @@ mod tests {
 
     #[test]
     #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
-    fn iso_inside_import_staging_is_preserved() {
+    fn iso_inside_launcher_cleanup_directories_is_preserved() {
         let temp = tempfile::tempdir().unwrap();
         game::initialize(temp.path()).unwrap();
-        let source = temp.path().join("cache/disc-import/original.iso");
-        fs::create_dir_all(source.parent().unwrap()).unwrap();
-        fs::write(&source, "original disc").unwrap();
-        let request = Request {
-            prepare: true,
-            data: temp.path().into(),
-            game: Some(source.clone()),
-            accept_msvc: true,
-            accept_windows_sdk: true,
-        };
-        assert!(
-            run(&request, Path::new("unused"))
+        for directory in ["out/source", "out/build/game-staging", "cache/disc-import"] {
+            let source = temp.path().join(directory).join("original.iso");
+            fs::create_dir_all(source.parent().unwrap()).unwrap();
+            fs::write(&source, "original disc").unwrap();
+            let request = Request {
+                prepare: true,
+                data: temp.path().into(),
+                game: Some(source.clone()),
+                accept_msvc: true,
+                accept_windows_sdk: true,
+            };
+            assert!(
+                run(&request, Path::new("unused"))
+                    .unwrap_err()
+                    .to_string()
+                    .contains("separate folders")
+            );
+            assert_eq!(fs::read_to_string(&source).unwrap(), "original disc");
+            assert!(
+                game::run(
+                    Path::new("unused"),
+                    temp.path(),
+                    Path::new("unused"),
+                    Some(&source),
+                    game::Action::Install,
+                    Arc::new(|_| {}),
+                )
                 .unwrap_err()
                 .to_string()
                 .contains("separate folders")
-        );
-        assert_eq!(fs::read_to_string(&source).unwrap(), "original disc");
-        assert!(
-            game::run(
-                Path::new("unused"),
-                temp.path(),
-                Path::new("unused"),
-                Some(&source),
-                game::Action::Install,
-                Arc::new(|_| {}),
-            )
-            .unwrap_err()
-            .to_string()
-            .contains("separate folders")
-        );
-        assert_eq!(fs::read_to_string(source).unwrap(), "original disc");
+            );
+            assert_eq!(fs::read_to_string(source).unwrap(), "original disc");
+        }
         let safe = temp.path().join("original.iso");
         fs::write(&safe, "original disc").unwrap();
         assert!(game::validate_source_location(&safe, temp.path()).is_ok());
@@ -437,11 +440,42 @@ mod tests {
 
     #[test]
     #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+    fn partial_game_keeps_existing_files_and_rejects_replacement_before_setup() {
+        let temp = tempfile::tempdir().unwrap();
+        let destination = temp.path();
+        game::initialize(destination).unwrap();
+        fs::create_dir_all(destination.join("game/AshGame")).unwrap();
+        fs::write(destination.join("game/default.xex"), "original disc").unwrap();
+        let source = destination.join("new.iso");
+        fs::write(&source, "replacement").unwrap();
+        let request = Request {
+            prepare: true,
+            data: destination.into(),
+            game: Some(source.clone()),
+            accept_msvc: true,
+            accept_windows_sdk: true,
+        };
+        let error = run(&request, Path::new("unused")).unwrap_err();
+        assert!(error.to_string().contains("game/Engine"));
+        assert!(error.to_string().contains("new installation folder"));
+        assert!(!destination.join("cache").exists());
+        assert!(!destination.join("out/launcher/latest.log").exists());
+        assert_eq!(
+            fs::read_to_string(destination.join("game/default.xex")).unwrap(),
+            "original disc"
+        );
+        assert_eq!(fs::read_to_string(source).unwrap(), "replacement");
+    }
+
+    #[test]
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
     fn failed_rebuild_keeps_disc_identity_without_a_completion_marker() {
         let temp = tempfile::tempdir().unwrap();
         let destination = temp.path().join("installation");
         game::initialize(&destination).unwrap();
-        fs::create_dir_all(destination.join("game")).unwrap();
+        fs::create_dir_all(destination.join("game/AshGame")).unwrap();
+        fs::create_dir_all(destination.join("game/Engine")).unwrap();
+        fs::write(destination.join("game/default.xex"), "disc fixture").unwrap();
         fs::create_dir_all(destination.join("user")).unwrap();
         fs::write(destination.join("user/save"), "player save").unwrap();
         let marker = destination.join("out/launcher/recomplauncher-build.txt");
@@ -574,7 +608,7 @@ mod tests {
             fs::create_dir_all(destination.join(folder)).unwrap();
         }
         fs::write(destination.join("game/default.xex"), "disc").unwrap();
-        let mut required: Vec<_> = ["lollipop", "lollipop_shader_tool", "lollipop_dlc_tool"]
+        let mut required: Vec<_> = ["lollipop", "lollipop_dlc_tool"]
             .into_iter()
             .map(platform::executable)
             .chain(packages::RUNTIME.iter().map(|name| name.to_string()))
@@ -620,7 +654,6 @@ mod tests {
         fs::create_dir_all(destination.join("cache")).unwrap();
         fs::write(destination.join("cache/source"), "blocked source cache").unwrap();
         for required in [
-            platform::executable("lollipop_shader_tool"),
             platform::executable("lollipop_dlc_tool"),
             "shader-precompile-v1.ready".into(),
         ] {

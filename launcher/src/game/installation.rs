@@ -9,11 +9,27 @@ pub const IDENTITY: &str = "Lollipop Chainsaw Recomp v1";
 const GAME_HASH: &str = "a687f47d537b011600146c665e59f5d2b4d4243284799d84fee7da45cdd2df26";
 const JAPAN_GAME_HASH: &str = "3af1746b8d8e42f8e964ab89c9aec2a7a387a0fca02fee068b1bb55a50dc86e7";
 
+fn missing_game_file(destination: &Path) -> Option<&'static str> {
+    if !destination.join("game/default.xex").is_file() {
+        return Some("game/default.xex");
+    }
+    ["game/AshGame", "game/Engine"]
+        .into_iter()
+        .find(|name| !destination.join(name).is_dir())
+}
+
+pub(crate) fn check_existing_game(destination: &Path) -> Result<()> {
+    if destination.join("game").try_exists()?
+        && let Some(name) = missing_game_file(destination)
+    {
+        anyhow::bail!("Restore {name} from your disc or choose a new installation folder.");
+    }
+    Ok(())
+}
+
 pub fn can_update(destination: &Path) -> bool {
     fs::read_to_string(destination.join("out/launcher/install.id")).is_ok_and(|s| s == IDENTITY)
-        && destination.join("game/default.xex").is_file()
-        && destination.join("game/AshGame").is_dir()
-        && destination.join("game/Engine").is_dir()
+        && missing_game_file(destination).is_none()
 }
 pub fn build_state(destination: &Path) -> PathBuf {
     destination.join(if cfg!(target_os = "linux") {
@@ -25,9 +41,7 @@ pub fn build_state(destination: &Path) -> PathBuf {
 pub fn ready(destination: &Path) -> bool {
     platform::GAME_AVAILABLE
         && playable_build(&platform::build_directory(destination))
-        && destination.join("game/default.xex").is_file()
-        && destination.join("game/AshGame").is_dir()
-        && destination.join("game/Engine").is_dir()
+        && missing_game_file(destination).is_none()
         && !build_state(destination).join("setup.pending").exists()
 }
 fn playable_build(build: &Path) -> bool {
@@ -77,22 +91,27 @@ pub(crate) fn validate_source_location(source: &Path, destination: &Path) -> Res
     let data = platform::canonical_path(destination)?;
     let mut overlaps =
         source.is_dir() && (data.starts_with(&source_path) || source_path.starts_with(&data));
-    let import = data.join("cache/disc-import");
-    if import.exists() {
-        let import = platform::canonical_path(&import)?;
-        overlaps |= source_path.starts_with(&import);
+    // Setup can replace both build outputs and temporary import or tool caches.
+    for name in ["out", "cache"] {
+        let managed = data.join(name);
+        if !managed.try_exists()? {
+            continue;
+        }
+        let managed = platform::canonical_path(&managed)?;
+        overlaps |= source_path.starts_with(&managed);
+        // Also protect the selected path when it is a link to an external disc.
         for parent in source.ancestors().skip(1) {
             let parent = if parent.as_os_str().is_empty() {
                 Path::new(".")
             } else {
                 parent
             };
-            overlaps |= platform::same_path(&platform::canonical_path(parent)?, &import);
+            overlaps |= platform::same_path(&platform::canonical_path(parent)?, &managed);
         }
     }
     ensure!(
         !overlaps,
-        "Choose separate folders for the game copy and its data."
+        "Choose separate folders for the game copy and its data. Keep ISO files outside out/ and cache/."
     );
     Ok(source_path)
 }
@@ -114,6 +133,11 @@ fn clear_pending(state: &Path) -> Result<()> {
 }
 
 pub fn recover(destination: &Path) -> Result<()> {
+    recover_installation(destination).map(|_| ())
+}
+
+// Return whether an interrupted publication had to restore the previous build.
+fn recover_installation(destination: &Path) -> Result<bool> {
     let state = build_state(destination);
     let journal = state.join("publish.pending");
     let active = platform::build_directory(destination);
@@ -124,7 +148,7 @@ pub fn recover(destination: &Path) -> Result<()> {
         if pending.try_exists()? && fs::read(&pending)? == b"Updating" && playable_build(&active) {
             clear_pending(&state)?;
         }
-        return Ok(());
+        return Ok(false);
     }
     let record = fs::read_to_string(&journal)?;
     let mut lines = record.split('\n');
@@ -142,6 +166,15 @@ pub fn recover(destination: &Path) -> Result<()> {
     let previous = state.join(id);
     files::no_links(&previous)?;
     files::no_links(&active)?;
+    if previous.is_dir()
+        && active.try_exists()?
+        && !playable_build(&active)
+        && playable_build(&previous)
+    {
+        // Keep the journal until the backup is back in place. A retry can resume
+        // between these renames without removing the damaged build or its settings.
+        fs::rename(&active, state.join(format!("incomplete-{id}")))?;
+    }
     let restored = previous.is_dir() && !active.is_dir();
     if restored {
         if let Some(parent) = active.parent() {
@@ -163,13 +196,13 @@ pub fn recover(destination: &Path) -> Result<()> {
     if previous.is_dir() {
         let _ = fs::remove_dir_all(previous);
     }
-    Ok(())
+    Ok(restored)
 }
 pub(crate) fn build_complete(build: &Path) -> bool {
     playable_build(build)
-        && ["lollipop_shader_tool", "lollipop_dlc_tool"]
-            .iter()
-            .all(|name| build.join(platform::executable(name)).is_file())
+        && build
+            .join(platform::executable("lollipop_dlc_tool"))
+            .is_file()
 }
 
 pub(super) fn check_version(destination: &Path, candidate: &Path) -> Result<()> {
@@ -244,7 +277,11 @@ pub fn publish(destination: &Path, had_playable: bool) -> Result<()> {
         recover(destination)?;
         return Err(error.into());
     }
-    recover(destination)
+    ensure!(
+        !recover_installation(destination)?,
+        "The updated game is incomplete. The previous build was restored."
+    );
+    Ok(())
 }
 
 pub fn install_launcher(executable: &Path, destination: &Path) -> Result<()> {

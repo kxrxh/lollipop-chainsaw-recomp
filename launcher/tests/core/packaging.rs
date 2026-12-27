@@ -70,6 +70,30 @@ fn launcher_notices_include_the_summary_and_embedded_asset_licenses() {
 }
 
 #[test]
+fn source_kit_repairs_missing_and_modified_files_before_sync() {
+    use lollipop_launcher::{files, packages};
+    use std::fs;
+
+    let temp = temp_dir();
+    let cache = temp.path().join("source");
+    let build = temp.path().join("out/source");
+    let kit = packages::extract_kit(&cache).unwrap();
+    files::sync_kit(&kit, &build).unwrap();
+    let manifest = "lollipop_manifest.toml";
+    let original = fs::read(kit.join(manifest)).unwrap();
+    for missing in [true, false] {
+        if missing {
+            fs::remove_file(kit.join(manifest)).unwrap();
+        } else {
+            fs::write(kit.join(manifest), vec![0; original.len()]).unwrap();
+        }
+        let repaired = packages::extract_kit(&cache).unwrap();
+        files::sync_kit(&repaired, &build).unwrap();
+        assert_eq!(fs::read(build.join(manifest)).unwrap(), original);
+    }
+}
+
+#[test]
 fn bundled_source_kit_excludes_disc_and_generated_code() {
     let temp = temp_dir();
     let kit = lollipop_launcher::packages::extract_kit(temp.path()).unwrap();

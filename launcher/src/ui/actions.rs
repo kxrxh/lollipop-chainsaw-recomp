@@ -25,8 +25,12 @@ pub(super) fn handle(window: &MainWindow, state: &mut State, name: &str, tx: &mp
     }
     if name == "primary" && !state.failure {
         let previous = (window.get_ready(), window.get_repairable());
+        let recheck = window.get_incomplete_game();
         refresh_home(window, state);
-        if previous != (window.get_ready(), window.get_repairable()) {
+        if recheck
+            || window.get_incomplete_game()
+            || previous != (window.get_ready(), window.get_repairable())
+        {
             // Let the player see the new action before starting it.
             return;
         }

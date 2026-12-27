@@ -145,7 +145,6 @@ pub(super) fn build_game(
             build.to_string_lossy().into_owned(),
             "--target".into(),
             "lollipop".into(),
-            "lollipop_shader_tool".into(),
             "lollipop_dlc_tool".into(),
             "--parallel".into(),
             "6".into(),

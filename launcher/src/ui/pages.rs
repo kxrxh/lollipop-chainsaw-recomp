@@ -27,7 +27,14 @@ pub(super) fn refresh_home(window: &MainWindow, state: &mut State) {
         })
         .transpose();
     let ready = state.destination.as_ref().is_some_and(|p| game::ready(p));
+    let incomplete = state
+        .destination
+        .as_deref()
+        .filter(|_| platform::GAME_AVAILABLE && !ready && !repair)
+        .and_then(|path| game::check_existing_game(path).err())
+        .map(|error| error.to_string());
     window.set_ready(ready);
+    window.set_incomplete_game(incomplete.is_some());
     window.set_repairable(repair);
     window.set_shaders_available(
         ready
@@ -89,6 +96,8 @@ pub(super) fn refresh_home(window: &MainWindow, state: &mut State) {
             "Finish your game setup",
             "Rebuild from your imported disc. Your saves are kept.",
         )
+    } else if let Some(message) = incomplete.as_deref() {
+        ("Incomplete game", "Game files are missing", message)
     } else {
         (
             "Not installed",
@@ -110,6 +119,8 @@ pub(super) fn refresh_primary(window: &MainWindow, state: &State) {
     let install = window.get_page() == 1 && !window.get_ready() && !window.get_repairable();
     let label = if !platform::GAME_AVAILABLE {
         "Coming soon"
+    } else if window.get_incomplete_game() {
+        "Check again"
     } else if window.get_ready() {
         "Play"
     } else if window.get_repairable() {
@@ -122,7 +133,9 @@ pub(super) fn refresh_primary(window: &MainWindow, state: &State) {
     window.set_primary_label(label.into());
     window.set_primary_enabled(
         platform::GAME_AVAILABLE
-            && (!install || state.source.is_some() && state.destination.is_some()),
+            && (window.get_incomplete_game()
+                || !install
+                || state.source.is_some() && state.destination.is_some()),
     );
 }
 

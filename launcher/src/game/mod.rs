@@ -5,12 +5,11 @@ mod recomplauncher;
 
 use build::build_game;
 pub use build::{configure_options, manifest};
-pub(crate) use installation::build_complete;
-pub(crate) use installation::validate_source_location;
 pub use installation::{
     IDENTITY, build_state, can_update, initialize, install_launcher, publish, ready, recover,
     stage, validate_game,
 };
+pub(crate) use installation::{build_complete, check_existing_game, validate_source_location};
 use launch::play_game;
 
 use crate::{
@@ -65,6 +64,12 @@ pub fn run(
     platform::require_game_support()?;
     if matches!(action, Action::Install) {
         initialize(destination)?;
+    } else if matches!(action, Action::Play | Action::Shaders) {
+        // The lock creates out/launcher. Leave an uninitialized folder available for setup.
+        ensure!(
+            ready(destination) || can_update(destination),
+            "This installation is incomplete. Run setup first."
+        );
     }
     let lock = files::lock_installation(destination)?;
     let source = source.map(|path| ImportSource {
@@ -88,11 +93,14 @@ pub(crate) fn run_locked(
     let source = source.map(|input| input.path);
     let play = matches!(action, Action::Play | Action::Shaders);
     let repair = matches!(action, Action::Repair);
-    if !play
-        && !destination.join("game").exists()
-        && let Some(source) = source
-    {
-        validate_source_location(source, destination)?;
+    if !play {
+        check_existing_game(destination)?;
+        // Repair reuses the imported files even if the original disc was ejected.
+        if let Some(source) = source
+            && (!repair || source.exists())
+        {
+            validate_source_location(source, destination)?;
+        }
     }
     if repair {
         ensure!(
@@ -375,7 +383,7 @@ mod tests {
             }
             let staging = stage(&destination);
             fs::create_dir_all(&staging).unwrap();
-            for name in ["lollipop", "lollipop_shader_tool", "lollipop_dlc_tool"] {
+            for name in ["lollipop", "lollipop_dlc_tool"] {
                 fs::write(
                     staging.join(platform::executable(name)),
                     "new build fixture",

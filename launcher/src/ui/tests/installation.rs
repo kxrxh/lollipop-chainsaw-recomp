@@ -2,6 +2,35 @@ use super::*;
 use crate::packages;
 
 #[test]
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+fn incomplete_game_offers_a_recheck_before_asking_for_another_disc() {
+    init_ui();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    game::initialize(root).unwrap();
+    fs::create_dir_all(root.join("game/AshGame")).unwrap();
+    fs::write(root.join("game/default.xex"), "disc fixture").unwrap();
+    let location = root.join("location");
+    files::save_location(&location, root).unwrap();
+    let controller = create(root.join("launcher.exe"), Some(location), false).unwrap();
+    let window = &controller.window;
+    window.set_page(1);
+    pump(&controller);
+    assert!(window.get_incomplete_game());
+    assert!(window.get_description().contains("game/Engine"));
+    assert!(window.get_primary_enabled());
+    assert_eq!(window.get_primary_label().as_str(), "Check again");
+    window.invoke_action("primary".into());
+    assert!(!window.get_busy());
+    fs::create_dir(root.join("game/Engine")).unwrap();
+    window.invoke_action("primary".into());
+    assert!(!window.get_incomplete_game());
+    assert!(window.get_repairable());
+    assert_eq!(window.get_primary_label().as_str(), "Repair game");
+    assert!(!window.get_busy());
+}
+
+#[test]
 fn primary_action_refreshes_a_changed_installation_before_dispatch() {
     init_ui();
     let temp = tempfile::tempdir().unwrap();
