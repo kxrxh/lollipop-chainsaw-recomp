@@ -10,6 +10,7 @@
 #include <iostream>
 #include <iterator>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -33,6 +34,39 @@ namespace {
 void check(bool condition, const char *message) {
   if (!condition) throw std::runtime_error(message);
 }
+
+void check_cached_ui_text(const std::filesystem::path& root, std::span<const uint8_t> original,
+                          size_t localized_size) {
+  namespace fs = std::filesystem;
+  const auto game = root / "disc";
+  const auto source = game / "AshGame/CookedXbox360/Coalesced_test.bin";
+  const auto toc = game / "AshGame/Xbox360TOC.txt";
+  const auto title_cache = root / "overlay/AshGame/CookedXbox360/Coalesced_test.bin";
+  const auto toc_cache = root / "overlay/AshGame/Xbox360TOC.txt";
+  fs::create_directories(source.parent_path());
+  fs::create_directories(title_cache.parent_path());
+  std::ofstream(source, std::ios::binary)
+      .write(reinterpret_cast<const char*>(original.data()), original.size());
+  std::ofstream(toc) << original.size() << " 0 ..\\AshGame\\CookedXbox360\\Coalesced_test.bin 0\n";
+  // Only link disposable fixture files. Some installation drives do not support hard links.
+  auto link = [](const fs::path& from, const fs::path& to) {
+    fs::remove(to);
+    std::error_code ec;
+    fs::create_hard_link(from, to, ec);
+    if (ec)
+      fs::copy_file(from, to);
+  };
+  link(source, title_cache);
+  link(toc, toc_cache);
+  lollipop::cache_ui_text(game, root, true, {});
+  check(fs::file_size(source) == original.size() && fs::file_size(title_cache) == localized_size,
+        "Replacing a linked title cache preserves the disc localization");
+  size_t disc_size{}, cached_size{};
+  check(std::ifstream(toc) >> disc_size && std::ifstream(toc_cache) >> cached_size &&
+            disc_size == original.size() && cached_size == localized_size,
+        "Only the cached file index receives the new localization size");
+}
+
 std::vector<uint8_t> decode_prompt(std::span<const uint8_t> package, size_t offset) {
   // Decode the Xbox tiled DXT5 texture produced by the real prompt pipeline.
   const auto tiled_offset = [](unsigned x, unsigned y) {
@@ -315,6 +349,8 @@ int main(int argc, char** argv) try {
     const auto title = make_keyboard_title(original);
     check(title.size() > original.size(),
           "Title localization provides separate keyboard and gamepad entries");
+    if (!tested_title)
+      check_cached_ui_text(std::filesystem::path(argv[2]) / "ui-text-test", original, title.size());
     const uint8_t keyboard[] = {'E', 0, 'S', 0, 'C', 0};
     check(std::search(title.begin(), title.end(), std::begin(keyboard),
                       std::end(keyboard)) != title.end(),
@@ -413,6 +449,8 @@ int main(int argc, char** argv) try {
                       remapped.begin() + offset + 325);
   };
   check(!same_icon(0x14fa98), "Downward QTE uses the down binding");
+  check(!same_icon(0x16001c) && !same_icon(0x16417d) && !same_icon(0x1a90a8),
+        "Movement and both rotation prompts follow the down binding");
   check(same_icon(0x157d5a), "Remapping down does not change the upward QTE");
   settings::SetFlagByName("keybind_lstick_down", "S");
   const auto cache = std::filesystem::path(argv[2]);

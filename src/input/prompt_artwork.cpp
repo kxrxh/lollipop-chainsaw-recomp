@@ -56,9 +56,12 @@ void write32(std::vector<uint8_t> &bytes, size_t offset, uint32_t value) {
 struct prompt {
   size_t offset;
   unsigned size;
-  const char *flag;
-  const char *label;
+  const char* flag; // Null for a group of movement keys.
   bool depressed = false;
+};
+struct movement_key {
+  std::wstring label;
+  int x, y;
 };
 constexpr size_t prompt_sample_bytes = 64;
 
@@ -72,36 +75,36 @@ size_t startup_offset(std::span<const uint8_t> package, size_t original) {
   return original + (package.size() == 1910923 ? (original < 0x1ad209 ? 336 : 17073) : 0);
 }
 constexpr prompt prompts[] = {
-    {0x13b3b3, 16737, "keybind_a", nullptr},
-    {0x13f514, 16737, "keybind_a", nullptr, true},
-    {0x143675, 16737, "keybind_b", nullptr},
-    {0x1477d6, 16737, "keybind_b", nullptr, true},
-    {0x14b937, 16737, "keybind_lstick_press", nullptr},
-    {0x14fa98, 16737, "keybind_lstick_down", nullptr},
-    {0x153bf9, 16737, "keybind_lstick_right", nullptr},
-    {0x157d5a, 16737, "keybind_lstick_up", nullptr},
-    {0x15bebb, 16737, "keybind_lstick_left", nullptr},
-    {0x16001c, 16737, nullptr, "WASD"},
-    {0x16417d, 16737, nullptr, "WASD"},
-    {0x1682de, 65889, "keybind_right_trigger", nullptr},
-    {0x17843f, 65889, "keybind_right_trigger", nullptr, true},
-    {0x1885a0, 16737, "keybind_x", nullptr},
-    {0x18c701, 16737, "keybind_x", nullptr, true},
-    {0x190862, 16737, "keybind_y", nullptr},
-    {0x1949c3, 16737, "keybind_y", nullptr, true},
-    {0x198b24, 16737, "keybind_a", nullptr},
-    {0x19cc85, 16737, "keybind_b", nullptr},
-    {0x1a0de6, 16737, "keybind_back", nullptr},
-    {0x1a4f47, 16737, "keybind_dpad_up", nullptr},
-    {0x1a90a8, 16737, nullptr, "WASD"},
-    {0x1ad209, 16737, "keybind_left_shoulder", nullptr},
-    {0x1b136a, 16737, "keybind_left_trigger", nullptr},
-    {0x1b54cb, 16737, "keybind_rstick_press", nullptr},
-    {0x1b962c, 16737, "keybind_right_shoulder", nullptr},
-    {0x1bd78d, 16737, "keybind_right_trigger", nullptr},
-    {0x1c18ee, 16737, "keybind_start", nullptr},
-    {0x1c5a4f, 16737, "keybind_x", nullptr},
-    {0x1c9bb0, 16737, "keybind_y", nullptr},
+    {0x13b3b3, 16737, "keybind_a"},
+    {0x13f514, 16737, "keybind_a", true},
+    {0x143675, 16737, "keybind_b"},
+    {0x1477d6, 16737, "keybind_b", true},
+    {0x14b937, 16737, "keybind_lstick_press"},
+    {0x14fa98, 16737, "keybind_lstick_down"},
+    {0x153bf9, 16737, "keybind_lstick_right"},
+    {0x157d5a, 16737, "keybind_lstick_up"},
+    {0x15bebb, 16737, "keybind_lstick_left"},
+    {0x16001c, 16737, nullptr},
+    {0x16417d, 16737, nullptr},
+    {0x1682de, 65889, "keybind_right_trigger"},
+    {0x17843f, 65889, "keybind_right_trigger", true},
+    {0x1885a0, 16737, "keybind_x"},
+    {0x18c701, 16737, "keybind_x", true},
+    {0x190862, 16737, "keybind_y"},
+    {0x1949c3, 16737, "keybind_y", true},
+    {0x198b24, 16737, "keybind_a"},
+    {0x19cc85, 16737, "keybind_b"},
+    {0x1a0de6, 16737, "keybind_back"},
+    {0x1a4f47, 16737, "keybind_dpad_up"},
+    {0x1a90a8, 16737, nullptr},
+    {0x1ad209, 16737, "keybind_left_shoulder"},
+    {0x1b136a, 16737, "keybind_left_trigger"},
+    {0x1b54cb, 16737, "keybind_rstick_press"},
+    {0x1b962c, 16737, "keybind_right_shoulder"},
+    {0x1bd78d, 16737, "keybind_right_trigger"},
+    {0x1c18ee, 16737, "keybind_start"},
+    {0x1c5a4f, 16737, "keybind_x"},
+    {0x1c9bb0, 16737, "keybind_y"},
 };
 
 std::vector<prompt> startup_prompts(std::span<const uint8_t> package) {
@@ -109,12 +112,12 @@ std::vector<prompt> startup_prompts(std::span<const uint8_t> package) {
   for (auto& p : result)
     p.offset = startup_offset(package, p.offset);
   if (package.size() == 1910923)
-    result.push_back({0x1ad359, 16737, nullptr, "WASD"});
+    result.push_back({0x1ad359, 16737, nullptr});
   return result;
 }
 
-std::wstring key_label(const prompt &p) {
-  auto key = p.label ? std::string(p.label) : lollipop::settings::GetFlagByName(p.flag);
+std::wstring key_label(std::string_view flag) {
+  auto key = settings::GetFlagByName(flag);
   key = key.substr(0, key.find(','));
   if (key == "Space") key = "SPACE";
   if (key == "Escape") key = "ESC";
@@ -252,16 +255,15 @@ void draw_mouse(Gdiplus::Graphics &g, const std::wstring &button) {
   g.DrawPath(&outline, &body);
 }
 
-void draw_movement(Gdiplus::Graphics &g, bool rotation, bool clockwise) {
+void draw_movement(Gdiplus::Graphics& g, std::span<const movement_key> movement, bool rotation,
+                   bool clockwise) {
   const float scale = rotation ? 0.78f : 1.0f;
   if (rotation) {
     g.TranslateTransform(13, 15);
     g.ScaleTransform(scale, scale);
   }
-  draw_key(g, L"W", 46, 18, 32, 34);
-  draw_key(g, L"A", 7, 60, 32, 34);
-  draw_key(g, L"S", 46, 60, 32, 34);
-  draw_key(g, L"D", 85, 60, 32, 34);
+  for (const auto& key : movement)
+    draw_key(g, key.label, key.x, key.y, 32, 34);
   if (rotation) {
     g.ScaleTransform(1 / scale, 1 / scale);
     g.TranslateTransform(-13, -15);
@@ -362,10 +364,11 @@ std::array<uint8_t, 16> encode_dxt5(const std::array<prompt_pixel, 16>& pixels) 
   return block;
 }
 
-void paint_prompt(std::vector<uint8_t> &package, const prompt &p) {
+void paint_prompt(std::vector<uint8_t>& package, const prompt& p,
+                  std::span<const movement_key> movement) {
   const auto offset = p.offset;
   const unsigned size = std::max(128u, read32(package, offset + 28));
-  const auto label = key_label(p);
+  const auto label = p.flag ? key_label(p.flag) : std::wstring{};
 #ifdef _WIN32
   Gdiplus::Bitmap image(size, size, PixelFormat32bppARGB);
   Gdiplus::Graphics graphics(&image);
@@ -376,10 +379,10 @@ void paint_prompt(std::vector<uint8_t> &package, const prompt &p) {
   if (p.depressed) graphics.TranslateTransform(0, 6);
   if (label == L"LMB" || label == L"RMB" || label == L"MMB") {
     draw_mouse(graphics, label);
-  } else if (label == L"WASD") {
+  } else if (!p.flag) {
     const bool rotation = p.offset == startup_offset(package, 0x16001c) ||
                           p.offset == startup_offset(package, 0x16417d);
-    draw_movement(graphics, rotation, p.offset == startup_offset(package, 0x16001c));
+    draw_movement(graphics, movement, rotation, p.offset == startup_offset(package, 0x16001c));
   } else {
     const bool wide = label.size() > 3;
     draw_key(graphics, label, wide ? 6.0f : 25.0f, wide ? 29.0f : 24.0f,
@@ -419,11 +422,9 @@ void paint_prompt(std::vector<uint8_t> &package, const prompt &p) {
                   y + (h - extents.height) / 2 - extents.y_bearing);
     cairo_show_text(g, text.c_str());
   };
-  if (label == L"WASD") {
-    key("W", 46, 18, 32, 34);
-    key("A", 7, 60, 32, 34);
-    key("S", 46, 60, 32, 34);
-    key("D", 85, 60, 32, 34);
+  if (!p.flag) {
+    for (const auto& k : movement)
+      key(std::string(k.label.begin(), k.label.end()), k.x, k.y, 32, 34);
     if (p.offset == startup_offset(package, 0x16001c))
       key("CW", 44, 99, 38, 21);
     else if (p.offset == startup_offset(package, 0x16417d))
@@ -644,10 +645,16 @@ prompt_packages make_prompt_packages(std::span<const uint8_t> startup) {
 #ifdef _WIN32
   gdiplus_session renderer;
 #endif
+  const movement_key movement[] = {
+      {key_label("keybind_lstick_up"), 46, 18},
+      {key_label("keybind_lstick_left"), 7, 60},
+      {key_label("keybind_lstick_down"), 46, 60},
+      {key_label("keybind_lstick_right"), 85, 60},
+  };
   auto gamepad = package;
   for (const auto& p : startup_prompts(package)) {
     upscale_controller_prompt(gamepad, p);
-    paint_prompt(package, p);
+    paint_prompt(package, p, movement);
   }
   return {std::move(package), std::move(gamepad)};
 }
@@ -734,7 +741,7 @@ std::vector<uint8_t> make_keyboard_title(std::span<const uint8_t> coalesced) {
           const auto start = value.find(u"START");
           if (start == std::u16string::npos)
             throw std::runtime_error("Unsupported title prompt text");
-          auto label = key_label({0, 0, "keybind_start", nullptr});
+          auto label = key_label("keybind_start");
           if (label == L"ENT") label = L"ENTER";
           gamepad_text = value;
           value.replace(start, 5, std::u16string(label.begin(), label.end()));
@@ -787,7 +794,8 @@ void install_game_ui_assets(rex::kernel::TitleRuntime& runtime,
     if (auto counter = rex::platform::RegisterCounter(name); !counter)
       REXLOG_WARN("{}", counter.error().message);
   }
-  if (lollipop::settings::Query<bool>("mnk_mode")) {
+  const bool keyboard_enabled = settings::Query<bool>("mnk_mode");
+  if (keyboard_enabled) {
     const auto source = game_root / "AshGame/CookedXbox360/Startup.xxx";
     std::ifstream file(source, std::ios::binary | std::ios::ate);
     if (!file || file.tellg() != 294912)
@@ -829,7 +837,19 @@ void install_game_ui_assets(rex::kernel::TitleRuntime& runtime,
                 std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - cache_start)
                     .count());
-    for (const auto& entry : std::filesystem::directory_iterator(source.parent_path())) {
+  }
+  cache_main_menu(game_root, cache, language);
+  cache_options_menu(game_root, cache);
+  cache_ui_text(game_root, cache, keyboard_enabled, subtitles);
+  mount_game_ui_assets(runtime.GetFileSystem(), cache / "overlay", subtitles);
+}
+
+void cache_ui_text(const std::filesystem::path& game_root, const std::filesystem::path& cache,
+                   bool keyboard, const subtitle_files& subtitles) {
+  const auto directory = ui_packages(cache);
+  if (keyboard) {
+    const auto source = game_root / "AshGame/CookedXbox360";
+    for (const auto& entry : std::filesystem::directory_iterator(source)) {
       const auto filename = entry.path().filename().string();
       if (!filename.starts_with("Coalesced_") || !filename.ends_with(".bin"))
         continue;
@@ -840,29 +860,19 @@ void install_game_ui_assets(rex::kernel::TitleRuntime& runtime,
       config.seekg(0);
       if (!config.read(reinterpret_cast<char*>(original.data()), original.size()))
         throw std::runtime_error("Could not read title localization");
-      const auto localized = make_keyboard_title(original);
-      std::ofstream title(ui_packages(cache) / entry.path().filename(),
-                          std::ios::binary | std::ios::trunc);
-      title.write(reinterpret_cast<const char*>(localized.data()), localized.size());
-      title.close();
-      if (!title)
-        throw std::runtime_error("Could not cache keyboard title prompt");
+      config.close();
+      publish_file(directory / entry.path().filename(), make_keyboard_title(original));
     }
   }
-  cache_main_menu(game_root, cache, language);
-  cache_options_menu(game_root, cache);
-  const auto overlay = cache / "overlay";
-  const auto directory = ui_packages(cache);
   // The async loader trusts TOC sizes instead of querying the overridden files.
   for (const auto& entry : std::filesystem::directory_iterator(game_root / "AshGame")) {
     const auto filename = entry.path().filename().string();
     if (!filename.starts_with("Xbox360TOC") || entry.path().extension() != ".txt")
       continue;
-    std::ifstream input(entry.path());
-    std::ofstream toc(overlay / "AshGame" / entry.path().filename(), std::ios::trunc);
-    if (!input || !toc)
+    std::ifstream input(entry.path(), std::ios::binary);
+    if (!input)
       throw std::runtime_error("Could not prepare game UI asset TOC");
-    std::string line;
+    std::string line, toc;
     while (std::getline(input, line)) {
       std::istringstream fields(line);
       uint64_t size, unpacked;
@@ -874,13 +884,14 @@ void install_game_ui_assets(rex::kernel::TitleRuntime& runtime,
         if (std::filesystem::is_regular_file(cached))
           line.replace(0, line.find(' '), std::to_string(std::filesystem::file_size(cached)));
       }
-      toc << line << '\n';
+      toc.append(line).push_back('\n');
     }
-    toc.close();
-    if (!input.eof() || !toc)
+    if (!input.eof() || input.bad())
       throw std::runtime_error("Could not cache game UI asset TOC");
+    input.close();
+    publish_file(cache / "overlay/AshGame" / entry.path().filename(),
+                 {reinterpret_cast<const uint8_t*>(toc.data()), toc.size()});
   }
-  mount_game_ui_assets(runtime.GetFileSystem(), overlay, subtitles);
 }
 
 } // namespace lollipop

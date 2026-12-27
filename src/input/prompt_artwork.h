@@ -33,6 +33,8 @@ std::span<const uint8_t> select_prompt_artwork(std::span<const prompt_variants> 
 std::vector<uint8_t> make_keyboard_title(std::span<const uint8_t> coalesced);
 std::vector<uint8_t> pack_keyboard_prompts(std::span<const uint8_t> package);
 bool cache_keyboard_prompts(std::span<const uint8_t> package, const std::filesystem::path& cache);
+void cache_ui_text(const std::filesystem::path& game_root, const std::filesystem::path& cache,
+                   bool keyboard, const subtitle_files& subtitles);
 void mount_game_ui_assets(rex::filesystem::IFileSystem& files, const std::filesystem::path& overlay,
                           const subtitle_files& subtitles = {});
 void install_game_ui_assets(rex::kernel::TitleRuntime& runtime,
