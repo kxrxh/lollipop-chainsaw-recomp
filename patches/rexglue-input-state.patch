@@ -1,7 +1,12 @@
 diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver.cpp
 --- a/src/hid/sdl3/sdl3_input_driver.cpp
 +++ b/src/hid/sdl3/sdl3_input_driver.cpp
-@@ -19,6 +19,7 @@
+@@ -15,10 +15,12 @@
+ #include <array>
+ #include <atomic>
+ #include <cctype>
++#include <memory>
+ #include <mutex>
  #include <string>
  #include <system_error>
  #include <tuple>
@@ -9,7 +14,12 @@ diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver
  #include <utility>
  #include <vector>
 
-@@ -164,9 +165,13 @@ struct SDL3InputDriver::State {
+@@ -160,21 +162,27 @@ i32 GetXInputSlot([[maybe_unused]] SDL_Gamepad* gamepad) {
+
+ }  // namespace
+
+-struct SDL3InputDriver::State {
++struct SDL3InputDriver::State : std::enable_shared_from_this<SDL3InputDriver::State> {
    struct Controller {
      SDL_Gamepad* sdl = nullptr;
      PadDeviceID id = kInvalidPadDeviceID;
@@ -24,7 +34,9 @@ diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver
    };
 
    IDriverContext* context = nullptr;
-@@ -175,6 +180,7 @@ struct SDL3InputDriver::State {
+   std::atomic<u64> revision{1};
+   std::atomic<bool> running{false};
++  mutable std::atomic<bool> pump_queued{false};
    std::atomic<size_t> unflushed{0};
 
    std::mutex event_mutex;
@@ -32,7 +44,7 @@ diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver
    std::vector<SDL_Event> pending;
 
    std::mutex mutex;
-@@ -216,20 +222,45 @@ void SDL3InputDriver::State::HandleEvent(const SDL_Event& event) {
+@@ -216,20 +224,45 @@ void SDL3InputDriver::State::HandleEvent(const SDL_Event& event) {
      SDL_FlushEvents(SDL_EVENT_JOYSTICK_AXIS_MOTION, SDL_EVENT_FINGER_DOWN - 1);
      unflushed = 0;
    }
@@ -84,7 +96,7 @@ diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver
    for (const SDL_Event& event : events) {
      ProcessEventLocked(event);
    }
-@@ -247,13 +278,6 @@ void SDL3InputDriver::State::ProcessEventLocked(const SDL_Event& event) {
+@@ -247,13 +280,6 @@ void SDL3InputDriver::State::ProcessEventLocked(const SDL_Event& event) {
      case SDL_EVENT_GAMEPAD_REMOVED:
        OnGamepadRemovedLocked(event);
        break;
@@ -98,7 +110,7 @@ diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver
      default:
        break;
    }
-@@ -283,6 +307,7 @@ void SDL3InputDriver::State::OnGamepadAddedLocked(const SDL_Event& event) {
+@@ -283,6 +309,7 @@ void SDL3InputDriver::State::OnGamepadAddedLocked(const SDL_Event& event) {
    Controller controller;
    controller.sdl = gamepad;
    controller.id = PadDeviceID{next_id++};
@@ -106,7 +118,7 @@ diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver
    controller.xinput_slot = GetXInputSlot(gamepad);
    REXHID_DEBUG("SDL GamepadAdded: \"{}\", VendorID(0x{:04X}), ProductID(0x{:04X}), slot {}",
                 SDL_GetGamepadName(gamepad), SDL_GetGamepadVendor(gamepad),
-@@ -310,11 +335,11 @@ void SDL3InputDriver::State::OnGamepadRemovedLocked(const SDL_Event& event) {
+@@ -310,11 +337,11 @@ void SDL3InputDriver::State::OnGamepadRemovedLocked(const SDL_Event& event) {
  }
 
  void SDL3InputDriver::State::OnAxisLocked(const SDL_Event& event) {
@@ -121,7 +133,7 @@ diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver
    switch (event.gaxis.axis) {
      case SDL_GAMEPAD_AXIS_LEFTX:
        pad.thumb_lx = event.gaxis.value;
-@@ -366,23 +391,24 @@ void SDL3InputDriver::State::OnButtonLocked(const SDL_Event& event) {
+@@ -366,23 +393,24 @@ void SDL3InputDriver::State::OnButtonLocked(const SDL_Event& event) {
    static_assert(SDL_GAMEPAD_BUTTON_SOUTH == 0);
    static_assert(SDL_GAMEPAD_BUTTON_DPAD_RIGHT == 14);
 
@@ -152,7 +164,26 @@ diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver
        return &controller;
      }
    }
-@@ -547,6 +573,15 @@ void SDL3InputDriver::EnumerateDevices(std::vector<PadDevice>& out) {
+@@ -404,7 +432,17 @@ void SDL3InputDriver::State::Pump() const {
+   }
+   // The UI thread can wait for the input system mutex that Pump holds. The pump is posted to
+   // prevent a deadlock, and the pads are polled on the calling thread.
+-  context->PostToUIThread([] { SDL_PumpEvents(); });
++  // Multiple pad reads can occur before the next UI frame. Keep one pending
++  // pump without delaying the immediate joystick sample below.
++  if (!pump_queued.exchange(true)) {
++    context->PostToUIThread([weak = weak_from_this()] {
++      if (auto state = weak.lock()) {
++        state->pump_queued.store(false);
++        if (state->running && state->events_up)
++          SDL_PumpEvents();
++      }
++    });
++  }
+   SDL_UpdateJoysticks();
+ }
+
+@@ -547,6 +585,15 @@ void SDL3InputDriver::EnumerateDevices(std::vector<PadDevice>& out) {
  }
 
  Result<PadState> SDL3InputDriver::GetDeviceState(PadDeviceID id) {
@@ -168,7 +199,7 @@ diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver
    if (!state_ || !state_->gamepad_up) {
      return std::unexpected(NotConnected());
    }
-@@ -556,7 +591,14 @@ Result<PadState> SDL3InputDriver::GetDeviceState(PadDeviceID id) {
+@@ -556,7 +603,14 @@ Result<PadState> SDL3InputDriver::GetDeviceState(PadDeviceID id) {
    if (!controller) {
      return std::unexpected(NotConnected());
    }
@@ -184,7 +215,7 @@ diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver
  }
 
  u16 SDL3InputDriver::TakeDevicePresses(PadDeviceID id) {
-@@ -568,7 +610,9 @@ u16 SDL3InputDriver::TakeDevicePresses(PadDeviceID id) {
+@@ -568,7 +622,9 @@ u16 SDL3InputDriver::TakeDevicePresses(PadDeviceID id) {
    if (!controller) {
      return 0;
    }

@@ -2,10 +2,11 @@ diff --git a/include/rex/gpu/native_pipeline_cache.h b/include/rex/gpu/native_pi
 new file mode 100644
 --- /dev/null
 +++ b/include/rex/gpu/native_pipeline_cache.h
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,126 @@
 +#pragma once
 +
 +#include <array>
++#include <chrono>
 +#include <cstring>
 +#include <filesystem>
 +#include <format>
@@ -26,6 +27,8 @@ new file mode 100644
 +
 +  void SetDirectory(std::filesystem::path directory) {
 +    std::lock_guard lock(mutex_);
++    if (directory != directory_ && !directory.empty())
++      RetireOldBlobs(directory);
 +    directory_ = std::move(directory);
 +  }
 +
@@ -62,6 +65,60 @@ new file mode 100644
 +  }
 +
 + private:
++  // Only retire stale native blobs from other device/build identities for this title.
++  // Never recurse, follow links, or remove unrecognized files in the cache.
++  static void RetireOldBlobs(const std::filesystem::path& active) {
++    namespace fs = std::filesystem;
++    const auto identity = active.filename().u8string();
++    const auto valid_name = [](const auto& name) {
++      if (name.size() != 42)
++        return false;
++      for (size_t i = 0; i < name.size(); ++i) {
++        const auto c = name[i];
++        if (i == 8 || i == 25) {
++          if (c != '-')
++            return false;
++        } else if (!(c >= '0' && c <= '9') && !(c >= 'A' && c <= 'F')) {
++          return false;
++        }
++      }
++      return true;
++    };
++    if (!valid_name(identity) || active.parent_path().filename() != "local")
++      return;
++    const auto now = fs::file_time_type::clock::now();
++    const auto cutoff = now - std::chrono::days(14);
++    std::error_code ec;
++    if (!fs::is_directory(fs::symlink_status(active.parent_path(), ec)))
++      return;
++    if (fs::is_directory(fs::symlink_status(active, ec)))
++      fs::last_write_time(active, now, ec);
++    fs::directory_iterator end;
++    for (fs::directory_iterator dir(active.parent_path(), ec); !ec && dir != end; dir.increment(ec)) {
++      const auto name = dir->path().filename().u8string();
++      if (!valid_name(name) || name == identity || name.compare(0, 8, identity, 0, 8) ||
++          !fs::is_directory(dir->symlink_status(ec)) || ec || dir->last_write_time(ec) >= cutoff || ec)
++        continue;
++      std::error_code error;
++      for (fs::directory_iterator file(dir->path(), error); !error && file != end;
++           file.increment(error)) {
++        const auto blob = file->path().filename().u8string();
++        if (blob.size() != 20 || !blob.ends_with(u8".pso") ||
++            blob.find_first_not_of(u8"0123456789ABCDEF") != 16 ||
++            !fs::is_regular_file(file->symlink_status(error)) || error ||
++            file->last_write_time(error) >= cutoff || error)
++          continue;
++        std::array<u64, 2> header{};
++        std::ifstream input(file->path(), std::ios::binary);
++        if (!input.read(reinterpret_cast<char*>(header.data()), sizeof(header)) ||
++            header[0] != kMagic || file->path().filename() != std::format("{:016X}.pso", header[1]))
++          continue;
++        input.close();
++        fs::remove(file->path(), error);
++      }
++    }
++  }
++
 +  std::filesystem::path Path(u64 key) const {
 +    std::lock_guard lock(mutex_);
 +    return directory_.empty() ? std::filesystem::path{}

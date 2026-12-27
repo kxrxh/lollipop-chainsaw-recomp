@@ -25,7 +25,7 @@ diff --git a/include/rex/gpu/graphics_system.h b/include/rex/gpu/graphics_system
 +
  namespace rex::gpu {
 
-+enum class ShaderPrecompileStage { kShaders, kPipelines, kComplete };
++enum class ShaderPrecompileStage { kShaders, kPipelines, kComplete, kUnsupported };
 +using ShaderPrecompileCallback = std::function<void(ShaderPrecompileStage, u32, u32, u32)>;
 +
 +REX_GPU_API void ReportShaderPrecompile(ShaderPrecompileStage stage, u32 completed, u32 total,
@@ -69,11 +69,11 @@ diff --git a/include/rex/gpu/graphics_system.h b/include/rex/gpu/graphics_system
   * itself calls ReportFrame and UISystem::DrawOverlays from its own present.
   */
 -REX_DECLARE_INTERFACE(IGraphicsSystem, 4)
-+REX_DECLARE_INTERFACE(IGraphicsSystem, 5)
++REX_DECLARE_INTERFACE(IGraphicsSystem, 6)
    virtual GraphicsSettings& GetSettings() = 0;
 
    virtual bool HasDriver() const = 0;
-@@ -70,6 +105,18 @@ REX_DECLARE_INTERFACE(IGraphicsSystem, 4)
+@@ -70,6 +105,20 @@ REX_DECLARE_INTERFACE(IGraphicsSystem, 4)
 
    /** Returns the frame counters. Any thread. The result is a snapshot. */
    virtual FrameStats GetFrameStats() const = 0;
@@ -83,6 +83,8 @@ diff --git a/include/rex/gpu/graphics_system.h b/include/rex/gpu/graphics_system
 +
 +  /** Complete deferred shader storage initialization after attaching the title. */
 +  [[nodiscard]] virtual Result<void> PrepareShaderStorage() = 0;
++  /** Queries the active D3D12 render target path after title attachment. */
++  [[nodiscard]] virtual bool UsesROV() = 0;
 +
 +  /** Capture the latest title image before scaling, dithering and overlays on the UI thread. */
 +  [[nodiscard]] virtual Result<GuestFrame> CaptureGuestFrame() = 0;
@@ -103,12 +105,13 @@ diff --git a/include/rex/gpu/xenos_graphics_driver.h b/include/rex/gpu/xenos_gra
  #include <rex/types.h>
 
  namespace rex::gpu {
-@@ -38,6 +39,13 @@ class IXenosGraphicsDriver : public IGraphicsDriver {
+@@ -38,6 +39,14 @@ class IXenosGraphicsDriver : public IGraphicsDriver {
     */
    virtual void EnableReadPointerWriteBack(u32 address, u32 block_size_log2) = 0;
 
 +  virtual void SetBlockingShaderPrecompile(bool) {}
 +  [[nodiscard]] virtual Result<void> PrepareShaderStorage() { return {}; }
++  [[nodiscard]] virtual bool UsesROV() { return false; }
 +  [[nodiscard]] virtual Result<GuestFrame> CaptureGuestFrame() {
 +    return Err<GuestFrame>(ErrorCategory::kRuntime, "Guest frame capture is unavailable");
 +  }

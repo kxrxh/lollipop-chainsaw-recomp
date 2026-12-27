@@ -132,7 +132,16 @@ diff --git a/src/hid/input_internal.h b/src/hid/input_internal.h
    u32 ordinal = 0;
  };
 
-@@ -249,6 +250,7 @@ class KeyboardMousePad final : public rex::hid::IInputDriver {
+@@ -231,6 +232,8 @@ class KeyboardMousePad final : public rex::hid::IInputDriver {
+   u64 GetDeviceRevision() const override;
+   void EnumerateDevices(std::vector<rex::hid::PadDevice>& out) override;
+   Result<rex::hid::PadState> GetDeviceState(rex::hid::PadDeviceID id) override;
++  Result<rex::hid::PadState> GetDeviceSample(rex::hid::PadDeviceID id, u16& pressed) override;
++  Result<rex::hid::PadState> ReadSample(rex::hid::PadDeviceID id, u16* pressed);
+   Result<rex::hid::PadCapabilities> GetDeviceCapabilities(rex::hid::PadDeviceID id) override;
+   Result<void> SetDeviceVibration(rex::hid::PadDeviceID id,
+                                   const rex::hid::PadVibration& vibration) override;
+@@ -249,6 +252,7 @@ class KeyboardMousePad final : public rex::hid::IInputDriver {
    bool IsPointerLockWanted() const { return pointer_lock_.load(std::memory_order_relaxed); }
 
    void OnEvent(InputEvent& event);
@@ -140,7 +149,7 @@ diff --git a/src/hid/input_internal.h b/src/hid/input_internal.h
 
    /** Logs bindings that did not parse and reloads the keys. UI thread only. */
    void RefreshBinds();
-@@ -277,6 +279,9 @@ class KeyboardMousePad final : public rex::hid::IInputDriver {
+@@ -277,6 +281,9 @@ class KeyboardMousePad final : public rex::hid::IInputDriver {
    u16 pressed_ = 0;
    f32 mouse_dx_ = 0.0f;
    f32 mouse_dy_ = 0.0f;

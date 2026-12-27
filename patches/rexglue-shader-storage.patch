@@ -1,114 +1,3 @@
-diff --git a/include/rex/gpu/graphics_system.h b/include/rex/gpu/graphics_system.h
---- a/include/rex/gpu/graphics_system.h
-+++ b/include/rex/gpu/graphics_system.h
-@@ -30,7 +30,7 @@ class IPhysicalMemory;
-
- namespace rex::gpu {
-
--enum class ShaderPrecompileStage { kShaders, kPipelines, kComplete };
-+enum class ShaderPrecompileStage { kShaders, kPipelines, kComplete, kUnsupported };
- using ShaderPrecompileCallback = std::function<void(ShaderPrecompileStage, u32, u32, u32)>;
-
- REX_GPU_API void ReportShaderPrecompile(ShaderPrecompileStage stage, u32 completed, u32 total,
-@@ -90,7 +90,7 @@ class REX_GPU_API GraphicsSettings final : public SettingOwner {
-  * Vd calls and GPU register accesses to a Xenos driver. With no driver a project that presents
-  * itself calls ReportFrame and UISystem::DrawOverlays from its own present.
-  */
--REX_DECLARE_INTERFACE(IGraphicsSystem, 5)
-+REX_DECLARE_INTERFACE(IGraphicsSystem, 6)
-   virtual GraphicsSettings& GetSettings() = 0;
-
-   virtual bool HasDriver() const = 0;
-@@ -111,6 +111,8 @@ REX_DECLARE_INTERFACE(IGraphicsSystem, 5)
-
-   /** Complete deferred shader storage initialization after attaching the title. */
-   [[nodiscard]] virtual Result<void> PrepareShaderStorage() = 0;
-+  /** Queries the active D3D12 render target path after title attachment. */
-+  [[nodiscard]] virtual bool UsesROV() = 0;
-
-   /** Capture the latest title image before scaling, dithering and overlays on the UI thread. */
-   [[nodiscard]] virtual Result<GuestFrame> CaptureGuestFrame() = 0;
-diff --git a/include/rex/gpu/native_pipeline_cache.h b/include/rex/gpu/native_pipeline_cache.h
---- a/include/rex/gpu/native_pipeline_cache.h
-+++ b/include/rex/gpu/native_pipeline_cache.h
-@@ -1,6 +1,7 @@
- #pragma once
-
- #include <array>
-+#include <chrono>
- #include <cstring>
- #include <filesystem>
- #include <format>
-@@ -21,6 +22,8 @@ class NativePipelineCache {
-
-   void SetDirectory(std::filesystem::path directory) {
-     std::lock_guard lock(mutex_);
-+    if (directory != directory_ && !directory.empty())
-+      RetireOldBlobs(directory);
-     directory_ = std::move(directory);
-   }
-
-@@ -57,6 +60,60 @@ class NativePipelineCache {
-   }
-
-  private:
-+  // Only retire stale native blobs from other device/build identities for this title.
-+  // Never recurse, follow links, or remove unrecognized files in the cache.
-+  static void RetireOldBlobs(const std::filesystem::path& active) {
-+    namespace fs = std::filesystem;
-+    const auto identity = active.filename().u8string();
-+    const auto valid_name = [](const auto& name) {
-+      if (name.size() != 42)
-+        return false;
-+      for (size_t i = 0; i < name.size(); ++i) {
-+        const auto c = name[i];
-+        if (i == 8 || i == 25) {
-+          if (c != '-')
-+            return false;
-+        } else if (!(c >= '0' && c <= '9') && !(c >= 'A' && c <= 'F')) {
-+          return false;
-+        }
-+      }
-+      return true;
-+    };
-+    if (!valid_name(identity) || active.parent_path().filename() != "local")
-+      return;
-+    const auto now = fs::file_time_type::clock::now();
-+    const auto cutoff = now - std::chrono::days(14);
-+    std::error_code ec;
-+    if (!fs::is_directory(fs::symlink_status(active.parent_path(), ec)))
-+      return;
-+    if (fs::is_directory(fs::symlink_status(active, ec)))
-+      fs::last_write_time(active, now, ec);
-+    fs::directory_iterator end;
-+    for (fs::directory_iterator dir(active.parent_path(), ec); !ec && dir != end; dir.increment(ec)) {
-+      const auto name = dir->path().filename().u8string();
-+      if (!valid_name(name) || name == identity || name.compare(0, 8, identity, 0, 8) ||
-+          !fs::is_directory(dir->symlink_status(ec)) || ec || dir->last_write_time(ec) >= cutoff || ec)
-+        continue;
-+      std::error_code error;
-+      for (fs::directory_iterator file(dir->path(), error); !error && file != end;
-+           file.increment(error)) {
-+        const auto blob = file->path().filename().u8string();
-+        if (blob.size() != 20 || !blob.ends_with(u8".pso") ||
-+            blob.find_first_not_of(u8"0123456789ABCDEF") != 16 ||
-+            !fs::is_regular_file(file->symlink_status(error)) || error ||
-+            file->last_write_time(error) >= cutoff || error)
-+          continue;
-+        std::array<u64, 2> header{};
-+        std::ifstream input(file->path(), std::ios::binary);
-+        if (!input.read(reinterpret_cast<char*>(header.data()), sizeof(header)) ||
-+            header[0] != kMagic || file->path().filename() != std::format("{:016X}.pso", header[1]))
-+          continue;
-+        input.close();
-+        fs::remove(file->path(), error);
-+      }
-+    }
-+  }
-+
-   std::filesystem::path Path(u64 key) const {
-     std::lock_guard lock(mutex_);
-     return directory_.empty() ? std::filesystem::path{}
 diff --git a/include/rex/gpu/pipeline_creation.h b/include/rex/gpu/pipeline_creation.h
 new file mode 100644
 --- /dev/null
@@ -215,21 +104,36 @@ new file mode 100644
 +};
 +
 +} // namespace rex::gpu
-diff --git a/include/rex/gpu/xenos_graphics_driver.h b/include/rex/gpu/xenos_graphics_driver.h
---- a/include/rex/gpu/xenos_graphics_driver.h
-+++ b/include/rex/gpu/xenos_graphics_driver.h
-@@ -41,6 +41,7 @@ class IXenosGraphicsDriver : public IGraphicsDriver {
-
-   virtual void SetBlockingShaderPrecompile(bool) {}
-   [[nodiscard]] virtual Result<void> PrepareShaderStorage() { return {}; }
-+  [[nodiscard]] virtual bool UsesROV() { return false; }
-   [[nodiscard]] virtual Result<GuestFrame> CaptureGuestFrame() {
-     return Err<GuestFrame>(ErrorCategory::kRuntime, "Guest frame capture is unavailable");
-   }
 diff --git a/src/gpu/xenos/host/shader_storage.h b/src/gpu/xenos/host/shader_storage.h
 --- a/src/gpu/xenos/host/shader_storage.h
 +++ b/src/gpu/xenos/host/shader_storage.h
-@@ -51,7 +51,7 @@ struct ShaderStorage {
+@@ -16,7 +16,7 @@
+ #include <fstream>
+ #include <memory>
+ #include <mutex>
+-
++#include <unordered_set>
+ #include <rex/platform/thread.h>
+ #include <rex/platform/sync.h>
+ #include <rex/types.h>
+@@ -37,21 +37,19 @@ struct ShaderStorage {
+   std::fstream shader_file;
+   std::filesystem::path shader_file_path;
+   u32 shader_index = 0; /**< Incremented when switching the storage. */
+-  bool shader_file_flush_needed = false;
+   std::fstream pipeline_file;
+   std::filesystem::path pipeline_file_path;
+-  bool pipeline_file_flush_needed = false;
+
+   std::mutex write_request_lock;              /**< Guards the queues and flags below. */
+   std::condition_variable write_request_cond; /**< Signaled when the queues or flags change. */
+-  std::deque<const ShaderType*> write_shader_queue;
++  std::deque<ShaderType*> write_shader_queue;
++  std::unordered_set<ShaderType*> pending_shaders;
++  bool write_failed = false;
+   std::deque<PipelineType> write_pipeline_queue;
+-  bool write_flush_shaders = false;
+-  bool write_flush_pipelines = false;
    bool write_thread_shutdown = false;
    std::unique_ptr<rex::platform::Thread> write_thread;
 
@@ -238,7 +142,7 @@ diff --git a/src/gpu/xenos/host/shader_storage.h b/src/gpu/xenos/host/shader_sto
    void Shutdown() {
      if (write_thread) {
        {
-@@ -62,8 +62,6 @@ struct ShaderStorage {
+@@ -62,22 +60,111 @@ struct ShaderStorage {
        rex::platform::Wait(write_thread.get(), false);
        write_thread.reset();
      }
@@ -247,7 +151,14 @@ diff --git a/src/gpu/xenos/host/shader_storage.h b/src/gpu/xenos/host/shader_sto
 
      if (pipeline_file.is_open()) {
        pipeline_file.close();
-@@ -78,6 +76,53 @@ struct ShaderStorage {
+-      pipeline_file_flush_needed = false;
+     }
+
+     if (shader_file.is_open()) {
+       shader_file.close();
+-      shader_file_flush_needed = false;
+     }
+
      cache_root.clear();
      title_id = 0;
    }
@@ -259,8 +170,7 @@ diff --git a/src/gpu/xenos/host/shader_storage.h b/src/gpu/xenos/host/shader_sto
 +      Shutdown();
 +      return false;
 +    }
-+    write_flush_shaders = false;
-+    write_flush_pipelines = false;
++    write_failed = false;
 +    write_thread_shutdown = false;
 +    write_thread = rex::platform::Thread::Create({}, run);
 +    if (!write_thread) {
@@ -273,30 +183,77 @@ diff --git a/src/gpu/xenos/host/shader_storage.h b/src/gpu/xenos/host/shader_sto
 +    return true;
 +  }
 +
-+  // Only the command processor publishes recordings, after the pipeline is ready.
 +  void QueueShader(ShaderType& shader) {
-+    if (!write_thread || shader.GetUcodeStorageIndex() == shader_index)
++    if (!write_thread)
 +      return;
 +    {
 +      std::lock_guard lock(write_request_lock);
++      if (write_failed || shader.GetUcodeStorageIndex() == shader_index ||
++          !pending_shaders.insert(&shader).second)
++        return;
 +      write_shader_queue.push_back(&shader);
 +    }
-+    shader.SetUcodeStorageIndex(shader_index);
-+    shader_file_flush_needed = true;
 +    write_request_cond.notify_one();
 +  }
 +
-+  void RequestFlush() {
-+    if (!shader_file_flush_needed && !pipeline_file_flush_needed)
-+      return;
++  bool QueuePipeline(auto&& fill) {
++    if (!write_thread)
++      return false;
 +    {
 +      std::lock_guard lock(write_request_lock);
-+      write_flush_shaders |= shader_file_flush_needed;
-+      write_flush_pipelines |= pipeline_file_flush_needed;
++      if (write_failed)
++        return false;
++      fill(write_pipeline_queue.emplace_back());
 +    }
-+    shader_file_flush_needed = false;
-+    pipeline_file_flush_needed = false;
 +    write_request_cond.notify_one();
++    return true;
++  }
++
++  // Snapshot both queues together. New pipeline requests always follow their shaders.
++  bool WriteLoop(auto&& append_shader, auto&& append_pipeline) {
++    std::deque<ShaderType*> shaders;
++    std::deque<PipelineType> pipelines;
++    for (;;) {
++      {
++        std::unique_lock lock(write_request_lock);
++        write_request_cond.wait(lock, [&] {
++          return write_thread_shutdown || !write_shader_queue.empty() || !write_pipeline_queue.empty();
++        });
++        if (write_shader_queue.empty() && write_pipeline_queue.empty())
++          return true;
++        shaders.swap(write_shader_queue);
++        pipelines.swap(write_pipeline_queue);
++      }
++      for (auto* shader : shaders) {
++        append_shader(shader);
++        if (!shader_file)
++          break;
++      }
++      if (!shader_file.flush())
++        break;
++      {
++        std::lock_guard lock(write_request_lock);
++        for (auto* shader : shaders) {
++          shader->SetUcodeStorageIndex(shader_index);
++          pending_shaders.erase(shader);
++        }
++      }
++      shaders.clear();
++      for (const auto& pipeline : pipelines) {
++        append_pipeline(pipeline);
++        if (!pipeline_file)
++          break;
++      }
++      if (!pipeline_file.flush())
++        break;
++      pipelines.clear();
++    }
++    std::lock_guard lock(write_request_lock);
++    write_failed = true;
++    write_shader_queue.clear();
++    write_pipeline_queue.clear();
++    pending_shaders.clear();
++    return false;
 +  }
  };
 
