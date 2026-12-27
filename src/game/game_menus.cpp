@@ -40,6 +40,9 @@ void update_game_ui(rex::kernel::TitleRuntime& runtime, PPCContext& context) {
 void game_movie_loaded(uint32_t player, uint32_t path) {
   const auto name = game_bridge::read_string(guest_memory.load(), path);
   REXLOG_DEBUG("Native menu movie loaded: {}", name);
+  // The world keeps ticking behind the native pause menu.
+  if (name == "UIScene_PauseMenu.ASH_UI_PauseMenu")
+    pause_mouse_camera(player);
   if (name == "UIScene_StartTitle.ASH_UI_TitleMenu") {
     request_costume_dlc_load();
     game_settings_loaded();
@@ -52,6 +55,7 @@ void game_movie_loaded(uint32_t player, uint32_t path) {
 }
 
 void game_movie_unloaded(uint32_t player) {
+  resume_mouse_camera(player);
   cancel_game_options(player);
   native_quit().untrack_main_menu(player);
 }

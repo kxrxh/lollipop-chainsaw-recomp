@@ -73,6 +73,21 @@ int main() try {
   check(take().yaw == 0, "UI capture discards queued and incoming movement");
   input.ReleaseUIBlock();
   check(take().yaw == 0, "Closing a UI never replays old movement");
+  constexpr uint32_t pause_menu = 0x40010000, options_menu = 0x40020000;
+  lollipop::pause_mouse_camera(pause_menu);
+  move(40, -30);
+  motion = take();
+  check(motion.yaw == 0 && motion.pitch == 0, "Native pause discards mouse motion with capture");
+  lollipop::resume_mouse_camera(options_menu);
+  move(20, 0);
+  check(take().yaw == 0, "Closing Options leaves the parent pause menu in control");
+  move(10, -5);
+  lollipop::resume_mouse_camera(pause_menu);
+  motion = take();
+  check(motion.yaw == 0 && motion.pitch == 0, "Resume discards motion since the last paused tick");
+  move(1, -1);
+  motion = take();
+  check(motion.yaw == 9 && motion.pitch == 9, "New movement works immediately after resume");
   move(10, 0);
   input.SetInputCaptured(false);
   input.SetInputCaptured(true);
@@ -146,6 +161,11 @@ int main() try {
           "Mouse displacement is added after stick acceleration and before native camera limits");
   };
   function("CalcCamera", "ASH_CameraModeOverShoulder", 0x40D5);
+  // The menu can open after the engine sampled motion but before CalcCamera runs.
+  lollipop::pause_mouse_camera(pause_menu);
+  site(0x1906, 0x1919, 7);
+  site(0x2BA1, 0x2BB4, 7);
+  lollipop::resume_mouse_camera(pause_menu);
   site(0x1906, 0x1919, 17);
   site(0x2BA1, 0x2BB4, 27);
   site(0x1906, 0x191A, 7);
@@ -194,6 +214,15 @@ int main() try {
   check(lollipop::settings::SetFlagByName("lollipop_camera_invert_x", "false"),
         "Restore inversion");
   input.NotifyKeyboardActivity();
+  lollipop::pause_mouse_camera(pause_menu);
+  site(0x16C, 0x215, 7);
+  put(frame + 24, script + 0x890);
+  PPCRegister paused_left{}, paused_right{};
+  paused_left.f64 = 20;
+  paused_right.f64 = 0.1;
+  lollipop::correct_mouse_aim_recenter(memory.base, frame, paused_left, paused_right);
+  check(paused_left.f64 == 20 && paused_right.f64 == 0.1, "Pause leaves native aim logic alone");
+  lollipop::resume_mouse_camera(pause_menu);
   for (uint32_t offset : {0x890, 0x91A, 0xB2A, 0xB6E, 0x11CB, 0x121F}) {
     put(frame + 24, script + offset);
     PPCRegister left{}, right{};

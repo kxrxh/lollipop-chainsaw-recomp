@@ -17,6 +17,7 @@
 namespace lollipop {
 namespace {
 std::atomic<PPCFunc*> original_let{};
+std::atomic<uint32_t> pause_menu{};
 std::mutex motion_mutex;
 mouse_camera_motion sampled_motion;
 std::atomic<bool> has_motion{false};
@@ -81,6 +82,8 @@ void camera_let(PPCContext& context, uint8_t* memory) {
 
 mouse_camera_motion take_mouse_camera_motion(rex::hid::IInputSystem& input) {
   const auto motion = input.TakeMotion();
+  if (pause_menu.load())
+    return {};
   const auto& settings = input.GetSettings();
   if (!settings.mnk_mode.Get() || !settings.mnk_mouse.Get() || !settings.mnk_mouse_direct.Get() ||
       input.GetPointerModeToApply() != rex::PointerMode::kLocked || !std::isfinite(motion.dx) ||
@@ -89,6 +92,19 @@ mouse_camera_motion take_mouse_camera_motion(rex::hid::IInputSystem& input) {
   // At the default sensitivity, one count turns about 0.05 degrees (65536 units per turn).
   const double scale = settings.mnk_sensitivity.Get() * 0.5;
   return {motion.dx * scale, -motion.dy * scale};
+}
+
+void pause_mouse_camera(uint32_t menu_player) {
+  pause_menu.store(menu_player);
+  has_motion.store(false);
+}
+
+void resume_mouse_camera(uint32_t menu_player) {
+  if (!menu_player || !pause_menu.compare_exchange_strong(menu_player, 0))
+    return;
+  // Drop movement received between the last paused tick and the menu closing.
+  if (auto* input = REX_INTERFACE(rex::hid::IInputSystem))
+    (void)input->TakeMotion();
 }
 
 void sample_mouse_camera() {
@@ -121,7 +137,8 @@ void install_mouse_camera(rex::kernel::TitleRuntime& runtime) {
 }
 
 void apply_mouse_camera(uint8_t* memory, uint32_t frame, mouse_camera_motion motion) {
-  if (!valid(frame, 32) || !std::isfinite(motion.yaw) || !std::isfinite(motion.pitch))
+  if (pause_menu.load() || !valid(frame, 32) || !std::isfinite(motion.yaw) ||
+      !std::isfinite(motion.pitch))
     return;
   const auto node = read(memory, frame + 16);
   if (!valid(node, 84))
@@ -183,6 +200,8 @@ void correct_mouse_aim_recenter(uint8_t* memory, uint32_t frame, PPCRegister& le
   const auto offset = read(memory, frame + 24) - read(memory, node + 76);
   if (offset != 0x890 && offset != 0x91A && offset != 0xB2A && offset != 0xB6E &&
       offset != 0x11CB && offset != 0x121F)
+    return;
+  if (pause_menu.load())
     return;
   auto* input = REX_INTERFACE(rex::hid::IInputSystem);
   if (!input || !input->IsKeyboardActive() || !input->GetSettings().mnk_mode.Get() ||

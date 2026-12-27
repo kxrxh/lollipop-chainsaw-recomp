@@ -20,6 +20,8 @@ struct mouse_camera_motion {
 };
 
 mouse_camera_motion take_mouse_camera_motion(rex::hid::IInputSystem& input);
+void pause_mouse_camera(uint32_t menu_player);
+void resume_mouse_camera(uint32_t menu_player);
 void sample_mouse_camera();
 void install_mouse_camera(rex::kernel::TitleRuntime& runtime);
 void apply_mouse_camera(uint8_t* memory, uint32_t frame, mouse_camera_motion motion);
