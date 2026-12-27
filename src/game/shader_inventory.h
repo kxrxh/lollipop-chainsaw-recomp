@@ -10,7 +10,7 @@
 
 namespace lollipop {
 inline constexpr std::string_view pipeline_inventory_header =
-    "lollipop-pipelines-v1 d3d12-rov 20261208";
+    "lollipop-pipelines-v1 d3d12-rov 20261222";
 
 struct shader_program {
   uint64_t hash = 0;
@@ -25,7 +25,8 @@ uint32_t prepare_shader_inventory(const std::filesystem::path& game,
                                   const std::filesystem::path& cache, std::string_view inventory,
                                   const shader_progress& progress,
                                   std::span<const uint8_t> executable = {},
-                                  bool d3d12_pipelines = true);
+                                  bool d3d12_pipelines = true, bool exact_vertex_math = false,
+                                  bool exact_texture_fetch = false);
 void collect_shader_inventory(const std::filesystem::path& cache,
                               const std::filesystem::path& output, std::string_view coverage);
 void discover_shader_pipelines(const std::filesystem::path& inventory,

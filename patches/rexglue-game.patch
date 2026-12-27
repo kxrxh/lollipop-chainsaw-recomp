@@ -1,7 +1,7 @@
 diff --git a/cmake/rexglue_install.cmake b/cmake/rexglue_install.cmake
 --- a/cmake/rexglue_install.cmake
 +++ b/cmake/rexglue_install.cmake
-@@ -121,6 +121,11 @@ foreach (_module IN LISTS REXGLUE_RUNTIME_FILE_TARGETS)
+@@ -130,6 +130,11 @@ foreach (_module IN LISTS REXGLUE_RUNTIME_FILE_TARGETS)
    string(APPEND REXGLUE_MODULES_CONTENT "${_config_upper})${_nl}")
    string(APPEND REXGLUE_MODULES_CONTENT "${_set} PROPERTY IMPORTED_LOCATION_${_config_upper} ")
    string(APPEND REXGLUE_MODULES_CONTENT "\"${_location}\")${_nl}")
@@ -13,7 +13,7 @@ diff --git a/cmake/rexglue_install.cmake b/cmake/rexglue_install.cmake
    if (NOT WIN32 AND NOT APPLE)
      string(APPEND REXGLUE_MODULES_CONTENT "${_set} PROPERTY IMPORTED_SONAME_${_config_upper} ")
      string(APPEND REXGLUE_MODULES_CONTENT "\"${_soname}\")${_nl}")
-@@ -172,6 +177,8 @@ install(
+@@ -249,6 +254,8 @@ install(
    FILES_MATCHING
    PATTERN "*.h"
  )
@@ -60,7 +60,7 @@ diff --git a/src/app/title_app.cpp b/src/app/title_app.cpp
 diff --git a/src/base/logger.cpp b/src/base/logger.cpp
 --- a/src/base/logger.cpp
 +++ b/src/base/logger.cpp
-@@ -748,7 +748,7 @@ Result<void> Logger::State::OpenFile(const std::filesystem::path& log_root,
+@@ -766,7 +766,7 @@ Result<void> Logger::State::OpenFile(const std::filesystem::path& log_root,
    config.enabled = owner.file.Get();
    config.folder = log_root;
    config.name = owner.file_name.Get().empty() ? std::string(app_name) : owner.file_name.Get();

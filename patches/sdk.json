@@ -1,6 +1,6 @@
 {
-  "version": "0.15.0",
-  "commit": "0a5135fadf3befbf7782a7417cef68c730c5b443",
+  "version": "0.16.1",
+  "commit": "62ca06cdb403dcd7c3b87407d8295d6ec90d5e60",
   "patches": [
     "rexglue-counters.patch",
     "rexglue-game.patch",
@@ -45,18 +45,23 @@
       "bin/rexglue-COPYING.txt",
       "bin/rexglue-NOTICE.txt",
       "include/rex/app/title_app.h",
+      "include/rex/xenos/shader_cache.h",
       "include/renderdoc_app.h",
       "lib/rexapp.lib",
       "lib/rexfilesystem.lib",
       "lib/rexgpu.lib",
       "lib/rexhid.lib",
       "lib/rexui.lib",
+      "lib/rexxenos.lib",
       "lib/cmake/rexglue/rexglueConfig.cmake",
       "lib/cmake/rexglue/rexglueTargets-release.cmake",
       "lib/cmake/rexglue/rexglueModules-Release.cmake",
       "cmake/SDL3Config.cmake",
       "cmake/SDL3sharedTargets-release.cmake",
       "licenses/LICENSE",
+      "licenses/XenosRecomp/LICENSE",
+      "licenses/smol-v/license.txt",
+      "licenses/zstd/LICENSE",
       "licenses/SOURCES.txt"
     ],
     "cpp_required": [
@@ -99,9 +104,14 @@
       "bin/rexglue-COPYING.txt",
       "bin/rexglue-NOTICE.txt",
       "include/rex/app/title_app.h",
+      "include/rex/xenos/shader_cache.h",
       "include/renderdoc_app.h",
       "lib/cmake/rexglue/rexglueConfig.cmake",
+      "lib/librexxenos.a",
       "licenses/LICENSE",
+      "licenses/XenosRecomp/LICENSE",
+      "licenses/smol-v/license.txt",
+      "licenses/zstd/LICENSE",
       "licenses/SOURCES.txt"
     ]
   }

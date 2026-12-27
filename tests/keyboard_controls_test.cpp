@@ -185,14 +185,15 @@ int main(int argc, char** argv) try {
   mouse(Button::kLeft, true);
   check(state().thumb_ly > 0 && state().buttons == 0x8000,
         "Move and chainsaw together");
-  key(VirtualKey::kShift, true);
-  auto aim = state();
-  check(aim.thumb_ly > 0 && aim.left_trigger == 255 &&
-            aim.right_trigger == 255 && aim.buttons == 0,
-        "Shift aim preserves movement and fires without a chainsaw swing");
-  key(VirtualKey::kShift, false);
-  check(state().buttons == 0x8000 && state().right_trigger == 0,
-        "Release aim restores chainsaw");
+  for (auto shift : {VirtualKey::kShift, VirtualKey::kLShift, VirtualKey::kRShift}) {
+    key(shift, true);
+    auto aim = state();
+    check(aim.thumb_ly > 0 && aim.left_trigger == 255 && aim.right_trigger == 255 &&
+              aim.buttons == 0,
+          "Shift aim preserves movement and fires without a chainsaw swing");
+    key(shift, false);
+    check(state().buttons == 0x8000 && state().right_trigger == 0, "Release aim restores chainsaw");
+  }
   mouse(Button::kLeft, false);
   mouse(Button::kRight, true);
   check(state().buttons == 0x4000, "Pom-pom bash");

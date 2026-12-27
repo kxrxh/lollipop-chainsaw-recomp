@@ -194,15 +194,20 @@ int main(int argc, char** argv) try {
   auto& right = input.GetSettings().right_stick_deadzone;
   if (!left.Set(0.25) || !right.Set(0.25))
     return 13;
-  // At 25% the radius is about 8192. Two 6000 components clear it together.
+  // At 25% the radius is 8191.75. Test both signs and mixed quadrants.
+  observed->state.left_trigger = 1;
+  observed->state.right_trigger = 29;
   for (const auto& [x, y, expected_x, expected_y] :
-       {std::array{-6000, 0, 0, 0}, std::array{0, 6000, 0, 0}, std::array{-4000, -4000, 0, 0},
+       {std::array{-8191, 0, 0, 0}, std::array{0, 8191, 0, 0}, std::array{0, -8191, 0, 0},
+        std::array{-8192, 0, -8192, 0}, std::array{0, 8192, 0, 8192},
+        std::array{-4000, -4000, 0, 0}, std::array{4000, -4000, 0, 0},
         std::array{6000, -6000, 6000, -6000}, std::array{-20000, 20000, -20000, 20000}}) {
     observed->state.thumb_lx = observed->state.thumb_rx = x;
     observed->state.thumb_ly = observed->state.thumb_ry = y;
     for (const auto& state : {input.GetState(0).value().state, input.GetStateForUI(0).value()}) {
       if (state.thumb_lx != expected_x || state.thumb_rx != expected_x ||
-          state.thumb_ly != expected_y || state.thumb_ry != expected_y)
+          state.thumb_ly != expected_y || state.thumb_ry != expected_y || state.left_trigger != 1 ||
+          state.right_trigger != 29)
         return 7;
     }
   }

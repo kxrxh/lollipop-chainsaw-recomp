@@ -11,7 +11,8 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from scripts import build_tools, launcher_build, pack_compiler, pack_sdk, run_game, sdk_build, sdk_package, test_control
+from scripts import (build_tools, launcher_build, pack_compiler, pack_sdk, run_game, sdk_build,
+                     sdk_package, shader_startup, test_control)
 
 
 class ToolingTest(unittest.TestCase):
@@ -109,6 +110,15 @@ class ToolingTest(unittest.TestCase):
                 run_game.main(parser.parse_args(["--build-directory", str(build)]))
             self.assertTrue((self.root / "logs").is_dir())
             self.assertIn(f"--log.file_name={self.root.resolve() / 'logs/lollipop.log'}", run.call_args.args[0])
+
+    def test_d3d12_recordings_require_current_complete_unique_records(self):
+        header = b"XEPSDXRO\xd0\x4c\x24\x44"
+        record = bytes(76)
+        shader_startup.verify_d3d12_recording(header + record + b"\x01" + record[1:], b"DXRO")
+        for data in (header, header + bytes(72), header + record * 2,
+                     b"XEPSDXRO\x20\x26\x12\x08" + record, b"XEPSDXRT" + header[8:] + record):
+            with self.subTest(length=len(data), header=data[:12]), self.assertRaises(RuntimeError):
+                shader_startup.verify_d3d12_recording(data, b"DXRO")
 
     def test_shader_preparation_checks_the_final_counts(self):
         build = self.root / "build"

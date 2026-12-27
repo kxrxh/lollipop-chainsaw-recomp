@@ -37,8 +37,8 @@ def probe_tools(executable, codegen, root):
     package = root / "package"
     package.mkdir(parents=True)
     inventory, recording, manifest = (root / name for name in ("inventory.txt", "recording.xpso", "manifest.toml"))
-    inventory.write_text("lollipop-pipelines-v1 d3d12-rov 20261208\n", encoding="utf-8")
-    recording.write_bytes(b"XEPSDXRO\x20\x26\x12\x08")
+    inventory.write_text("lollipop-pipelines-v1 d3d12-rov 20261222\n", encoding="utf-8")
+    recording.write_bytes(b"XEPSDXRO\xd0\x4c\x24\x44")
     recording.with_suffix(".observed").write_bytes(b"")
     manifest.write_text("", encoding="utf-8")
     for source, arguments, code, expected in [
@@ -55,6 +55,12 @@ def probe_tools(executable, codegen, root):
         output = (result.stdout + result.stderr).decode("utf-8", errors="replace")
         if result.returncode != code or expected not in output:
             raise RuntimeError(f"Unicode path failed for {source.name} ({result.returncode}):\n{output}")
+        if source == codegen:
+            layout = root / "shader layout.toml"
+            subprocess.run([binary / source.name, "shadergen", "layout", "--output", layout],
+                           cwd=root.parent, check=True, timeout=30)
+            if "[accuracy]" not in layout.read_text(encoding="utf-8"):
+                raise RuntimeError("The installed SDK did not generate a Shadergen layout.")
         if source.stem == "lollipop_dlc_tool":
             usage = subprocess.run([binary / source.name], cwd=root.parent,
                                    capture_output=True, timeout=30)

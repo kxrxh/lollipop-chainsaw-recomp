@@ -32,6 +32,17 @@ def verify_vulkan_library(cache, expected):
         raise RuntimeError(f"Vulkan retained {count} of {expected} prepared shaders.")
 
 
+def verify_d3d12_recording(data, api):
+    # CombineVersions with the default fast vertex math and texture fetch modes.
+    header = b"XEPS" + api + struct.pack(">I", (0x20261222 + 0x20261222) | 0x90000000)
+    record = struct.Struct("<Q68x")  # Description hash and packed PipelineDescription.
+    if not data.startswith(header) or len(data) <= len(header) or (len(data) - len(header)) % record.size:
+        raise RuntimeError("Missing, outdated or incomplete D3D12 pipeline records after shutdown.")
+    keys = [key for key, in record.iter_unpack(memoryview(data)[len(header):])]
+    if len(keys) != len(set(keys)):
+        raise RuntimeError("Duplicated D3D12 pipeline records after shutdown.")
+
+
 def check_renderer_switch(args, root):
     cache = root / "cache"
     shareable = cache / "shaders/shareable"
@@ -85,8 +96,7 @@ def check_renderer_switch(args, root):
             raise RuntimeError(f"Expected RTV without ROV preparation. See {log}")
         if name == "rtv":
             recording = rtv.read_bytes()
-            if len(recording) <= 12 or (len(recording) - 12) % 72:
-                raise RuntimeError("Expected complete RTV pipeline records.")
+            verify_d3d12_recording(recording, b"DXRT")
         elif not rtv.read_bytes().startswith(recording):
             raise RuntimeError(f"Lost RTV recordings after {name}. See {log}")
         print(f"{name} passed with {status}")
@@ -176,9 +186,6 @@ def main(args):
             game.clean_exit()
             if WINDOWS:
                 recording = root / "cache/shaders/shareable/565707D0.rov.d3d12.xpso"
-                data = recording.read_bytes()
-                keys = [data[i:i + 8] for i in range(12, len(data), 72)]
-                if (len(data) - 12) % 72 or len(keys) != len(set(keys)):
-                    raise RuntimeError("Incomplete or duplicated D3D12 pipeline records after shutdown.")
+                verify_d3d12_recording(recording.read_bytes(), b"DXRO")
             print(f"{name}: prepared shaders once, reached gameplay and captured a frame.")
     print(f"Evidence: {root}")

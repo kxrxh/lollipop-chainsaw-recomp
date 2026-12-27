@@ -1,7 +1,16 @@
+diff --git a/include/rex/platform/perf.h b/include/rex/platform/perf.h
+--- a/include/rex/platform/perf.h
++++ b/include/rex/platform/perf.h
+@@ -39,3 +39,4 @@
+ /** The number of counter slots, registered counters included. */
+-inline constexpr size_t kMaxCounters = 64;
++// The Xenos, title and prompt profiling counters together exceed 64 slots.
++inline constexpr size_t kMaxCounters = 128;
+
 diff --git a/src/base/CMakeLists.txt b/src/base/CMakeLists.txt
 --- a/src/base/CMakeLists.txt
 +++ b/src/base/CMakeLists.txt
-@@ -193,6 +193,6 @@ target_compile_definitions(rexbase PUBLIC $<$<CONFIG:Debug>:REXGLUE_LOCK_RANK_CH
+@@ -214,6 +214,6 @@ target_compile_definitions(rexbase PUBLIC $<$<CONFIG:Debug>:REXGLUE_LOCK_RANK_CH
  if (REXGLUE_ENABLE_PERF_COUNTERS)
    target_sources(rexbase PRIVATE perf/counter.cpp)
    target_compile_definitions(
@@ -38,10 +47,10 @@ diff --git a/src/base/perf/counter.cpp b/src/base/perf/counter.cpp
 diff --git a/src/gpu/xenos/xenos_counters.h b/src/gpu/xenos/xenos_counters.h
 --- a/src/gpu/xenos/xenos_counters.h
 +++ b/src/gpu/xenos/xenos_counters.h
-@@ -69,6 +69,16 @@ inline constexpr auto kXenosCounters = std::to_array<XenosCounter>({
-     {"pm4_read_ptr_writebacks"},
-     {"pm4_burst_dwords"},
-     {"host_viewport_recomputed"},
+@@ -76,6 +76,16 @@ inline constexpr auto kXenosCounters = std::to_array<XenosCounter>({
+     {"memexport_whole_memory_draws"},
+     {"memexport_index_snapshots"},
+     {"render_target_changes"},
 +    {"texture_cache_memory_mb", platform::CounterType::kGauge},
 +    {"texture_cache_evictions"},
 +    {"draw_calls_skipped_no_effect"},

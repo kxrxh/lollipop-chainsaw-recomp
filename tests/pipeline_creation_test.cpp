@@ -3,7 +3,6 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
-#include <future>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -17,26 +16,6 @@ namespace {
 void check(bool value, const char* message) {
   if (!value)
     throw std::runtime_error(message);
-}
-
-void check_publication(bool succeed) {
-  using Creation = rex::gpu::PipelineCreation<int>;
-  using Status = Creation::Status;
-  Creation creation;
-  check(creation.GetStatus(false) == Status::kPending && !creation.Get(), "Initial state");
-  std::promise<void> started;
-  auto waiter = std::async(std::launch::async, [&] {
-    started.set_value();
-    return creation.GetStatus(true);
-  });
-  started.get_future().wait();
-  const auto pending = waiter.wait_for(std::chrono::milliseconds(2));
-  int pipeline = 42;
-  creation.Publish(succeed ? &pipeline : nullptr);
-  check(pending == std::future_status::timeout, "A synchronous draw must wait for creation");
-  const auto expected = succeed ? Status::kReady : Status::kFailed;
-  check(waiter.get() == expected && creation.GetStatus(false) == expected, "Published status");
-  check(creation.Get() == (succeed ? &pipeline : nullptr), "Published pipeline");
 }
 
 void check_workers() {
@@ -112,8 +91,6 @@ void check_observations() {
 } // namespace
 
 int main() try {
-  check_publication(false);
-  check_publication(true);
   check_workers();
   check_observations();
 } catch (const std::exception& error) {

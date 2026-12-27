@@ -14,7 +14,8 @@ new file mode 100644
 diff --git a/src/rexglue/CMakeLists.txt b/src/rexglue/CMakeLists.txt
 --- a/src/rexglue/CMakeLists.txt
 +++ b/src/rexglue/CMakeLists.txt
-@@ -19,6 +19,10 @@ add_executable(
+@@ -23,6 +23,10 @@ add_executable(
+           command/shadergen_command.cpp $<TARGET_OBJECTS:rexglue-objects>
  )
 
 +if(WIN32)
@@ -24,4 +25,3 @@ diff --git a/src/rexglue/CMakeLists.txt b/src/rexglue/CMakeLists.txt
  rexglue_link_host_allocator(rexglue)
  rex_config_postfix(rexglue)
  rexglue_add_version_resource(rexglue DESCRIPTION "ReXGlue recompiler")
-

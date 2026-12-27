@@ -114,7 +114,12 @@ fn migrate_legacy_scale_only_on_load() {
     let mut profile = Settings::parse("resolution_scale = \"8\"\nlollipop_fps = 60").unwrap();
     assert_eq!(profile.values["resolution_scale"], "7");
     assert_eq!(profile.values["lollipop_fps"], "60");
-    assert!(profile.render().unwrap().contains("resolution_scale = \"7\""));
+    assert!(
+        profile
+            .render()
+            .unwrap()
+            .contains("resolution_scale = \"7\"")
+    );
     profile.values.insert("resolution_scale".into(), "8".into());
     assert!(profile.render().is_err());
 }

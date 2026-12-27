@@ -80,9 +80,13 @@ python tools.py run --user-directory out/test-user --cache-directory out/test-ca
 Review `out/pipelines.txt` before updating `assets/shaders/pipelines.txt`.
 Verify the result with a fresh cache and normal rendering.
 
-ReXGlue 0.15 includes the sample count, depth, render target formats and
-blending in D3D12 ROV pipeline keys. The game rebuilds older pipeline caches
-on launch. The bundled inventory groups recorded keys separately from modes
+ReXGlue 0.16.1 uses a new D3D12 pipeline layout. The game converts the
+bundled 0.15 text inventory on load and rebuilds obsolete binary caches.
+Collection and prediction write the new `20261222` text format. Keep each
+inventory in a single format. The binary cache also tracks the selected
+`gpu.xenos.vertex_math` and `gpu.xenos.texture_fetch` modes.
+
+The bundled inventory groups recorded keys separately from modes
 inferred from similar draws. Prefer a recording when replacing an inferred
 mode. Entries without a known mode preserve shader relationships and skip
 precompilation until a matching draw is recorded.
@@ -99,6 +103,22 @@ The native D3D12 cache under `cache/shaders/local` is disposable. When the
 adapter or build changes, startup can retire recognized native blobs from
 other generations of this title after 14 days of inactivity. Shareable
 recordings and the user directory are independent of this cleanup.
+
+### Shadergen
+
+Use the SDK to inspect uncompressed shader containers or translate them to
+HLSL. For example, run these commands against an imported disc on Windows.
+
+```sh
+./out/sdk-0.16.1/bin/rexglue.exe shadergen info game/AshGame/CookedXbox360/GlobalShaderCache-Xbox360.bin
+./out/sdk-0.16.1/bin/rexglue.exe shadergen hlsl game/AshGame/CookedXbox360/GlobalShaderCache-Xbox360.bin --output out/shadergen
+```
+
+The [Shadergen cache](https://github.com/rexglue/rexglue-sdk/releases/tag/v0.16.0)
+targets custom renderers. LC uses the SDK's Xenos drivers, which build
+pipelines from guest shader code and draw state. LC also unpacks compressed
+UE3 packages and prepares a memory export shader that Shadergen skips.
+Normal setup and gameplay don't require DXC.
 
 ## Frame timing
 

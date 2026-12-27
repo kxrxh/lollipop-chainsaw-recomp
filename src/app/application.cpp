@@ -326,7 +326,9 @@ private:
               throw std::runtime_error("Shader preparation cancelled");
             report(stage, completed, total);
           },
-          {title.GetMembase().TranslateVirtual(image.image_base), image.image_size}, !vulkan);
+          {title.GetMembase().TranslateVirtual(image.image_base), image.image_size}, !vulkan,
+          settings::GetFlagByName("gpu.xenos.vertex_math") == "exact",
+          settings::GetFlagByName("gpu.xenos.texture_fetch") == "exact");
       if (rex::app::IsShutdownRequested())
         return;
       auto prepared = gpu.PrepareShaderStorage();

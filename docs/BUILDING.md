@@ -5,13 +5,13 @@
 Install Git, Python 3.10+, CMake 3.25+, Ninja and Rust 1.95+ with Cargo.
 If packaging or CTest reports missing Rust notices, run `rustup component add rust-docs`.
 
-- **Windows x64** requires [LLVM 22.1.8](https://github.com/llvm/llvm-project/releases/tag/llvmorg-22.1.8), Visual Studio 2022 Build Tools (x64 C++ tools and Windows SDK) and the MSVC Rust toolchain. The scripts load the Visual Studio environment.
+- **Windows x64** requires [LLVM 22.1.8](https://github.com/llvm/llvm-project/releases/tag/llvmorg-22.1.8), Visual Studio 2022 Build Tools (x64 C++ tools and a Windows 10 or 11 SDK with `fxc.exe`) and the MSVC Rust toolchain. The scripts load the Visual Studio environment.
 - **Linux x86-64** requires LLVM 20.1.8, a Vulkan driver and the packages below.
 
 ### Linux build dependencies
 
 On Ubuntu 24.04, use the [LLVM repository](https://apt.llvm.org/) and install
-the [ReXGlue dependencies](https://github.com/rexglue/rexglue-sdk/blob/v0.15.0/.github/actions/setup-toolchain/action.yml).
+the [ReXGlue dependencies](https://github.com/rexglue/rexglue-sdk/blob/v0.16.1/.github/actions/setup-toolchain/action.yml).
 
 ```sh
 sudo apt install clang-20 lld-20 cmake ninja-build g++-13 pkg-config libcairo2-dev libssl-dev libvulkan-dev libxkbcommon-x11-0
@@ -58,7 +58,7 @@ python tools.py build
 python tools.py run
 ```
 
-`sdk` builds [patched ReXGlue 0.15.0](../patches/sdk.json). `build` selects
+`sdk` builds [patched ReXGlue 0.16.1](../patches/sdk.json). `build` selects
 the disc manifest, generates C++, compiles the game and runs CTest.
 Rebuild after switching discs. The game checks `default.xex` at startup.
 

@@ -1,185 +1,3 @@
-diff --git a/src/hid/input_system.cpp b/src/hid/input_system.cpp
---- a/src/hid/input_system.cpp
-+++ b/src/hid/input_system.cpp
-@@ -31,25 +31,38 @@ u32 ButtonBit(MouseButton button) {
- }
-
- // Do not let a held button, stick drift or repeated reads steal keyboard prompts.
--bool PadMoved(const PadState& state, const PadState& before) {
--  if (detail::IsNeutral(state)) {
--    return false;
--  }
--  const auto axis_changed = [](i16 current, i16 previous) {
--    return std::abs(int(current)) >= detail::kThumbDeadzone &&
--           std::abs(int(current) - previous) > 2048;
-+bool PadMoved(PadState state, PadState& before, f64 left_deadzone, f64 right_deadzone) {
-+  detail::ApplyDeadzones(state, left_deadzone, right_deadzone);
-+  const auto axis_changed = [](i16 current, i16& previous) {
-+    if (current == 0) {
-+      previous = 0;
-+      return false;
-+    }
-+    if (std::abs(int(current) - previous) <= 2048) {
-+      return false;
-+    }
-+    previous = current;
-+    return true;
-   };
--  const auto trigger_changed = [](u8 current, u8 previous) {
--    return current >= detail::kTriggerThreshold &&
--           std::abs(int(current) - previous) >= detail::kTriggerThreshold;
-+  const auto trigger_changed = [](u8 current, u8& previous) {
-+    if (current < detail::kTriggerThreshold) {
-+      previous = 0;
-+      return false;
-+    }
-+    if (std::abs(int(current) - previous) < detail::kTriggerThreshold) {
-+      return false;
-+    }
-+    previous = current;
-+    return true;
-   };
--  return detail::IsNeutral(before) ||
--         trigger_changed(state.left_trigger, before.left_trigger) ||
--         trigger_changed(state.right_trigger, before.right_trigger) ||
--         axis_changed(state.thumb_lx, before.thumb_lx) ||
--         axis_changed(state.thumb_ly, before.thumb_ly) ||
--         axis_changed(state.thumb_rx, before.thumb_rx) ||
--         axis_changed(state.thumb_ry, before.thumb_ry);
-+  // Update every baseline, including releases while another control stays held.
-+  bool moved = trigger_changed(state.left_trigger, before.left_trigger);
-+  moved |= trigger_changed(state.right_trigger, before.right_trigger);
-+  moved |= axis_changed(state.thumb_lx, before.thumb_lx);
-+  moved |= axis_changed(state.thumb_ly, before.thumb_ly);
-+  moved |= axis_changed(state.thumb_rx, before.thumb_rx);
-+  moved |= axis_changed(state.thumb_ry, before.thumb_ry);
-+  return moved;
- }
-
- struct Listener {
-@@ -142,7 +155,7 @@ struct InputSystem::State {
-   void RefreshDevicesLocked(std::vector<ConnectionEvent>& events);
-   const detail::Device* FindDeviceLocked(const detail::DeviceKey& key) const;
-   bool ChooseDeviceLocked(u32 user, detail::DeviceKey& out) const;
--  Result<rex::hid::PadState> ReadRawLocked(u32 user);
-+  Result<rex::hid::PadState> ReadRawLocked(u32 user, bool consume = false);
-   Result<InputSystem::PadReading> ReadUserLocked(u32 user);
-   void UpdateConnectionsLocked(std::vector<ConnectionEvent>& events);
-   void Fire(const std::vector<ConnectionEvent>& events) const;
-@@ -250,11 +263,21 @@ bool InputSystem::State::ChooseDeviceLocked(u32 user, detail::DeviceKey& out) co
-   return true;
- }
-
--Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
-+Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user, bool consume) {
-   if (user >= detail::kMaxUsers || users[user].empty()) {
-     return std::unexpected(NotFound("no pad is assigned to the user"));
-   }
-   rex::hid::PadState merged;
-+  const f64 left_deadzone = owner.GetSettings().left_stick_deadzone.Get();
-+  const f64 right_deadzone = owner.GetSettings().right_stick_deadzone.Get();
-+  u16 held_buttons = 0;
-+  bool held_left = false;
-+  bool held_right = false;
-+  const auto observe_held = [&](const PadState& state) {
-+    held_buttons |= state.buttons;
-+    held_left |= state.left_trigger >= detail::kTriggerThreshold;
-+    held_right |= state.right_trigger >= detail::kTriggerThreshold;
-+  };
-   bool any = false;
-   for (const detail::DeviceKey& key : users[user]) {
-     auto state = sources[key.source]->GetDeviceState(key.id);
-@@ -265,30 +288,29 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
-                              ? !IsActive()
-                              : !focused.load(std::memory_order_relaxed) &&
-                                    !owner.GetSettings().background_input.Get();
--    if (neutral) {
--      *state = rex::hid::PadState{};
--    }
--    active.Observe(user, key, *state);
-+    // Focus filtering must neither release a consumed control nor synthesize a press on return.
-+    observe_held(*state);
-     u16 pressed = sources[key.source]->TakeDevicePresses(key.id);
-     for (detail::Device& device : devices) {
-       if (device.key == key) {
-         auto& before = device.previous;
-         pressed |= static_cast<u16>(state->buttons & ~before.buttons);
-         if (user == 0 && !device.synthetic) {
--          if (!neutral && (pressed || PadMoved(*state, before))) {
-+          const bool pad_moved = PadMoved(*state, before, left_deadzone, right_deadzone);
-+          if (!neutral && (pressed || pad_moved)) {
-             active_input.store(0, std::memory_order_relaxed);
--            before = *state;
--          } else if (detail::IsNeutral(*state)) {
--            before = *state;
-           }
-         }
-         before.buttons = state->buttons;
-         break;
-       }
-     }
--    if (ui_blocks.load() == 0 && !neutral) {
-+    if (neutral) {
-+      *state = rex::hid::PadState{};
-+    } else if (ui_blocks.load() == 0) {
-       presses[user] |= pressed;
-     }
-+    active.Observe(user, key, *state);
-     if (!any) {
-       merged = *state;
-       any = true;
-@@ -300,17 +322,26 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
-     bool keyboard = true;
-     const auto state = test_input(keyboard);
-     active_input.store(keyboard ? 1 : 0, std::memory_order_relaxed);
-+    observe_held(state);
-     detail::MergeInto(merged, state);
-     any = true;
-   }
-   if (!any) {
-     return std::unexpected(NotFound("no device answers for the user"));
-   }
-+  if (consume) {
-+    consumed[user] = held_buttons;
-+    consumed_left_trigger[user] = held_left;
-+    consumed_right_trigger[user] = held_right;
-+  } else {
-+    consumed[user] &= held_buttons;
-+    consumed_left_trigger[user] &= held_left;
-+    consumed_right_trigger[user] &= held_right;
-+  }
-   if (!owner.GetSettings().guide_button.Get()) {
-     merged.buttons = static_cast<u16>(merged.buttons & ~rex::hid::kPadGuide);
-   }
--  detail::ApplyDeadzones(merged, owner.GetSettings().left_stick_deadzone.Get(),
--                         owner.GetSettings().right_stick_deadzone.Get());
-+  detail::ApplyDeadzones(merged, left_deadzone, right_deadzone);
-   return merged;
- }
-
-@@ -320,9 +351,6 @@ Result<InputSystem::PadReading> InputSystem::State::ReadUserLocked(u32 user) {
-     return std::unexpected(raw.error());
-   }
-   rex::hid::PadState state = *raw;
--  consumed[user] &= state.buttons;
--  consumed_left_trigger[user] &= state.left_trigger >= detail::kTriggerThreshold;
--  consumed_right_trigger[user] &= state.right_trigger >= detail::kTriggerThreshold;
-   if (ui_blocks.load() > 0) {
-     state = {};
-   } else {
-@@ -694,11 +722,7 @@ void InputSystem::ReleaseUIBlock() {
-     if (state.started) {
-       state.RefreshDevicesLocked(events);
-       for (u32 user = 0; user < detail::kMaxUsers; ++user) {
--        if (auto raw = state.ReadRawLocked(user)) {
--          state.consumed[user] |= raw->buttons;
--          state.consumed_left_trigger[user] |= raw->left_trigger >= detail::kTriggerThreshold;
--          state.consumed_right_trigger[user] |= raw->right_trigger >= detail::kTriggerThreshold;
--        }
-+        (void)state.ReadRawLocked(user, true);
-       }
-     }
-     state.ui_blocks.fetch_sub(1);
 diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver.cpp
 --- a/src/hid/sdl3/sdl3_input_driver.cpp
 +++ b/src/hid/sdl3/sdl3_input_driver.cpp
@@ -206,7 +24,7 @@ diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver
    };
 
    IDriverContext* context = nullptr;
-@@ -176,6 +181,7 @@ struct SDL3InputDriver::State {
+@@ -175,6 +180,7 @@ struct SDL3InputDriver::State {
    std::atomic<size_t> unflushed{0};
 
    std::mutex event_mutex;
@@ -214,12 +32,10 @@ diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver
    std::vector<SDL_Event> pending;
 
    std::mutex mutex;
-@@ -217,20 +223,45 @@ void SDL3InputDriver::State::HandleEvent(const SDL_Event& event) {
+@@ -216,20 +222,45 @@ void SDL3InputDriver::State::HandleEvent(const SDL_Event& event) {
      SDL_FlushEvents(SDL_EVENT_JOYSTICK_AXIS_MOTION, SDL_EVENT_FINGER_DOWN - 1);
      unflushed = 0;
    }
--  std::lock_guard<std::mutex> guard(event_mutex);
--  pending.push_back(event);
 -  if (event.type == SDL_EVENT_GAMEPAD_ADDED || event.type == SDL_EVENT_GAMEPAD_REMOVED) {
 -    ++revision;
 +  // Only topology changes need ordered processing outside the SDL callback. Keep one
@@ -251,10 +67,12 @@ diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver
 +    default:
 +      break;
    }
+-  std::lock_guard<std::mutex> guard(event_mutex);
+-  pending.push_back(event);
  }
 
  std::unique_lock<std::mutex> SDL3InputDriver::State::DrainAndLock() {
-+  // Serialize UI pump and guest drains before taking a batch, preserving hotplug order.
++  // Serialize device event drains before taking a batch, preserving hotplug order.
 +  std::unique_lock<std::mutex> guard(mutex);
    std::vector<SDL_Event> events;
    {
@@ -266,7 +84,7 @@ diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver
    for (const SDL_Event& event : events) {
      ProcessEventLocked(event);
    }
-@@ -248,13 +279,6 @@ void SDL3InputDriver::State::ProcessEventLocked(const SDL_Event& event) {
+@@ -247,13 +278,6 @@ void SDL3InputDriver::State::ProcessEventLocked(const SDL_Event& event) {
      case SDL_EVENT_GAMEPAD_REMOVED:
        OnGamepadRemovedLocked(event);
        break;
@@ -280,7 +98,7 @@ diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver
      default:
        break;
    }
-@@ -284,6 +308,7 @@ void SDL3InputDriver::State::OnGamepadAddedLocked(const SDL_Event& event) {
+@@ -283,6 +307,7 @@ void SDL3InputDriver::State::OnGamepadAddedLocked(const SDL_Event& event) {
    Controller controller;
    controller.sdl = gamepad;
    controller.id = PadDeviceID{next_id++};
@@ -288,7 +106,7 @@ diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver
    controller.xinput_slot = GetXInputSlot(gamepad);
    REXHID_DEBUG("SDL GamepadAdded: \"{}\", VendorID(0x{:04X}), ProductID(0x{:04X}), slot {}",
                 SDL_GetGamepadName(gamepad), SDL_GetGamepadVendor(gamepad),
-@@ -311,11 +336,11 @@ void SDL3InputDriver::State::OnGamepadRemovedLocked(const SDL_Event& event) {
+@@ -310,11 +335,11 @@ void SDL3InputDriver::State::OnGamepadRemovedLocked(const SDL_Event& event) {
  }
 
  void SDL3InputDriver::State::OnAxisLocked(const SDL_Event& event) {
@@ -303,7 +121,7 @@ diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver
    switch (event.gaxis.axis) {
      case SDL_GAMEPAD_AXIS_LEFTX:
        pad.thumb_lx = event.gaxis.value;
-@@ -367,23 +392,24 @@ void SDL3InputDriver::State::OnButtonLocked(const SDL_Event& event) {
+@@ -366,23 +391,24 @@ void SDL3InputDriver::State::OnButtonLocked(const SDL_Event& event) {
    static_assert(SDL_GAMEPAD_BUTTON_SOUTH == 0);
    static_assert(SDL_GAMEPAD_BUTTON_DPAD_RIGHT == 14);
 
@@ -334,15 +152,23 @@ diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver
        return &controller;
      }
    }
-@@ -407,6 +433,7 @@ void SDL3InputDriver::State::QueuePump(const std::shared_ptr<State>& self) {
-   context->PostToUIThread([self] {
-     if (self->running && self->events_up) {
-       SDL_PumpEvents();
-+      (void)self->DrainAndLock();
-     }
-     self->pump_queued = false;
-   });
-@@ -551,7 +578,12 @@ Result<PadState> SDL3InputDriver::GetDeviceState(PadDeviceID id) {
+@@ -547,6 +573,15 @@ void SDL3InputDriver::EnumerateDevices(std::vector<PadDevice>& out) {
+ }
+
+ Result<PadState> SDL3InputDriver::GetDeviceState(PadDeviceID id) {
++  return ReadSample(id, nullptr);
++}
++
++Result<PadState> SDL3InputDriver::GetDeviceSample(PadDeviceID id, u16& pressed) {
++  pressed = 0;
++  return ReadSample(id, &pressed);
++}
++
++Result<PadState> SDL3InputDriver::ReadSample(PadDeviceID id, u16* pressed) {
+   if (!state_ || !state_->gamepad_up) {
+     return std::unexpected(NotConnected());
+   }
+@@ -556,7 +591,14 @@ Result<PadState> SDL3InputDriver::GetDeviceState(PadDeviceID id) {
    if (!controller) {
      return std::unexpected(NotConnected());
    }
@@ -352,11 +178,13 @@ diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver
 +  if (sample == state_->samples.end()) {
 +    return std::unexpected(NotConnected());
 +  }
++  if (pressed)
++    *pressed = std::exchange(sample->second.presses, u16{0});
 +  return sample->second.state;
  }
 
  u16 SDL3InputDriver::TakeDevicePresses(PadDeviceID id) {
-@@ -563,7 +595,9 @@ u16 SDL3InputDriver::TakeDevicePresses(PadDeviceID id) {
+@@ -568,7 +610,9 @@ u16 SDL3InputDriver::TakeDevicePresses(PadDeviceID id) {
    if (!controller) {
      return 0;
    }

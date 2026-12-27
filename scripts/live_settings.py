@@ -1,5 +1,6 @@
 """Check live display, effects, FPS and rollback behavior in an isolated game session."""
 
+import csv
 from pathlib import Path
 import re
 import shutil
@@ -303,6 +304,13 @@ def main(args):
                   "Discard after display rejection failed")
         command("quit")
         game.clean_exit()
+        # The last Xenos and prompt counters were lost when the SDK ran out of slots.
+        with frames.open(encoding="utf-8", newline="") as stream:
+            missing = {"memexport_readback_bytes", "memexport_readback_failures",
+                       "prompt_replacements", "prompt_hash_bytes", "prompt_candidates",
+                       "prompt_match_ns"}.difference(next(csv.reader(stream), []))
+        if missing:
+            raise RuntimeError(f"Missing profiling counters: {', '.join(sorted(missing))}")
         print("d3d12 passed: live graphics, scale rollback notification, effects, repeated navigation, held Back, draft cancellation/discard, "
               "display confirmation/rejection and rollback with Cheats open.")
     print(f"Evidence: {root}")

@@ -12,6 +12,10 @@ The SDK includes its notice and license in `bin/rexglue-NOTICE.txt` and
 `bin/rexglue-COPYING.txt`. Source revisions and patches are in
 `licenses/SOURCES.txt` and `licenses/lollipop-patches/`.
 
+The SDK includes the Shadergen dependency notices in
+`licenses/XenosRecomp/LICENSE`, `licenses/zstd/LICENSE` and
+`licenses/smol-v/license.txt`.
+
 ## Game and artwork
 
 Lollipop Chainsaw and Lollipop Chainsaw RePOP belong to their respective

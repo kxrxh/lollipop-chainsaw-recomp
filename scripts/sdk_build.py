@@ -11,7 +11,8 @@ from .build_tools import ROOT, WINDOWS, get_build_tools, run, write_if_changed
 from .sdk_package import CPP_REQUIRED, SDK_COMMIT, SDK_PATCHES, SDK_VERSION, sdk_identity
 
 SUBMODULES = ("cli11", "libmspack", "FFmpeg", "tomlplusplus", "simde", "xxHash", "spdlog",
-              "imgui", "sdl3", "tlsf", "excrypt", "glslang", "inja", "Vulkan-Headers", "VulkanMemoryAllocator")
+              "imgui", "sdl3", "tlsf", "excrypt", "glslang", "inja", "Vulkan-Headers", "VulkanMemoryAllocator",
+              "zstd", "smol-v")
 
 
 def pinned_repository(directory, url, tag, commit):

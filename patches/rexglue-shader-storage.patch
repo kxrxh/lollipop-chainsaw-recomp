@@ -113,40 +113,13 @@ diff --git a/include/rex/gpu/pipeline_creation.h b/include/rex/gpu/pipeline_crea
 new file mode 100644
 --- /dev/null
 +++ b/include/rex/gpu/pipeline_creation.h
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,22 @@
 +#pragma once
 +
-+#include <atomic>
 +#include <cstddef>
 +#include <utility>
 +
 +namespace rex::gpu {
-+
-+// Each pipeline has one producer. Publish only after its layout is final.
-+template <typename State> class PipelineCreation {
-+public:
-+  enum class Status { kPending, kReady, kFailed };
-+
-+  void Publish(State* state) {
-+    state_ = state;
-+    status_.store(state ? Status::kReady : Status::kFailed, std::memory_order_release);
-+    status_.notify_all();
-+  }
-+
-+  Status GetStatus(bool wait) const {
-+    const auto status = status_.load(std::memory_order_acquire);
-+    if (!wait || status != Status::kPending)
-+      return status;
-+    status_.wait(Status::kPending, std::memory_order_acquire);
-+    return status_.load(std::memory_order_acquire);
-+  }
-+
-+  State* Get() const { return GetStatus(false) == Status::kReady ? state_ : nullptr; }
-+
-+private:
-+  std::atomic<Status> status_{Status::kPending};
-+  State* state_ = nullptr;
-+};
 +
 +// Keep any workers that started. The caller handles the zero-worker case synchronously.
 +template <typename Threads, typename Create>
@@ -253,771 +226,6 @@ diff --git a/include/rex/gpu/xenos_graphics_driver.h b/include/rex/gpu/xenos_gra
    [[nodiscard]] virtual Result<GuestFrame> CaptureGuestFrame() {
      return Err<GuestFrame>(ErrorCategory::kRuntime, "Guest frame capture is unavailable");
    }
-diff --git a/src/gpu/graphics_system.cpp b/src/gpu/graphics_system.cpp
---- a/src/gpu/graphics_system.cpp
-+++ b/src/gpu/graphics_system.cpp
-@@ -93,6 +93,10 @@ void GraphicsSystem::SetShaderPrecompile(bool blocking, ShaderPrecompileCallback
-       callback ? std::make_shared<const ShaderPrecompileCallback>(std::move(callback)) : nullptr);
- }
-
-+bool GraphicsSystem::UsesROV() {
-+  return state_->xenos && state_->xenos->UsesROV();
-+}
-+
- Result<void> GraphicsSystem::PrepareShaderStorage() {
-   if (!state_->xenos) {
-     return Err(ErrorCategory::kRuntime, "Shader preparation needs an attached Xenos driver");
-diff --git a/src/gpu/graphics_system.h b/src/gpu/graphics_system.h
---- a/src/gpu/graphics_system.h
-+++ b/src/gpu/graphics_system.h
-@@ -40,6 +40,7 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsC
-   rex::gpu::FrameStats GetFrameStats() const override;
-   void SetShaderPrecompile(bool blocking, ShaderPrecompileCallback callback) override;
-   [[nodiscard]] Result<void> PrepareShaderStorage() override;
-+  [[nodiscard]] bool UsesROV() override;
-   [[nodiscard]] Result<GuestFrame> CaptureGuestFrame() override;
-   bool GetAppliedDither() const override;
-
-diff --git a/src/gpu/xenos/d3d12/pipeline_cache.cpp b/src/gpu/xenos/d3d12/pipeline_cache.cpp
---- a/src/gpu/xenos/d3d12/pipeline_cache.cpp
-+++ b/src/gpu/xenos/d3d12/pipeline_cache.cpp
-@@ -236,7 +236,9 @@ bool PipelineCache::Initialize() {
-   // Needed even without creation threads, as loading from the storage may start them.
-   creation_threads_busy_ = 0;
-   creation_completion_event_ = rex::platform::Event::CreateManualResetEvent(true);
--  REX_ASSERT(creation_completion_event_ != nullptr);
-+  if (!creation_completion_event_) {
-+    REXGPU_FAIL(false, "Failed to allocate pipeline creation event");
-+  }
-   creation_completion_set_event_ = false;
-   creation_threads_shutdown_from_ = SIZE_MAX;
-   if (command_processor_.GetD3D12Settings().pipeline_creation_threads.Get() != 0) {
-@@ -248,19 +250,20 @@ bool PipelineCache::Initialize() {
-           static_cast<u32>(command_processor_.GetD3D12Settings().pipeline_creation_threads.Get()),
-           logical_processor_count);
-     }
--    for (size_t i = 0; i < creation_thread_count; ++i) {
--      std::unique_ptr<rex::platform::Thread> creation_thread =
--          rex::platform::Thread::Create({}, [this, i]() { CreationThread(i); });
--      REX_ASSERT(creation_thread != nullptr);
--      creation_thread->SetName("D3D12 Pipelines");
--      creation_threads_.push_back(std::move(creation_thread));
-+    if (!StartPipelineWorkers(creation_threads_, creation_thread_count, "D3D12 Pipelines",
-+                              [this](size_t i) {
-+                                return rex::platform::Thread::Create(
-+                                    {}, [this, i]() { CreationThread(i); });
-+                              })) {
-+      REXGPU_WARN("Only {} pipeline workers could be started", creation_threads_.size());
-     }
-   }
-   return true;
- }
-
- void PipelineCache::Shutdown() {
--  // Threads may be creating pipelines, so shut them down before destroying the pipelines.
-+  // Drain the producer queue before joining the storage writer and destroying shader data.
-+  ShutdownShaderStorage();
-   if (!creation_threads_.empty()) {
-     {
-       std::lock_guard<std::mutex> lock(creation_request_lock_);
-@@ -274,11 +277,9 @@ void PipelineCache::Shutdown() {
-   }
-   creation_completion_event_.reset();
-
--  ShutdownShaderStorage();
--
-   current_pipeline_ = nullptr;
-   for (const auto& it : pipelines_) {
--    ID3D12PipelineState* state = it.second->state.load(std::memory_order_acquire);
-+    ID3D12PipelineState* state = it.second->creation.Get();
-     if (state) {
-       state->Release();
-     }
-@@ -300,9 +301,12 @@ void PipelineCache::Shutdown() {
-   gpu::d3d12::objects::ReleaseAndNull(dxbc_converter_);
- }
-
--void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_root, u32 title_id,
--                                            bool blocking) {
-+bool PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_root, u32 title_id,
-+                                            bool blocking, PipelineReplay replay) {
-   ShutdownShaderStorage();
-+  precompile_completed_ = 0;
-+  precompile_failed_ = 0;
-+  precompile_total_ = 0;
-
-   auto shader_storage_root = cache_root / "shaders";
-   // Shareable files can move between hosts, host PSO blobs belong in shaders/local/.
-@@ -319,7 +323,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
-         "Failed to create the shareable shader storage directory, persistent "
-         "shader storage will be disabled, path {}, {}",
-         rex::string::PathToUTF8(shader_storage_shareable_root), storage_ec.message());
--    return;
-+    return false;
-   }
-
-   const auto adapter = command_processor_.GetD3D12Provider().GetAdapterCacheIdentity();
-@@ -350,7 +354,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
-         "Failed to open the Direct3D 12 pipeline description storage file for "
-         "writing, persistent shader storage will be disabled, path {}",
-         rex::string::PathToUTF8(pipeline_storage_file_path));
--    return;
-+    return false;
-   }
-   storage_.pipeline_file_flush_needed = false;
-   // 'XEPS'.
-@@ -424,7 +428,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
-         "shader storage will be disabled, path {}",
-         rex::string::PathToUTF8(shader_storage_file_path));
-     storage_.pipeline_file.close();
--    return;
-+    return false;
-   }
-   ++storage_.shader_index;
-   storage_.shader_file_flush_needed = false;
-@@ -462,9 +466,9 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
-           render_target_cache_.IsMSAA2xSupported(), render_target_cache_.GetDrawResolutionScaleX(),
-           render_target_cache_.GetDrawResolutionScaleY(),
-           provider.GetGraphicsAnalysis() != nullptr);
--      IDxbcConverter* dxbc_converter = nullptr;
--      IDxcUtils* dxc_utils = nullptr;
--      IDxcCompiler* dxc_compiler = nullptr;
-+      Microsoft::WRL::ComPtr<IDxbcConverter> dxbc_converter;
-+      Microsoft::WRL::ComPtr<IDxcUtils> dxc_utils;
-+      Microsoft::WRL::ComPtr<IDxcCompiler> dxc_compiler;
-       if (command_processor_.GetD3D12Settings().dxbc_disasm_dxilconv.Get() && dxbc_converter_ &&
-           dxc_utils_ && dxc_compiler_) {
-         provider.DXBCConverterCreateInstance(CLSID_DxbcConverter, IID_PPV_ARGS(&dxbc_converter));
-@@ -499,8 +503,8 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
-               shader_to_translate->GetOrCreateTranslation(modification_it->second));
-           // Only new translations are removed on failure, so earlier failures are not retried.
-           if (!translation->IsTranslated() &&
--              !TranslateAnalyzedShader(translator, *translation, dxbc_converter, dxc_utils,
--                                       dxc_compiler)) {
-+              !TranslateAnalyzedShader(translator, *translation, dxbc_converter.Get(),
-+                                       dxc_utils.Get(), dxc_compiler.Get())) {
-             std::lock_guard<std::mutex> lock(shaders_failed_to_translate_mutex);
-             shaders_failed_to_translate.push_back(translation);
-             ++translations_failed;
-@@ -514,17 +518,9 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
-           --shader_translation_threads_busy;
-         }
-       }
--      if (dxc_compiler) {
--        dxc_compiler->Release();
--      }
--      if (dxc_utils) {
--        dxc_utils->Release();
--      }
--      if (dxbc_converter) {
--        dxbc_converter->Release();
--      }
-     };
-     std::vector<std::unique_ptr<rex::platform::Thread>> shader_translation_threads;
-+    bool can_start_translation_workers = true;
-
-     while (!IsShaderPrecompileCancelled()) {
-       if (platform::ReadStorageFile(storage_.shader_file, &shader_header, sizeof(shader_header)) !=
-@@ -560,11 +556,14 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
-             shader_translation_threads_busy + shaders_to_translate.size() + static_cast<size_t>(1),
-             std::max(logical_processor_count - size_t{1}, size_t{1}));
-       }
--      while (shader_translation_threads.size() < shader_translation_threads_needed) {
--        auto thread = rex::platform::Thread::Create({}, shader_translation_thread_function);
--        REX_ASSERT(thread != nullptr);
--        thread->SetName("Shader Translation");
--        shader_translation_threads.push_back(std::move(thread));
-+      if (can_start_translation_workers &&
-+          !StartPipelineWorkers(shader_translation_threads, shader_translation_threads_needed,
-+                                "Shader Translation", [&](size_t) {
-+                                  return rex::platform::Thread::Create(
-+                                      {}, shader_translation_thread_function);
-+                                })) {
-+        can_start_translation_workers = false;
-+        REXGPU_WARN("Only {} shader translators could be started", shader_translation_threads.size());
-       }
-       {
-         std::lock_guard<std::mutex> lock(shaders_translation_thread_mutex);
-@@ -573,24 +572,24 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
-       shaders_translation_thread_cond.notify_one();
-       ++shaders_translated;
-     }
--    if (!shader_translation_threads.empty()) {
--      {
--        std::lock_guard<std::mutex> lock(shaders_translation_thread_mutex);
--        shader_translation_threads_shutdown = true;
--      }
--      shaders_translation_thread_cond.notify_all();
--      for (auto& shader_translation_thread : shader_translation_threads) {
--        rex::platform::Wait(shader_translation_thread.get(), false);
--      }
--      shader_translation_threads.clear();
--      for (D3D12Shader::D3D12Translation* translation : shaders_failed_to_translate) {
--        D3D12Shader* shader = static_cast<D3D12Shader*>(&translation->GetShader());
--        // A live resolution change may have rebound this shader before loading storage.
--        shader->DestroyTranslation(translation->GetModification());
--      }
-+    {
-+      std::lock_guard lock(shaders_translation_thread_mutex);
-+      shader_translation_threads_shutdown = true;
-+    }
-+    if (shader_translation_threads.empty() && !shaders_to_translate.empty()) {
-+      // The stop flag makes the same loop drain the queue and return on the calling thread.
-+      shader_translation_thread_function();
-+    }
-+    shaders_translation_thread_cond.notify_all();
-+    for (auto& shader_translation_thread : shader_translation_threads)
-+      rex::platform::Wait(shader_translation_thread.get(), false);
-+    for (D3D12Shader::D3D12Translation* translation : shaders_failed_to_translate) {
-+      auto* shader = static_cast<D3D12Shader*>(&translation->GetShader());
-+      shader->DestroyTranslation(translation->GetModification());
-     }
-     if (IsShaderPrecompileCancelled()) {
--      return;
-+      storage_.Shutdown();
-+      return false;
-     }
-     REXGPU_INFO("Translated {} shaders from the storage in {} milliseconds", shaders_translated,
-                 (rex::Clock::GetHostTickCount() - shader_storage_initialization_start) * 1000 /
-@@ -605,7 +604,11 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
-                                 sizeof(shader_storage_file_header));
-   }
-
--  if (!pipeline_stored_descriptions.empty()) {
-+  if (replay == PipelineReplay::kOnDemand) {
-+    deferred_pipeline_hashes_.reserve(pipeline_stored_descriptions.size());
-+    for (const auto& record : pipeline_stored_descriptions)
-+      deferred_pipeline_hashes_.insert(record.description_hash);
-+  } else if (!pipeline_stored_descriptions.empty()) {
-     u64 pipeline_creation_start = rex::Clock::GetHostTickCount();
-
-     size_t creation_thread_original_count = creation_threads_.size();
-@@ -613,21 +616,18 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
-         std::max(std::min(pipeline_stored_descriptions.size(), logical_processor_count) -
-                      static_cast<size_t>(1),
-                  creation_thread_original_count);
--    while (creation_threads_.size() < creation_thread_needed_count) {
--      size_t creation_thread_index = creation_threads_.size();
--      std::unique_ptr<rex::platform::Thread> creation_thread = rex::platform::Thread::Create(
--          {}, [this, creation_thread_index]() { CreationThread(creation_thread_index); });
--      REX_ASSERT(creation_thread != nullptr);
--      creation_thread->SetName("D3D12 Pipelines");
--      creation_threads_.push_back(std::move(creation_thread));
-+    if (!StartPipelineWorkers(creation_threads_, creation_thread_needed_count, "D3D12 Pipelines",
-+                              [this](size_t i) {
-+                                return rex::platform::Thread::Create(
-+                                    {}, [this, i]() { CreationThread(i); });
-+                              })) {
-+      REXGPU_WARN("Only {} pipeline workers could be started", creation_threads_.size());
-     }
-
-     // With the dynamic depth bias the runtime key has no bias, so stored biased keys are loaded as
-     // that key. Storage from a dynamic device has zero bias, so a device without it misses those.
-     const bool normalize_depth_bias =
-         !edram_rov_used && command_processor_.GetD3D12Provider().IsDynamicDepthBiasSupported();
--    precompile_completed_ = 0;
--    precompile_failed_ = 0;
-     precompile_total_ = uint32_t(pipeline_stored_descriptions.size());
-     ReportShaderPrecompile(ShaderPrecompileStage::kPipelines, 0, precompile_total_, 0);
-     size_t pipelines_created = 0;
-@@ -652,6 +652,12 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
-       for (auto it = found_range.first; it != found_range.second; ++it) {
-         Pipeline* found_pipeline = it->second.get();
-         if (found_pipeline->description.description == pipeline_description) {
-+          found_pipeline->stored_hash = pipeline_stored_description.description_hash;
-+          found_pipeline->stored_index = storage_.shader_index;
-+          // A retry or a normalized duplicate reuses the already scheduled creation.
-+          if (found_pipeline->creation.GetStatus(false) == PipelineStatus::kFailed)
-+            ++precompile_failed_;
-+          ++precompile_completed_;
-           pipeline_found = true;
-           break;
-         }
-@@ -714,6 +720,8 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
-       auto new_pipeline_owner = std::make_unique<Pipeline>();
-       Pipeline* new_pipeline = new_pipeline_owner.get();
-       new_pipeline->precompile = true;
-+      new_pipeline->stored_hash = pipeline_stored_description.description_hash;
-+      new_pipeline->stored_index = storage_.shader_index;
-       std::memcpy(&new_pipeline->description, &pipeline_runtime_description,
-                   sizeof(pipeline_runtime_description));
-       new_pipeline->root_signature.store(pipeline_runtime_description.root_signature,
-@@ -743,8 +751,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
-         }
-         creation_request_cond_.notify_one();
-       } else {
--        new_pipeline->state.store(CreateD3D12Pipeline(pipeline_runtime_description),
--                                  std::memory_order_release);
-+        new_pipeline->creation.Publish(CreateD3D12Pipeline(pipeline_runtime_description));
-         CompletePrecompile(new_pipeline);
-       }
-       ++pipelines_created;
-@@ -783,7 +790,8 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
-     }
-
-     if (IsShaderPrecompileCancelled()) {
--      return;
-+      ShutdownShaderStorage();
-+      return false;
-     }
-     REXGPU_INFO(
-         "Created {} graphics pipelines (not including reading the "
-@@ -791,6 +799,9 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
-         pipelines_created,
-         (rex::Clock::GetHostTickCount() - pipeline_creation_start) * 1000 /
-             rex::Clock::GetHostTickFrequency());
-+  }
-+
-+  if (!pipeline_stored_descriptions.empty()) {
-     platform::ResetStorageFile(
-         storage_.pipeline_file, storage_.pipeline_file_path,
-         static_cast<u64>(sizeof(pipeline_storage_file_header) +
-@@ -804,49 +815,53 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
-                                 sizeof(pipeline_storage_file_header));
-   }
-
--  storage_.cache_root = cache_root;
--  storage_.title_id = title_id;
-+  if (IsShaderPrecompileCancelled()) {
-+    ShutdownShaderStorage();
-+    return false;
-+  }
-+  if (!storage_.StartWriter(cache_root, title_id, "D3D12 Storage writer",
-+                            [this] { StorageWriteThread(); })) {
-+    REXGPU_FAIL(false, "Failed to initialize the D3D12 shader storage writer");
-+  }
-+  if (!observations_.Open(pipeline_storage_file_path, pipeline_stored_descriptions.empty())) {
-+    REXGPU_WARN("Failed to open D3D12 draw observations");
-+  }
-   const uint32_t missing_translations =
-       uint32_t(shader_translations_needed.size()) -
-       std::min(translations_completed.load(), uint32_t(shader_translations_needed.size()));
-   const uint32_t missing_pipelines =
-       precompile_total_ - std::min(precompile_completed_.load(), precompile_total_);
--  ReportShaderPrecompile(ShaderPrecompileStage::kComplete, precompile_completed_.load(),
-+  ReportShaderPrecompile(edram_rov_used ? ShaderPrecompileStage::kComplete
-+                                        : ShaderPrecompileStage::kUnsupported,
-+                         precompile_completed_.load(),
-                          precompile_total_,
-                          translations_failed.load() + missing_translations +
-                              precompile_failed_.load() + (blocking ? missing_pipelines : 0));
-
--  storage_.write_flush_shaders = false;
-   REXGPU_INFO("Native PSO cache: {} hits, {} misses, {} rejected, {} stored", native_hits_.load(),
-               native_misses_.load(), native_rejected_.load(), native_writes_.load());
--  storage_.write_flush_pipelines = false;
--  storage_.write_thread_shutdown = false;
--  storage_.write_thread = rex::platform::Thread::Create({}, [this]() { StorageWriteThread(); });
--  REX_ASSERT(storage_.write_thread != nullptr);
--  storage_.write_thread->SetName("D3D12 Storage writer");
-+  return true;
- }
-
- void PipelineCache::ShutdownShaderStorage() {
-+  AwaitPipelineCreation();
-   storage_.Shutdown();
-+  observations_.Close();
-+  deferred_pipeline_hashes_.clear();
- }
-
- void PipelineCache::EndSubmission() {
--  if (storage_.shader_file_flush_needed || storage_.pipeline_file_flush_needed) {
--    {
--      std::lock_guard<std::mutex> lock(storage_.write_request_lock);
--      if (storage_.shader_file_flush_needed) {
--        storage_.write_flush_shaders = true;
--      }
--      if (storage_.pipeline_file_flush_needed) {
--        storage_.write_flush_pipelines = true;
--      }
--    }
--    storage_.write_request_cond.notify_one();
--    storage_.shader_file_flush_needed = false;
--    storage_.pipeline_file_flush_needed = false;
-+  storage_.RequestFlush();
-+  if (!observations_.Flush()) {
-+    REXGPU_WARN("Failed to flush D3D12 draw observations");
-+    observations_.Close();
-   }
--  if (!creation_threads_.empty() &&
--      !command_processor_.GetXenosSettings().async_shader_compilation.Get()) {
-+  if (!command_processor_.GetXenosSettings().async_shader_compilation.Get())
-+    AwaitPipelineCreation();
-+}
-+
-+void PipelineCache::AwaitPipelineCreation() {
-+  if (!creation_threads_.empty()) {
-     [[maybe_unused]] size_t created_count = CreateQueuedPipelinesOnProcessorThread();
-     REX_PERF_ADD("pipelines_created_on_gpu_thread", static_cast<i64>(created_count));
-     bool await_creation_completion_event;
-@@ -1004,7 +1019,7 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
-   return modification;
- }
-
--bool PipelineCache::ConfigurePipeline(
-+PipelineCache::PipelineStatus PipelineCache::ConfigurePipeline(
-     D3D12Shader::D3D12Translation* vertex_shader, D3D12Shader::D3D12Translation* pixel_shader,
-     const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
-     xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
-@@ -1016,8 +1031,9 @@ bool PipelineCache::ConfigurePipeline(
-   REX_ASSERT(pipeline_handle_out != nullptr);
-   REX_ASSERT(root_signature_out != nullptr);
-
--  bool use_async = command_processor_.GetXenosSettings().async_shader_compilation.Get() &&
--                   !creation_threads_.empty() && pixel_shader != nullptr;
-+  // Bindful root signatures depend on translated layouts and a processor-owned cache.
-+  const bool use_async = command_processor_.GetXenosSettings().async_shader_compilation.Get() &&
-+                         bindless_resources_used_ && !creation_threads_.empty() && pixel_shader;
-
-   // Edge flags are not supported as polygon primitives are not.
-   REX_ASSERT(register_file_.Get<xenos::reg::SQ_PROGRAM_CNTL>().vs_export_mode !=
-@@ -1035,23 +1051,12 @@ bool PipelineCache::ConfigurePipeline(
-     if (!vertex_shader->IsTranslated()) {
-       if (!TranslateAnalyzedShader(*shader_translator_, *vertex_shader, dxbc_converter_, dxc_utils_,
-                                    dxc_compiler_)) {
--        REXGPU_FAIL(false, "Failed to translate the vertex shader!");
--      }
--      if (storage_.shader_file.is_open() &&
--          vertex_shader->GetShader().GetUcodeStorageIndex() != storage_.shader_index) {
--        vertex_shader->GetShader().SetUcodeStorageIndex(storage_.shader_index);
--        REX_ASSERT(storage_.write_thread != nullptr);
--        storage_.shader_file_flush_needed = true;
--        {
--          std::lock_guard<std::mutex> storage_lock(storage_.write_request_lock);
--          storage_.write_shader_queue.push_back(&vertex_shader->GetShader());
--        }
--        storage_.write_request_cond.notify_all();
-+        REXGPU_FAIL(PipelineStatus::kFailed, "Failed to translate the vertex shader!");
-       }
-     }
-   }
-   if (!use_async && !vertex_shader->IsValid()) {
--    return false;
-+    return PipelineStatus::kFailed;
-   }
-   if (pixel_shader != nullptr) {
-     if (!pixel_shader->IsTranslated() && !use_async) {
-@@ -1061,23 +1066,12 @@ bool PipelineCache::ConfigurePipeline(
-             ucode_disasm_buffer_, command_processor_.GetXenosSettings().dump_shaders.Get());
-         if (!TranslateAnalyzedShader(*shader_translator_, *pixel_shader, dxbc_converter_,
-                                      dxc_utils_, dxc_compiler_)) {
--          REXGPU_FAIL(false, "Failed to translate the pixel shader!");
--        }
--        if (storage_.shader_file.is_open() &&
--            pixel_shader->GetShader().GetUcodeStorageIndex() != storage_.shader_index) {
--          pixel_shader->GetShader().SetUcodeStorageIndex(storage_.shader_index);
--          REX_ASSERT(storage_.write_thread != nullptr);
--          storage_.shader_file_flush_needed = true;
--          {
--            std::lock_guard<std::mutex> storage_lock(storage_.write_request_lock);
--            storage_.write_shader_queue.push_back(&pixel_shader->GetShader());
--          }
--          storage_.write_request_cond.notify_all();
-+          REXGPU_FAIL(PipelineStatus::kFailed, "Failed to translate the pixel shader!");
-         }
-       }
-     }
-     if (pixel_shader->IsTranslated() && !pixel_shader->IsValid()) {
--      return false;
-+      return PipelineStatus::kFailed;
-     }
-   }
-
-@@ -1086,15 +1080,44 @@ bool PipelineCache::ConfigurePipeline(
-           vertex_shader, pixel_shader, primitive_processing_result, normalized_depth_control,
-           normalized_color_mask, bound_depth_and_color_render_target_bits,
-           bound_depth_and_color_render_target_formats, runtime_description, use_async)) {
--    return false;
-+    return PipelineStatus::kFailed;
-   }
-   PipelineDescription& description = runtime_description.description;
-
--  if (current_pipeline_ != nullptr && current_pipeline_->description.description == description) {
--    *pipeline_handle_out = current_pipeline_;
--    *root_signature_out = current_pipeline_->root_signature.load(std::memory_order_acquire);
--    return true;
--  }
-+  auto select_pipeline = [&](Pipeline* pipeline) {
-+    const auto status = pipeline->creation.GetStatus(!use_async);
-+    if (status != PipelineStatus::kReady)
-+      return status;
-+    current_pipeline_ = pipeline;
-+    *pipeline_handle_out = pipeline;
-+    *root_signature_out = pipeline->root_signature.load(std::memory_order_acquire);
-+    if (storage_.write_thread && pipeline->observed_index != storage_.shader_index) {
-+      storage_.QueueShader(vertex_shader->GetShader());
-+      if (pixel_shader)
-+        storage_.QueueShader(pixel_shader->GetShader());
-+      // Only a ready draw is evidence of use, including a hit on an inferred preloaded PSO.
-+      if (pipeline->stored_index != storage_.shader_index) {
-+        pipeline->stored_hash = XXH3_64bits(&description, sizeof(description));
-+        {
-+          std::lock_guard lock(storage_.write_request_lock);
-+          auto& record = storage_.write_pipeline_queue.emplace_back();
-+          record.description_hash = pipeline->stored_hash;
-+          std::memcpy(&record.description, &description, sizeof(description));
-+        }
-+        storage_.pipeline_file_flush_needed = true;
-+        storage_.write_request_cond.notify_one();
-+        pipeline->stored_index = storage_.shader_index;
-+      }
-+      if (!observations_.Record(pipeline->stored_hash)) {
-+        REXGPU_WARN("Failed to record D3D12 draw observations");
-+        observations_.Close();
-+      }
-+      pipeline->observed_index = storage_.shader_index;
-+    }
-+    return status;
-+  };
-+  if (current_pipeline_ != nullptr && current_pipeline_->description.description == description)
-+    return select_pipeline(current_pipeline_);
-
-   u64 hash = XXH3_64bits(&description, sizeof(description));
-   auto found_range = pipelines_.equal_range(hash);
-@@ -1102,10 +1125,7 @@ bool PipelineCache::ConfigurePipeline(
-     Pipeline* found_pipeline = it->second.get();
-     if (found_pipeline->description.description == description) {
-       REX_PERF_INC("pipeline_cache_hits");
--      current_pipeline_ = found_pipeline;
--      *pipeline_handle_out = found_pipeline;
--      *root_signature_out = found_pipeline->root_signature.load(std::memory_order_acquire);
--      return true;
-+      return select_pipeline(found_pipeline);
-     }
-   }
-   REX_PERF_INC("pipeline_cache_misses");
-@@ -1114,8 +1134,11 @@ bool PipelineCache::ConfigurePipeline(
-   Pipeline* new_pipeline = new_pipeline_owner.get();
-   std::memcpy(&new_pipeline->description, &runtime_description, sizeof(runtime_description));
-   new_pipeline->root_signature.store(runtime_description.root_signature, std::memory_order_release);
--  pipelines_.emplace(hash, std::move(new_pipeline_owner));
--  REX_PROFILE_PLOT("gpu/pipeline_cache/pipelines", pipelines_.size());
-+  if (deferred_pipeline_hashes_.contains(hash)) {
-+    new_pipeline->stored_hash = hash;
-+    new_pipeline->stored_index = storage_.shader_index;
-+  }
-+  auto inserted = pipelines_.emplace(hash, std::move(new_pipeline_owner));
-
-   if (use_async) {
-     u32 bound_rts = pipeline_priority::GetBoundRTMaskFromNormalizedColorMask(normalized_color_mask);
-@@ -1134,29 +1157,16 @@ bool PipelineCache::ConfigurePipeline(
-     creation_request_cond_.notify_one();
-   } else {
-     ID3D12PipelineState* state = CreateD3D12Pipeline(runtime_description);
--    if (state) {
--      REX_PERF_INC("pipelines_created_on_gpu_thread");
-+    if (!state) {
-+      pipelines_.erase(inserted);
-+      return PipelineStatus::kFailed;
-     }
--    new_pipeline->state.store(state, std::memory_order_release);
-+    REX_PERF_INC("pipelines_created_on_gpu_thread");
-+    new_pipeline->creation.Publish(state);
-   }
-
--  if (storage_.pipeline_file.is_open()) {
--    REX_ASSERT(storage_.write_thread != nullptr);
--    storage_.pipeline_file_flush_needed = true;
--    {
--      std::lock_guard<std::mutex> lock(storage_.write_request_lock);
--      storage_.write_pipeline_queue.emplace_back();
--      PipelineStoredDescription& stored_description = storage_.write_pipeline_queue.back();
--      stored_description.description_hash = hash;
--      std::memcpy(&stored_description.description, &description, sizeof(description));
--    }
--    storage_.write_request_cond.notify_all();
--  }
--
--  current_pipeline_ = new_pipeline;
--  *pipeline_handle_out = new_pipeline;
--  *root_signature_out = new_pipeline->root_signature.load(std::memory_order_acquire);
--  return true;
-+  REX_PROFILE_PLOT("gpu/pipeline_cache/pipelines", pipelines_.size());
-+  return select_pipeline(new_pipeline);
- }
-
- bool PipelineCache::TranslateAnalyzedShader(DXBCShaderTranslator& translator,
-@@ -2972,9 +2982,6 @@ void PipelineCache::StorageWriteThread() {
-     bool write_pipeline = false;
-     {
-       std::unique_lock<std::mutex> lock(storage_.write_request_lock);
--      if (storage_.write_thread_shutdown) {
--        return;
--      }
-       if (!storage_.write_shader_queue.empty()) {
-         shader = storage_.write_shader_queue.front();
-         storage_.write_shader_queue.pop_front();
-@@ -2992,6 +2999,9 @@ void PipelineCache::StorageWriteThread() {
-         flush_pipelines = true;
-       }
-       if (!shader && !write_pipeline && !flush_shaders && !flush_pipelines) {
-+        // Drain both queues and honor pending flushes before joining the writer.
-+        if (storage_.write_thread_shutdown)
-+          return;
-         storage_.write_request_cond.wait(lock);
-         continue;
-       }
-@@ -3042,17 +3052,6 @@ bool PipelineCache::PrepareRuntimeDescriptionForQueuedCreation(
-                                      dxc_compiler_)) {
-           REXGPU_FAIL(false, "Failed to translate queued {} shader", shader_type);
-         }
--        if (storage_.shader_file.is_open() &&
--            translation->GetShader().GetUcodeStorageIndex() != storage_.shader_index) {
--          translation->GetShader().SetUcodeStorageIndex(storage_.shader_index);
--          REX_ASSERT(storage_.write_thread != nullptr);
--          storage_.shader_file_flush_needed = true;
--          {
--            std::lock_guard<std::mutex> storage_lock(storage_.write_request_lock);
--            storage_.write_shader_queue.push_back(&translation->GetShader());
--          }
--          storage_.write_request_cond.notify_all();
--        }
-       }
-     }
-     return translation->IsValid();
-@@ -3114,10 +3113,9 @@ void PipelineCache::CreationThread(size_t thread_index) {
-     PipelineRuntimeDescription runtime_description;
-     if ((pipeline_to_create->precompile && IsShaderPrecompileCancelled()) ||
-         !PrepareRuntimeDescriptionForQueuedCreation(pipeline_to_create, runtime_description)) {
--      pipeline_to_create->state.store(nullptr, std::memory_order_release);
-+      pipeline_to_create->creation.Publish(nullptr);
-     } else {
--      pipeline_to_create->state.store(CreateD3D12Pipeline(runtime_description),
--                                      std::memory_order_release);
-+      pipeline_to_create->creation.Publish(CreateD3D12Pipeline(runtime_description));
-     }
-
-     CompletePrecompile(pipeline_to_create);
-@@ -3144,7 +3142,7 @@ size_t PipelineCache::CreateQueuedPipelinesOnProcessorThread() {
-     PipelineRuntimeDescription runtime_description;
-     if ((pipeline_to_create->precompile && IsShaderPrecompileCancelled()) ||
-         !PrepareRuntimeDescriptionForQueuedCreation(pipeline_to_create, runtime_description)) {
--      pipeline_to_create->state.store(nullptr, std::memory_order_release);
-+      pipeline_to_create->creation.Publish(nullptr);
-       CompletePrecompile(pipeline_to_create);
-       continue;
-     }
-@@ -3152,7 +3150,7 @@ size_t PipelineCache::CreateQueuedPipelinesOnProcessorThread() {
-     if (state) {
-       ++created_count;
-     }
--    pipeline_to_create->state.store(state, std::memory_order_release);
-+    pipeline_to_create->creation.Publish(state);
-     CompletePrecompile(pipeline_to_create);
-   }
-   return created_count;
-@@ -3162,7 +3160,7 @@ void PipelineCache::CompletePrecompile(Pipeline* pipeline) {
-   if (!pipeline->precompile)
-     return;
-   pipeline->precompile = false;
--  if (!pipeline->state.load(std::memory_order_acquire))
-+  if (!pipeline->creation.Get())
-     ++precompile_failed_;
-   ReportShaderPrecompile(ShaderPrecompileStage::kPipelines, ++precompile_completed_,
-                          precompile_total_, precompile_failed_.load());
-diff --git a/src/gpu/xenos/d3d12/pipeline_cache.h b/src/gpu/xenos/d3d12/pipeline_cache.h
---- a/src/gpu/xenos/d3d12/pipeline_cache.h
-+++ b/src/gpu/xenos/d3d12/pipeline_cache.h
-@@ -23,11 +23,14 @@
- #include <string>
- #include <thread>
- #include <unordered_map>
-+#include <unordered_set>
- #include <utility>
- #include <vector>
-
- #include <rex/assert.h>
- #include <rex/gpu/native_pipeline_cache.h>
-+#include <rex/gpu/pipeline_creation.h>
-+#include <rex/gpu/pipeline_observations.h>
- #include "gpu/xenos/d3d12/render_target_cache.h"
- #include "gpu/xenos/d3d12/shader.h"
- #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
-@@ -59,13 +62,16 @@ class PipelineCache {
-   bool Initialize();
-   void Shutdown();
-
--  void InitializeShaderStorage(const std::filesystem::path& cache_root, u32 title_id,
--                               bool blocking);
-+  enum class PipelineReplay { kPreload, kOnDemand };
-+  bool InitializeShaderStorage(const std::filesystem::path& cache_root, u32 title_id,
-+                               bool blocking, PipelineReplay replay = PipelineReplay::kPreload);
-   void ShutdownShaderStorage();
-
-   void EndSubmission();
-   bool IsCreatingPipelines();
-
-+  using PipelineStatus = gpu::PipelineCreation<ID3D12PipelineState>::Status;
-+
-   D3D12Shader* LoadShader(xenos::ShaderType shader_type, const u32* host_address, u32 dword_count);
-   /** Analyzes shader microcode on the translator thread. */
-   void AnalyzeShaderUCode(Shader& shader);
-@@ -91,23 +97,24 @@ class PipelineCache {
-    * @param normalized_depth_control Normalized RB_DEPTHCONTROL.
-    * @param pipeline_handle_out Receives the pipeline handle.
-    * @param root_signature_out Receives the root signature.
--   * @return True when the pipeline was configured.
-+   * @return Only kReady publishes a handle and its matching root signature.
-    */
--  bool ConfigurePipeline(D3D12Shader::D3D12Translation* vertex_shader,
--                         D3D12Shader::D3D12Translation* pixel_shader,
--                         const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
--                         xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
--                         u32 normalized_color_mask, u32 bound_depth_and_color_render_target_bits,
--                         const u32* bound_depth_and_color_render_target_formats,
--                         void** pipeline_handle_out, ID3D12RootSignature** root_signature_out);
-+  PipelineStatus
-+  ConfigurePipeline(D3D12Shader::D3D12Translation* vertex_shader,
-+                    D3D12Shader::D3D12Translation* pixel_shader,
-+                    const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
-+                    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
-+                    u32 bound_depth_and_color_render_target_bits,
-+                    const u32* bound_depth_and_color_render_target_formats,
-+                    void** pipeline_handle_out, ID3D12RootSignature** root_signature_out);
-
-   /**
--   * Returns a pipeline by its handle, waiting for deferred creation, or null when creation failed.
-+   * Returns a ready pipeline by its handle.
-    *
-    * @param handle Handle from ConfigurePipeline.
-    */
-   ID3D12PipelineState* GetD3D12PipelineByHandle(void* handle) const {
--    return reinterpret_cast<const Pipeline*>(handle)->state.load(std::memory_order_acquire);
-+    return static_cast<const Pipeline*>(handle)->creation.Get();
-   }
-
-  private:
-@@ -381,8 +388,10 @@ class PipelineCache {
-   std::vector<u8> depth_only_pixel_shader_;
-
-   struct Pipeline {
--    /** Null if creation failed. */
--    std::atomic<ID3D12PipelineState*> state{nullptr};
-+    gpu::PipelineCreation<ID3D12PipelineState> creation;
-+    u64 stored_hash = 0;
-+    u32 stored_index = 0;
-+    u32 observed_index = 0;
-     std::atomic<ID3D12RootSignature*> root_signature{nullptr};
-     PipelineRuntimeDescription description;
-     D3D12Shader::D3D12Translation* pending_vertex_shader = nullptr;
-@@ -403,12 +412,17 @@ class PipelineCache {
-
-   void StorageWriteThread();
-   gpu::ShaderStorage<Shader, PipelineStoredDescription> storage_;
-+  gpu::PipelineObservations observations_;
-+  // A scale change reopens the recording without creating every PSO. Do not append
-+  // duplicates when a draw first needs one of these descriptions at the new scale.
-+  std::unordered_set<u64> deferred_pipeline_hashes_;
-   gpu::NativePipelineCache native_cache_;
-   std::atomic<bool> native_cache_enabled_{false};
-   std::atomic<u32> native_hits_{0}, native_misses_{0}, native_rejected_{0}, native_writes_{0};
-   std::atomic<bool> native_write_warning_{false};
-
-   void CreationThread(size_t thread_index);
-+  void AwaitPipelineCreation();
-   void CompletePrecompile(Pipeline* pipeline);
-   std::atomic<uint32_t> precompile_completed_{0};
-   std::atomic<uint32_t> precompile_failed_{0};
 diff --git a/src/gpu/xenos/host/shader_storage.h b/src/gpu/xenos/host/shader_storage.h
 --- a/src/gpu/xenos/host/shader_storage.h
 +++ b/src/gpu/xenos/host/shader_storage.h
@@ -1093,48 +301,19 @@ diff --git a/src/gpu/xenos/host/shader_storage.h b/src/gpu/xenos/host/shader_sto
  };
 
  }  // namespace rex::gpu
-diff --git a/src/gpu/xenos/pipeline/shader/translator.cpp b/src/gpu/xenos/pipeline/shader/translator.cpp
---- a/src/gpu/xenos/pipeline/shader/translator.cpp
-+++ b/src/gpu/xenos/pipeline/shader/translator.cpp
-@@ -201,7 +201,6 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer, const std::
-   }
-
-   if (!cf_memexport_info_.empty()) {
--    std::vector<u32> successor_stack;
-     for (u32 i = 0; i < cf_pair_index_bound_; ++i) {
-       ControlFlowInstruction em_writing_cf_ab[2];
-       UnpackControlFlowInstructions(ucode_dwords_.data() + size_t{i} * 3, em_writing_cf_ab);
-@@ -217,7 +216,7 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer, const std::
-         }
-
-         bool is_successor_graph_head = true;
--        successor_stack.push_back(em_writing_cf_index);
-+        std::vector<u32> successor_stack{em_writing_cf_index};
-         while (!successor_stack.empty()) {
-           u32 successor_cf_index = successor_stack.back();
-           successor_stack.pop_back();
-@@ -230,7 +229,8 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer, const std::
-               cf_memexport_info_[successor_cf_index];
-           if ((successor_memexport_info.em_potentially_written_before & em_written_by_cf_instr) ==
-               em_written_by_cf_instr) {
--            break;
-+            // Only this path is covered. Other branches may still reach an export.
-+            continue;
-           }
-           if (!is_successor_graph_head) {
-             successor_memexport_info.em_potentially_written_before |= em_written_by_cf_instr;
 diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
 --- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
 +++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
-@@ -33,6 +33,7 @@
+@@ -32,6 +32,8 @@
+
  #include <rex/assert.h>
  #include <rex/chrono.h>
- #include <rex/gpu/graphics_system.h>
++#include <rex/gpu/graphics_system.h>
 +#include <rex/gpu/pipeline_creation.h>
  #include <rex/platform/perf.h>
  #include <rex/logging/log_category.h>
  #include <rex/platform/file.h>
-@@ -146,7 +147,9 @@ bool VulkanPipelineCache::Initialize() {
+@@ -156,7 +158,9 @@ bool VulkanPipelineCache::Initialize() {
    }
    creation_threads_busy_ = 0;
    creation_completion_event_ = rex::platform::Event::CreateManualResetEvent(true);
@@ -1145,7 +324,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
    creation_completion_set_event_ = false;
    creation_threads_shutdown_from_ = SIZE_MAX;
    if (command_processor_.GetVulkanSettings().pipeline_creation_threads.Get() != 0) {
-@@ -158,19 +161,19 @@ bool VulkanPipelineCache::Initialize() {
+@@ -168,19 +172,19 @@ bool VulkanPipelineCache::Initialize() {
            static_cast<u32>(command_processor_.GetVulkanSettings().pipeline_creation_threads.Get()),
            logical_processor_count);
      }
@@ -1172,7 +351,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
                                                    u32 title_id, bool blocking) {
    ShutdownShaderStorage();
 
-@@ -188,7 +191,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -198,13 +202,14 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
          "Failed to create the shareable shader storage directory, persistent "
          "shader storage will be disabled: {}, {}",
          rex::string::PathToUTF8(shader_storage_shareable_root), storage_ec.message());
@@ -1181,16 +360,51 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
    }
 
    bool edram_fragment_shader_interlock =
-@@ -205,7 +208,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+       render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
+
+   std::vector<PipelineStoredDescription> pipeline_stored_descriptions;
++  bool rewrite_descriptions = false;
+   std::set<std::pair<u64, u64>> shader_translations_needed;
+   auto pipeline_storage_file_path =
+       shader_storage_shareable_root /
+@@ -215,9 +220,8 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
          "Failed to open the Vulkan pipeline description storage file for "
          "writing, persistent shader storage will be disabled: {}",
          rex::string::PathToUTF8(pipeline_storage_file_path));
 -    return;
 +    return false;
    }
-   storage_.pipeline_file_flush_needed = false;
+-  storage_.pipeline_file_flush_needed = false;
    // 'XEPS'.
-@@ -302,7 +305,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+   const u32 pipeline_storage_magic = 0x53504558;
+   const u32 pipeline_storage_magic_api = edram_fragment_shader_interlock ? 1u : 0u;
+@@ -276,23 +280,10 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+           continue;
+         }
+         pipeline_stored_descriptions[pipeline_storage_kept_count++] = pipeline_stored_description;
+-        shader_translations_needed.emplace(
+-            pipeline_stored_description.description.vertex_shader_hash,
+-            pipeline_stored_description.description.vertex_shader_modification);
+-        if (pipeline_stored_description.description.pixel_shader_hash) {
+-          shader_translations_needed.emplace(
+-              pipeline_stored_description.description.pixel_shader_hash,
+-              pipeline_stored_description.description.pixel_shader_modification);
+-        }
+       }
+       pipeline_stored_descriptions.resize(pipeline_storage_kept_count);
+-      if (pipeline_storage_skipped_unsupported_count || pipeline_storage_skipped_generic_count) {
+-        // Truncating would keep the skipped descriptions on disk and drop later kept ones.
+-        pipeline_storage::RewriteDescriptions(
+-            storage_.pipeline_file, storage_.pipeline_file_path,
+-            sizeof(pipeline_storage_file_header),
+-            std::span<const PipelineStoredDescription>(pipeline_stored_descriptions));
+-      }
++      rewrite_descriptions = pipeline_storage_skipped_unsupported_count ||
++                             pipeline_storage_skipped_generic_count;
+       if (pipeline_storage_skipped_unsupported_count || pipeline_storage_skipped_generic_count ||
+           pipeline_storage_skipped_corrupted_count) {
+         REXGPU_INFO(
+@@ -313,10 +304,9 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
          "shader storage will be disabled: {}",
          rex::string::PathToUTF8(shader_storage_file_path));
      storage_.pipeline_file.close();
@@ -1198,8 +412,88 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
 +    return false;
    }
    ++storage_.shader_index;
-   storage_.shader_file_flush_needed = false;
-@@ -381,7 +384,9 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+-  storage_.shader_file_flush_needed = false;
+   struct {
+     u32 magic;
+     be_u32 version;
+@@ -337,25 +327,32 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+           sizeof(shader_header)) {
+         break;
+       }
++      if (!xenos::ucode::IsValidShaderSize(shader_header.ucode_dword_count))
++        break;
+       size_t ucode_byte_count = shader_header.ucode_dword_count * sizeof(u32);
+       ucode_dwords.resize(shader_header.ucode_dword_count);
+-      if (shader_header.ucode_dword_count &&
+-          platform::ReadStorageFile(storage_.shader_file, ucode_dwords.data(), ucode_byte_count) !=
+-              ucode_byte_count) {
++      if (platform::ReadStorageFile(storage_.shader_file, ucode_dwords.data(), ucode_byte_count) !=
++          ucode_byte_count) {
+         break;
+       }
+       u64 ucode_data_hash = XXH3_64bits(ucode_dwords.data(), ucode_byte_count);
+       if (shader_header.ucode_data_hash != ucode_data_hash) {
+         break;
+       }
+-      shader_storage_valid_bytes += sizeof(shader_header) + ucode_byte_count;
+       VulkanShader* shader = LoadShader(shader_header.type, ucode_dwords.data(),
+                                         shader_header.ucode_dword_count, ucode_data_hash);
++      if (!shader)
++        break;
++      shader_storage_valid_bytes += sizeof(shader_header) + ucode_byte_count;
+       if (shader->GetUcodeStorageIndex() == storage_.shader_index) {
+         continue;
+       }
+       shader->SetUcodeStorageIndex(storage_.shader_index);
+     }
++    if (blocking && shader_storage_valid_bytes != platform::GetStorageFileSize(shader_storage_file_path)) {
++      storage_.Shutdown();
++      REXGPU_FAIL(false, "Vulkan rejected part of the shader library");
++    }
+     platform::ResetStorageFile(storage_.shader_file, storage_.shader_file_path,
+                                shader_storage_valid_bytes);
+   } else {
+@@ -366,6 +363,39 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+                                 sizeof(shader_storage_file_header));
+   }
+
++  if (!storage_.shader_file.flush() || storage_.pipeline_file.bad()) {
++    storage_.Shutdown();
++    REXGPU_FAIL(false, "Shader storage I/O failed");
++  }
++  // An interrupted recording can leave a description without its bytecode.
++  // Only dependencies in this generation count, even if an old shader is still resident.
++  auto missing_shader = [&](u64 hash) {
++    auto it = shaders_.find(hash);
++    return it == shaders_.end() || it->second->GetUcodeStorageIndex() != storage_.shader_index;
++  };
++  const auto orphan_count = std::erase_if(pipeline_stored_descriptions, [&](const auto& record) {
++    const auto& desc = record.description;
++    return missing_shader(desc.vertex_shader_hash) ||
++           (desc.pixel_shader_hash && missing_shader(desc.pixel_shader_hash));
++  });
++  if (orphan_count)
++    REXGPU_WARN("Discarding {} pipeline records with missing shaders", orphan_count);
++  if (orphan_count || rewrite_descriptions) {
++    pipeline_storage::RewriteDescriptions(
++        storage_.pipeline_file, storage_.pipeline_file_path, sizeof(pipeline_storage_file_header),
++        std::span<const PipelineStoredDescription>(pipeline_stored_descriptions));
++    if (!storage_.pipeline_file.flush()) {
++      storage_.Shutdown();
++      REXGPU_FAIL(false, "Failed to repair pipeline storage");
++    }
++  }
++  for (const auto& record : pipeline_stored_descriptions) {
++    const auto& desc = record.description;
++    shader_translations_needed.emplace(desc.vertex_shader_hash, desc.vertex_shader_modification);
++    if (desc.pixel_shader_hash)
++      shader_translations_needed.emplace(desc.pixel_shader_hash, desc.pixel_shader_modification);
++  }
++
+   u64 shader_translation_start = rex::Clock::GetHostTickCount();
+   // One group per shader, so only one thread changes the translations of a shader.
+   struct TranslationGroup {
+@@ -389,7 +419,9 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
      string::StringBuffer ucode_disasm_buffer;
    };
    const std::string dump_shaders_path = command_processor_.GetXenosSettings().dump_shaders.Get();
@@ -1210,7 +504,16 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
    RunTranslationGroups(
        translation_groups.size(), std::max<size_t>(rex::platform::GetLogicalProcessorCount(), 2) - 1,
        [this] {
-@@ -399,20 +404,26 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -398,26 +430,35 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+         return state;
+       },
+       [&](TranslationThreadState& state, size_t group_index) {
++        if (IsShaderPrecompileCancelled()) {
++          return;
++        }
+         const TranslationGroup& group = translation_groups[group_index];
+         VulkanShader* shader = group.shader;
+         if (!shader->IsUcodeAnalyzed()) {
            shader->AnalyzeUcode(state.ucode_disasm_buffer, dump_shaders_path);
          }
          for (auto it = group.begin; it != group.end; ++it) {
@@ -1242,7 +545,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
      REXGPU_INFO("Translated {} shaders from the Vulkan storage in {} milliseconds",
                  shaders_translated.load(),
                  (rex::Clock::GetHostTickCount() - shader_translation_start) * 1000 /
-@@ -420,13 +431,13 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -425,10 +466,13 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
    }
 
    u64 pipeline_creation_start = rex::Clock::GetHostTickCount();
@@ -1251,15 +554,12 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
    pipeline_creations.reserve(pipeline_stored_descriptions.size());
    for (const PipelineStoredDescription& pipeline_stored_description :
         pipeline_stored_descriptions) {
--    if (IsShaderPrecompileCancelled()) {
--      return;
--    }
 +    if (IsShaderPrecompileCancelled())
 +      break;
      const PipelineDescription& pipeline_description = pipeline_stored_description.description;
 
      auto find_it = pipelines_.find(pipeline_description);
-@@ -438,6 +449,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -441,6 +485,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
      if (!TryGetPipelineCreationArgumentsForDescription(pipeline_description, &pipeline,
                                                         creation_arguments)) {
        pipelines_.erase(pipeline_description);
@@ -1267,7 +567,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
        continue;
      }
      u32 bound_rts = 0;
-@@ -458,6 +470,11 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -461,6 +506,11 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
      pipeline_creations.push_back(creation_arguments);
    }
 
@@ -1279,21 +579,24 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
    if (!pipeline_creations.empty()) {
      u32 logical_processor_count = rex::platform::GetLogicalProcessorCount();
      if (!logical_processor_count) {
-@@ -480,17 +497,18 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -483,19 +533,18 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
      creation_thread_count = std::min(creation_thread_count, pipeline_creations.size());
 
      std::atomic<size_t> next_creation_index(0);
 -    std::atomic<size_t> created_pipeline_count(0);
 -    auto creation_worker = [this, &pipeline_creations, &next_creation_index,
 -                            &created_pipeline_count]() {
+-      while (true) {
 +    auto creation_worker = [&]() {
-       while (!IsShaderPrecompileCancelled()) {
++      while (!IsShaderPrecompileCancelled()) {
          size_t creation_index = next_creation_index.fetch_add(1);
          if (creation_index >= pipeline_creations.size()) {
            break;
          }
 -        if (CreatePipeline(pipeline_creations[creation_index])) {
 -          created_pipeline_count.fetch_add(1);
+-        } else {
+-          pipeline_creations[creation_index].pipeline->second.failure.MarkFailed();
 -        }
 +        if (CreatePipeline(pipeline_creations[creation_index]))
 +          ++created_pipeline_count;
@@ -1304,7 +607,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
        }
      };
 
-@@ -498,19 +516,23 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -503,19 +552,23 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
        creation_worker();
      } else {
        std::vector<std::unique_ptr<rex::platform::Thread>> creation_threads;
@@ -1335,17 +638,18 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
      REXGPU_INFO(
          "Created {} graphics pipelines from Vulkan storage ({} requested) in {} milliseconds",
          created_pipeline_count.load(), pipeline_creations.size(),
-@@ -519,7 +541,8 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -523,6 +576,10 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+             rex::Clock::GetHostTickFrequency());
    }
 
-   if (IsShaderPrecompileCancelled()) {
--    return;
++  if (IsShaderPrecompileCancelled()) {
 +    storage_.Shutdown();
 +    return false;
-   }
++  }
    platform::ResetStorageFile(
        storage_.pipeline_file, storage_.pipeline_file_path,
-@@ -534,15 +557,13 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+       static_cast<u64>(sizeof(pipeline_storage_file_header) +
+@@ -536,36 +593,37 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
                                  sizeof(pipeline_storage_file_header));
    }
 
@@ -1368,10 +672,12 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
  }
 
  void VulkanPipelineCache::ShutdownShaderStorage() {
-@@ -551,20 +572,7 @@ void VulkanPipelineCache::ShutdownShaderStorage() {
++  RecordReadyPipelines();
++  pending_recordings_.clear();
+   storage_.Shutdown();
+ }
 
  void VulkanPipelineCache::EndSubmission() {
-   REX_PROFILE_SCOPE("gpu");
 -  if (storage_.shader_file_flush_needed || storage_.pipeline_file_flush_needed) {
 -    {
 -      std::lock_guard<std::mutex> lock(storage_.write_request_lock);
@@ -1381,16 +687,40 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
 -      if (storage_.pipeline_file_flush_needed) {
 -        storage_.write_flush_pipelines = true;
 -      }
--    }
++  RecordReadyPipelines();
++}
++
++void VulkanPipelineCache::RecordReadyPipelines() {
++  std::erase_if(pending_recordings_, [this](const auto* entry) {
++    if (entry->second.is_placeholder.load(std::memory_order_acquire))
++      return false;
++    if (entry->second.pipeline.load(std::memory_order_acquire)) {
++      storage_.QueuePipeline([&](auto& record) {
++        record.description_hash = entry->first.GetHash();
++        record.description = entry->first;
++      });
+     }
 -    storage_.write_request_cond.notify_one();
 -    storage_.shader_file_flush_needed = false;
 -    storage_.pipeline_file_flush_needed = false;
 -  }
-+  storage_.RequestFlush();
++    return true;
++  });
  }
 
  void VulkanPipelineCache::Shutdown() {
-@@ -830,28 +838,9 @@ bool VulkanPipelineCache::ConfigurePipeline(
+@@ -659,6 +717,10 @@ VulkanShader* VulkanPipelineCache::LoadShader(xenos::ShaderType shader_type,
+   }
+   auto shader = std::make_unique<VulkanShader>(command_processor_.GetVulkanDevice(), shader_type,
+                                                data_hash, host_address, dword_count);
++  if (!xenos::ucode::IsValidShaderCode(shader->GetUcodeData())) {
++    REXGPU_WARN("Skipping invalid shader {:016X} ({} dwords)", data_hash, dword_count);
++    return nullptr;
++  }
+   VulkanShader* raw = shader.get();
+   shaders_.emplace(data_hash, std::move(shader));
+   return raw;
+@@ -846,28 +908,9 @@ bool VulkanPipelineCache::ConfigurePipeline(
    if (!TranslateShaders(vertex_shader, pixel_shader)) {
      return false;
    }
@@ -1422,40 +752,116 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
 
    PipelineDescription description;
    if (!GetCurrentStateDescription(vertex_shader, pixel_shader, primitive_processing_result,
-@@ -950,8 +939,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
+@@ -953,6 +996,10 @@ bool VulkanPipelineCache::ConfigurePipeline(
+         return false;
+       }
+       REX_PERF_INC("pipelines_created_on_gpu_thread");
++      if (storage_.write_thread &&
++          std::find(pending_recordings_.begin(), pending_recordings_.end(), &*it) ==
++              pending_recordings_.end())
++        pending_recordings_.push_back(&*it);
+       found_pipeline = it->second.pipeline.load(std::memory_order_acquire);
+     }
+     const IPipelineLayoutProvider* found_pipeline_layout =
+@@ -995,18 +1042,8 @@ bool VulkanPipelineCache::ConfigurePipeline(
      REX_PERF_INC("pipelines_created_on_gpu_thread");
    }
 
 -  if (storage_.pipeline_file.is_open()) {
 -    REX_ASSERT(storage_.write_thread != nullptr);
-+  if (storage_.write_thread) {
-     storage_.pipeline_file_flush_needed = true;
-     {
-       std::lock_guard<std::mutex> lock(storage_.write_request_lock);
-@@ -3166,9 +3154,6 @@ void VulkanPipelineCache::StorageWriteThread() {
-     bool write_pipeline = false;
-     {
-       std::unique_lock<std::mutex> lock(storage_.write_request_lock);
+-    storage_.pipeline_file_flush_needed = true;
+-    {
+-      std::lock_guard<std::mutex> lock(storage_.write_request_lock);
+-      storage_.write_pipeline_queue.emplace_back();
+-      PipelineStoredDescription& stored_description = storage_.write_pipeline_queue.back();
+-      stored_description.description_hash = description.GetHash();
+-      stored_description.description = description;
+-    }
+-    storage_.write_request_cond.notify_all();
+-  }
++  if (storage_.write_thread)
++    pending_recordings_.push_back(&pipeline);
+   last_pipeline_ = &pipeline;
+   pipeline_out = pipeline.second.pipeline.load(std::memory_order_acquire);
+   pipeline_layout_out = pipeline.second.pipeline_layout.load(std::memory_order_acquire);
+@@ -2248,51 +2285,8 @@ void VulkanPipelineCache::StorageWriteThread() {
+   std::vector<u32> ucode_guest_endian;
+   ucode_guest_endian.reserve(0xFFFF);
+
+-  bool flush_shaders = false;
+-  bool flush_pipelines = false;
+-
+-  while (true) {
+-    if (flush_shaders) {
+-      flush_shaders = false;
+-      REX_ASSERT(storage_.shader_file.is_open());
+-      storage_.shader_file.flush();
+-    }
+-    if (flush_pipelines) {
+-      flush_pipelines = false;
+-      REX_ASSERT(storage_.pipeline_file.is_open());
+-      storage_.pipeline_file.flush();
+-    }
+-
+-    const Shader* shader = nullptr;
+-    PipelineStoredDescription pipeline_description;
+-    bool write_pipeline = false;
+-    {
+-      std::unique_lock<std::mutex> lock(storage_.write_request_lock);
 -      if (storage_.write_thread_shutdown) {
 -        return;
 -      }
-       if (!storage_.write_shader_queue.empty()) {
-         shader = storage_.write_shader_queue.front();
-         storage_.write_shader_queue.pop_front();
-@@ -3185,6 +3170,9 @@ void VulkanPipelineCache::StorageWriteThread() {
-         flush_pipelines = true;
+-      if (!storage_.write_shader_queue.empty()) {
+-        shader = storage_.write_shader_queue.front();
+-        storage_.write_shader_queue.pop_front();
+-      } else if (storage_.write_flush_shaders) {
+-        storage_.write_flush_shaders = false;
+-        flush_shaders = true;
+-      }
+-      if (!storage_.write_pipeline_queue.empty()) {
+-        pipeline_description = storage_.write_pipeline_queue.front();
+-        storage_.write_pipeline_queue.pop_front();
+-        write_pipeline = true;
+-      } else if (storage_.write_flush_pipelines) {
+-        storage_.write_flush_pipelines = false;
+-        flush_pipelines = true;
+-      }
+-      if (!shader && !write_pipeline && !flush_shaders && !flush_pipelines) {
+-        storage_.write_request_cond.wait(lock);
+-        continue;
+-      }
+-    }
+-
+-    if (shader) {
++  const bool success = storage_.WriteLoop(
++    [&](const Shader* shader) {
+       shader_header.ucode_data_hash = shader->GetUcodeDataHash();
+       shader_header.ucode_dword_count = shader->GetUcodeDwordCount();
+       shader_header.type = shader->GetType();
+@@ -2306,14 +2300,13 @@ void VulkanPipelineCache::StorageWriteThread() {
+         platform::AppendStorageFile(storage_.shader_file, ucode_guest_endian.data(),
+                                     shader_header.ucode_dword_count * sizeof(u32));
        }
-       if (!shader && !write_pipeline && !flush_shaders && !flush_pipelines) {
-+        // Drain both queues and honor pending flushes before joining the writer.
-+        if (storage_.write_thread_shutdown)
-+          return;
-         storage_.write_request_cond.wait(lock);
-         continue;
-       }
+-    }
+-
+-    if (write_pipeline) {
+-      REX_ASSERT(storage_.pipeline_file.is_open());
++    },
++    [&](const PipelineStoredDescription& pipeline_description) {
+       platform::AppendStorageFile(storage_.pipeline_file, &pipeline_description,
+                                   sizeof(pipeline_description));
+-    }
+-  }
++    });
++  if (!success)
++    REXGPU_ERROR("Shader cache write failed. Recording disabled for this session");
+ }
+
+ }  // namespace rex::gpu::vulkan
 diff --git a/src/gpu/xenos/vulkan/pipeline_cache.h b/src/gpu/xenos/vulkan/pipeline_cache.h
 --- a/src/gpu/xenos/vulkan/pipeline_cache.h
 +++ b/src/gpu/xenos/vulkan/pipeline_cache.h
-@@ -76,7 +76,7 @@ class VulkanPipelineCache {
+@@ -78,7 +78,7 @@ class VulkanPipelineCache {
 
    bool Initialize();
    void Shutdown();
@@ -1464,106 +870,15 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.h b/src/gpu/xenos/vulkan/pipeli
                                 bool blocking);
    void ShutdownShaderStorage();
    void EndSubmission();
-diff --git a/src/gpu/xenos/xenos_graphics_driver_base.cpp b/src/gpu/xenos/xenos_graphics_driver_base.cpp
---- a/src/gpu/xenos/xenos_graphics_driver_base.cpp
-+++ b/src/gpu/xenos/xenos_graphics_driver_base.cpp
-@@ -137,6 +137,12 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
-   if (settings_ == nullptr) {
-     return Err(ErrorCategory::kRuntime, "AttachTitle needs Initialize first");
-   }
-+  bool attached = false;
-+  ScopeGuard rollback([&] {
-+    if (!attached) {
-+      DetachTitle();
-+    }
-+  });
-   title_info_ = info;
-   physical_memory_ = &memory;
-   write_watch_ = &watch;
-@@ -147,7 +153,7 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
-   }
+@@ -389,7 +389,8 @@ class VulkanPipelineCache {
+   std::unordered_map<PipelineDescription, Pipeline, PipelineDescription::Hasher> pipelines_;
 
-   command_processor_ = CreateCommandProcessor();
--  if (!command_processor_->Initialize()) {
-+  if (!command_processor_ || !command_processor_->Initialize()) {
-     REXGPU_ERROR("Unable to initialize command processor");
-     return Err(ErrorCategory::kRuntime, "Unable to initialize command processor");
-   }
-@@ -186,7 +192,6 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
-     }
-   });
-   if (!thread) {
--    vsync_worker_running_ = false;
-     return Err(ErrorCategory::kRuntime,
-                std::format("Unable to start the vsync thread, {}", thread.error().message));
-   }
-@@ -199,9 +204,18 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
-     }
-   }
-
-+  attached = true;
-   return Ok();
- }
-
-+bool XenosGraphicsDriverBase::UsesROV() {
-+  bool active = false;
-+  if (command_processor_) {
-+    command_processor_->CallInThreadAndWait([&] { active = command_processor_->UsesROV(); });
-+  }
-+  return active;
-+}
-+
- Result<void> XenosGraphicsDriverBase::PrepareShaderStorage() {
-   const std::filesystem::path cache_root = REX_PATHS().cache_root.Get();
-   if (!command_processor_ || !store_shaders.Get() || cache_root.empty()) {
-@@ -230,6 +244,7 @@ void XenosGraphicsDriverBase::DetachTitle() {
-     command_processor_->Shutdown();
-     command_processor_.reset();
-   }
-+  title_info_ = {};
-   shader_storage_opened_ = false;
-   physical_memory_ = nullptr;
-   write_watch_ = nullptr;
-@@ -342,18 +357,21 @@ void XenosGraphicsDriverBase::InvalidateGPUMemory() {
-
- Result<void> XenosGraphicsDriverBase::InitializeShaderStorage(const std::filesystem::path& root,
-                                                               u32 title_id, bool blocking) {
--  if (!store_shaders.Get() || shader_storage_opened_ || !command_processor_) {
-+  if (!store_shaders.Get() || !command_processor_) {
-     return Ok();
-   }
--  shader_storage_opened_ = true;
-+  auto open = [this, root, title_id, blocking]() {
-+    if (!shader_storage_opened_) {
-+      shader_storage_opened_ = command_processor_->InitializeShaderStorage(root, title_id, blocking);
-+    }
-+  };
-   if (blocking) {
--    command_processor_->CallInThreadAndWait([this, root = std::filesystem::path(root), title_id]() {
--      command_processor_->InitializeShaderStorage(root, title_id, true);
--    });
-+    command_processor_->CallInThreadAndWait(std::move(open));
-+    if (!shader_storage_opened_) {
-+      return Err(ErrorCategory::kRuntime, "Could not open GPU shader storage");
-+    }
-   } else {
--    command_processor_->CallInThread([this, root = std::filesystem::path(root), title_id]() {
--      command_processor_->InitializeShaderStorage(root, title_id, false);
--    });
-+    command_processor_->CallInThread(std::move(open));
-   }
-   return Ok();
- }
-diff --git a/src/gpu/xenos/xenos_graphics_driver_base.h b/src/gpu/xenos/xenos_graphics_driver_base.h
---- a/src/gpu/xenos/xenos_graphics_driver_base.h
-+++ b/src/gpu/xenos/xenos_graphics_driver_base.h
-@@ -78,6 +78,7 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
-     blocking_shader_precompile_ = blocking;
-   }
-   [[nodiscard]] Result<void> PrepareShaderStorage() override;
-+  [[nodiscard]] bool UsesROV() override;
-   [[nodiscard]] Result<GuestFrame> CaptureGuestFrame() override;
-   bool GetAppliedDither() const override;
+   const std::pair<const PipelineDescription, Pipeline>* last_pipeline_ = nullptr;
+-
++  std::vector<const std::pair<const PipelineDescription, Pipeline>*> pending_recordings_;
++  void RecordReadyPipelines();
+   void StorageWriteThread();
+   gpu::ShaderStorage<Shader, PipelineStoredDescription> storage_;
 
 diff --git a/src/gpu/xenos/pipeline/shader/translation_threads.h b/src/gpu/xenos/pipeline/shader/translation_threads.h
 --- a/src/gpu/xenos/pipeline/shader/translation_threads.h

@@ -1,7 +1,7 @@
 diff --git a/src/gpu/present_thread.cpp b/src/gpu/present_thread.cpp
 --- a/src/gpu/present_thread.cpp
 +++ b/src/gpu/present_thread.cpp
-@@ -19,6 +19,7 @@ namespace rex::gpu {
+@@ -22,6 +22,7 @@ namespace rex::gpu {
  namespace {
 
  constexpr u32 kFrameWaitMs = 100;
@@ -9,7 +9,7 @@ diff --git a/src/gpu/present_thread.cpp b/src/gpu/present_thread.cpp
  constexpr auto kSkipDelay = std::chrono::milliseconds(5);
  constexpr auto kSleepStep = std::chrono::milliseconds(20);
 
-@@ -38,7 +39,14 @@ void SleepUntil(std::chrono::steady_clock::time_point deadline, const std::stop_
+@@ -41,7 +42,14 @@ void SleepUntil(std::chrono::steady_clock::time_point deadline, const std::stop_
  void GraphicsSystem::State::PresentLoop(const std::stop_token& stop) {
    auto next_present = std::chrono::steady_clock::now();
    while (!stop.stop_requested()) {
@@ -28,7 +28,7 @@ diff --git a/src/gpu/present_thread.cpp b/src/gpu/present_thread.cpp
 diff --git a/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp b/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp
 --- a/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp
 +++ b/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp
-@@ -52,12 +52,120 @@ PresentSync ChooseConnectionPresentSync(bool vsync, bool tearing_supported) {
+@@ -51,12 +51,121 @@ PresentSync ChooseConnectionPresentSync(bool vsync, bool tearing_supported) {
 
  }  // namespace
 
@@ -52,6 +52,7 @@ diff --git a/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp b/src/gpu/xenos/host/d
  }
 
 +Result<GuestFrame> D3D12Presenter::CaptureGuestFrame() {
++  std::lock_guard lock(capture_mutex_);
 +  constexpr DWORD kTimeoutMs = 1500;
 +  if (pending_capture_) {
 +    if (!pending_capture_->submission.AwaitAllSubmissionsCompletion(kTimeoutMs)) {
@@ -149,10 +150,36 @@ diff --git a/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp b/src/gpu/xenos/host/d
  gpu::Surface::TypeFlags D3D12Presenter::GetSupportedSurfaceTypes() const {
    gpu::Surface::TypeFlags types = 0;
  #if WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP | WINAPI_PARTITION_GAMES)
+@@ -209,6 +318,17 @@ bool D3D12Presenter::DriverRefreshGuestOutput(
+     bool& is_8bpc_out_ref) {
+   REX_ASSERT(frontbuffer_width != 0);
+   REX_ASSERT(frontbuffer_height != 0);
++  // Reclaim a timed-out capture only once its queue has finished. Never stall refresh.
++  {
++    std::unique_lock lock(capture_mutex_, std::try_to_lock);
++    if (lock && pending_capture_) {
++      auto& submission = pending_capture_->submission;
++      if (submission.TrySignalEnqueueing() &&
++          submission.GetCompletedSubmission() >= submission.GetCurrentSubmission() - 1) {
++        pending_capture_.reset();
++      }
++    }
++  }
+   std::pair<UINT64, Microsoft::WRL::ComPtr<ID3D12Resource>>& guest_output_resource_ref =
+       guest_output_resources_[mailbox_index];
+   if (guest_output_resource_ref.second) {
 diff --git a/src/gpu/xenos/host/d3d12/d3d12_presenter.h b/src/gpu/xenos/host/d3d12/d3d12_presenter.h
 --- a/src/gpu/xenos/host/d3d12/d3d12_presenter.h
 +++ b/src/gpu/xenos/host/d3d12/d3d12_presenter.h
-@@ -50,8 +50,7 @@ class D3D12Presenter final : public Presenter {
+@@ -13,6 +13,7 @@
+
+ #include <array>
+ #include <memory>
++#include <mutex>
+ #include <utility>
+
+ #include <rex/math.h>
+@@ -51,8 +52,7 @@ class D3D12Presenter final : public Presenter {
 
   public:
    explicit D3D12Presenter(Key, HostGPULossCallback host_gpu_loss_callback,
@@ -162,7 +189,7 @@ diff --git a/src/gpu/xenos/host/d3d12/d3d12_presenter.h b/src/gpu/xenos/host/d3d
 
    static constexpr DXGI_FORMAT kGuestOutputFormat = DXGI_FORMAT_R10G10B10A2_UNORM;
    static constexpr D3D12_RESOURCE_STATES kGuestOutputInternalState =
-@@ -90,6 +89,7 @@ class D3D12Presenter final : public Presenter {
+@@ -91,6 +91,7 @@ class D3D12Presenter final : public Presenter {
    }
 
    ~D3D12Presenter();
@@ -170,11 +197,12 @@ diff --git a/src/gpu/xenos/host/d3d12/d3d12_presenter.h b/src/gpu/xenos/host/d3d
 
    const D3D12Provider& GetProvider() const { return provider_; }
 
-@@ -113,6 +113,9 @@ class D3D12Presenter final : public Presenter {
+@@ -114,6 +115,10 @@ class D3D12Presenter final : public Presenter {
    PaintResult DriverPaintAndPresent(bool execute_ui_drawers) override;
 
   private:
 +  struct GuestOutputCapture;
++  std::mutex capture_mutex_;
 +  std::unique_ptr<GuestOutputCapture> pending_capture_;
 +
    struct GuestOutputPaintRectangleConstants {
@@ -228,7 +256,7 @@ diff --git a/src/gpu/xenos/host/presenter.cpp b/src/gpu/xenos/host/presenter.cpp
  #include <utility>
 
  #include <rex/assert.h>
-@@ -363,11 +364,17 @@ bool Presenter::InitializeCommonSurfaceIndependent() {
+@@ -367,11 +368,17 @@ bool Presenter::InitializeCommonSurfaceIndependent() {
    return true;
  }
 
@@ -246,7 +274,7 @@ diff --git a/src/gpu/xenos/host/presenter.cpp b/src/gpu/xenos/host/presenter.cpp
      *paint_config_out = guest_output_paint_config_;
    }
 
-@@ -774,6 +781,7 @@ void Presenter::WaitForUITickFromUIThread() {
+@@ -781,6 +788,7 @@ void Presenter::WaitForUITickFromUIThread() {
    }
    std::unique_lock<std::mutex> dxgi_ui_tick_lock(dxgi_ui_tick_mutex_);
    u64 last_vblank_before_wait = dxgi_ui_tick_last_vblank_;
@@ -254,7 +282,7 @@ diff --git a/src/gpu/xenos/host/presenter.cpp b/src/gpu/xenos/host/presenter.cpp
    while (true) {
      if (dxgi_ui_tick_force_requested_) {
        dxgi_ui_tick_force_requested_ = false;
-@@ -787,7 +795,11 @@ void Presenter::WaitForUITickFromUIThread() {
+@@ -794,7 +802,11 @@ void Presenter::WaitForUITickFromUIThread() {
            std::min(last_vblank_before_wait + static_cast<u64>(1), dxgi_ui_tick_last_vblank_);
        return;
      }
@@ -267,7 +295,7 @@ diff --git a/src/gpu/xenos/host/presenter.cpp b/src/gpu/xenos/host/presenter.cpp
    }
  #endif  // REX_PLATFORM_WIN32
  }
-@@ -796,6 +808,7 @@ void Presenter::ForceUIThreadPaintTick() {
+@@ -803,6 +815,7 @@ void Presenter::ForceUIThreadPaintTick() {
  #if REX_PLATFORM_WIN32
    std::scoped_lock<std::mutex> dxgi_ui_tick_lock(dxgi_ui_tick_mutex_);
    dxgi_ui_tick_force_requested_ = true;
@@ -369,13 +397,14 @@ diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp b/src/gpu/xenos/host
  VulkanPresenter::~VulkanPresenter() {
 +  pending_capture_.reset();
    paint_context_.DestroySwapchainAndVulkanSurface();
-
-   ui_submission_tracker_.Shutdown();
-@@ -141,6 +177,134 @@ VulkanPresenter::~VulkanPresenter() {
+ #ifdef REXGLUE_ENABLE_PROFILING
+   profile_zones_.Shutdown();
+@@ -144,6 +180,135 @@ VulkanPresenter::~VulkanPresenter() {
                                  guest_output_paint_image_descriptor_set_layout_);
  }
 
 +Result<GuestFrame> VulkanPresenter::CaptureGuestFrame() {
++  std::lock_guard lock(capture_mutex_);
 +  const auto& funcs = vulkan_device_->GetFunctions();
 +  const auto device = vulkan_device_->GetDevice();
 +  constexpr u64 kTimeoutNs = 1'500'000'000;
@@ -506,10 +535,37 @@ diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp b/src/gpu/xenos/host
  gpu::Surface::TypeFlags VulkanPresenter::GetSurfaceTypesSupportedByInstance(
      const VulkanInstance::Extensions& instance_extensions) {
    if (!instance_extensions.ext_KHR_surface) {
+@@ -555,6 +720,18 @@ bool VulkanPresenter::DriverRefreshGuestOutput(
+     rex::MoveOnlyFunction<bool(GuestOutputRefreshContext& context)> refresher, bool& is_8bpc_out) {
+   REX_ASSERT(frontbuffer_width != 0);
+   REX_ASSERT(frontbuffer_height != 0);
++  // Reclaim a timed-out capture only once its queue has finished. Never stall refresh.
++  {
++    std::unique_lock lock(capture_mutex_, std::try_to_lock);
++    if (lock && pending_capture_) {
++      const auto status = vulkan_device_->GetFunctions().vkGetFenceStatus(
++          vulkan_device_->GetDevice(), pending_capture_->fence);
++      if (status == VK_SUCCESS || status == VK_ERROR_DEVICE_LOST) {
++        pending_capture_->submitted = false;
++        pending_capture_.reset();
++      }
++    }
++  }
+   VkExtent2D max_framebuffer_extent =
+       objects::GetMax2DFramebufferExtent(vulkan_device_->GetProperties());
+   if (frontbuffer_width > max_framebuffer_extent.width ||
 diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.h b/src/gpu/xenos/host/vulkan/vulkan_presenter.h
 --- a/src/gpu/xenos/host/vulkan/vulkan_presenter.h
 +++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.h
-@@ -67,17 +67,7 @@ class VulkanPresenter final : public Presenter {
+@@ -16,6 +16,7 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <memory>
++#include <mutex>
+ #include <utility>
+ #include <vector>
+
+@@ -68,17 +69,7 @@ class VulkanPresenter final : public Presenter {
   public:
    explicit VulkanPresenter(Key, HostGPULossCallback host_gpu_loss_callback,
                             const XenosGraphicsDriverBase& driver, const VulkanSettings& settings,
@@ -528,7 +584,7 @@ diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.h b/src/gpu/xenos/host/v
 
    /** Maximum number of guest output image versions alive at once. */
    static constexpr size_t kMaxActiveGuestOutputImageVersions = kGuestOutputMailboxSize;
-@@ -136,6 +126,7 @@ class VulkanPresenter final : public Presenter {
+@@ -137,6 +128,7 @@ class VulkanPresenter final : public Presenter {
     * presentation semaphores.
     */
    ~VulkanPresenter();
@@ -536,11 +592,12 @@ diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.h b/src/gpu/xenos/host/v
 
    const VulkanDevice* GetVulkanDevice() const { return vulkan_device_; }
 
-@@ -427,5 +418,8 @@ class VulkanPresenter final : public Presenter {
+@@ -428,5 +420,9 @@ class VulkanPresenter final : public Presenter {
 
    /** Increases whenever a new guest output image is initialized, as a reused handle may differ. */
    u64 guest_output_image_next_version_ = 0;
 +  struct GuestOutputCapture;
++  std::mutex capture_mutex_;
 +  std::unique_ptr<GuestOutputCapture> pending_capture_;
 +
    std::array<GuestOutputImageInstance, kGuestOutputMailboxSize> guest_output_images_;

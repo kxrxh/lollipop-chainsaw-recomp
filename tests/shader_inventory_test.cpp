@@ -150,7 +150,8 @@ int main(int argc, char** argv) try {
   const auto root = std::filesystem::path(argv[1]) /
                     std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
   check(std::filesystem::create_directories(root), "Create an isolated shader fixture");
-  const std::string header = "lollipop-pipelines-v1 d3d12-rov 20261208\n";
+  const std::string header = "lollipop-pipelines-v1 d3d12-rov 20261222\n";
+  const std::string legacy_header = "lollipop-pipelines-v1 d3d12-rov 20261208\n";
   {
     auto pixel = raw;
     be32(pixel, 0, 0x102a1100);
@@ -204,11 +205,11 @@ int main(int argc, char** argv) try {
         le64(d, 3);
         le64(d, rex::HashXXH3(std::span(shader).last(12)));
         le64(d, rov | (position << 32) | 3);
-        d.resize(64);
+        d.resize(68);
         d[40] = 8;
         return d;
       };
-      constexpr uint64_t rov = 0x8044400000000000ull; // 1x MSAA, RGBA8, no depth or blending.
+      constexpr uint64_t rov = 0x2011400000000000ull; // 1x MSAA, RGBA8, no depth or blending.
       const auto observed = pipeline_record(record(pixel, 15, rov));
       const auto generic = pipeline_record(record(pixel, 15, 0));
       const auto expected = record(sibling, 5, rov);
@@ -246,6 +247,71 @@ int main(int argc, char** argv) try {
         const auto bytes = read_bytes(output);
         return std::string(bytes.begin(), bytes.end());
       };
+      {
+        auto legacy = record(pixel, 15, 0x8044400000000000ull);
+        legacy.resize(64);
+        legacy[40] = 0x34;
+        legacy[41] = 7;
+        auto converted = record(pixel, 15, rov);
+        converted[40] = 0x34;
+        converted[41] = 14;
+        auto predicted_sibling = expected;
+        predicted_sibling[40] = 0x34;
+        predicted_sibling[41] = 14;
+        const auto old_text = legacy_header + "# [recorded]\n" + pipeline_record(legacy) + '\n';
+        const auto new_text = header + "# [recorded]\n" + pipeline_record(converted) + '\n';
+        std::ofstream(input, std::ios::binary) << old_text;
+        lollipop::predict_shader_inventory(root / "prediction", input, output, report);
+        const auto migrated = read_bytes(output);
+        check(std::string(migrated.begin(), migrated.end()) ==
+                  new_text + "# [inferred]\n" + pipeline_record(predicted_sibling) + '\n',
+              "Upgrade bundled ROV state and fixed-function bits before appending predictions");
+        rejects([&] { prepare(header + pipeline_record(legacy)); });
+        rejects([&] { prepare(legacy_header + pipeline_record(converted)); });
+        auto invalid = legacy;
+        invalid[30] |= 1;
+        rejects([&] { prepare(legacy_header + pipeline_record(invalid)); });
+        auto rectangle = legacy;
+        rectangle[10] = 9;
+        rectangle[40] = 0x28;
+        rectangle[41] = 4;
+        auto clamped = converted;
+        clamped[40] = 0x28;
+        clamped[41] = 0;
+        std::ofstream(input, std::ios::binary) << legacy_header << pipeline_record(rectangle);
+        lollipop::predict_shader_inventory(root / "prediction", input, output, report);
+        const auto rectangles = read_bytes(output);
+        check(std::string(rectangles.begin(), rectangles.end())
+                  .starts_with(header + pipeline_record(clamped) + '\n'),
+              "Use 0.16 depth clamping and clear user clip planes for rectangle lists");
+        const auto upgrade = root / "migrated-cache";
+        const auto file = upgrade / "shaders/shareable/565707D0.rov.d3d12.xpso";
+        for (bool exact_vertex : {false, true})
+          for (bool exact_texture : {false, true}) {
+            lollipop::prepare_shader_inventory(
+                root / "prediction", upgrade, old_text, [](auto, auto, auto) {}, {}, true,
+                exact_vertex, exact_texture);
+            const auto data = read_bytes(file);
+            const auto version = 0x404c2444u | (exact_vertex ? 0u : 0x80000000u) |
+                                 (exact_texture ? 0u : 0x10000000u);
+            std::vector<uint8_t> prefix{'X', 'E', 'P', 'S', 'D', 'X', 'R', 'O'};
+            append_be32(prefix, {version});
+            check(data.size() == 12 + 2 * 76 &&
+                      std::ranges::equal(std::span(data).first(12), prefix),
+                  "Match D3D12 pipeline layout and the selected accuracy flags");
+            check(std::ranges::equal(std::span(data).subspan(20, 68), converted) ||
+                      std::ranges::equal(std::span(data).subspan(96, 68), converted),
+                  "Replay migrated pipelines with the SDK's current packed layout");
+          }
+        write(upgrade / "shaders/shareable/565707D0.rov.d3d12.observed", {});
+        const auto exported = upgrade / "export.txt";
+        lollipop::collect_shader_inventory(upgrade, exported, "Migration");
+        const auto bytes = read_bytes(exported);
+        check(std::string(bytes.begin(), bytes.end()) ==
+                  header + "# Coverage: Migration\n# [recorded]\n" + pipeline_record(converted) +
+                      '\n',
+              "Export upgraded pipelines with the current header and preserve provenance");
+      }
       prepare(seed);
       const auto log = prepared.parent_path() / "565707D0.rov.d3d12.observed";
       rejects([&] { collect("unpaired.txt"); });
@@ -541,16 +607,16 @@ int main(int argc, char** argv) try {
   rejects([&] { prepare("lollipop-pipelines-v1 d3d12-rov 20261207\n"); });
   rejects([&] { prepare(header + "not-a-pipeline\n"); });
   write(cached_library, library(variant));
-  std::vector<uint8_t> description(64);
+  std::vector<uint8_t> description(68);
   const auto hash = rex::HashXXH3(variant);
   for (unsigned i = 0; i < 8; ++i)
     description[i] = uint8_t(hash >> (i * 8));
-  std::vector<uint8_t> pipelines{'X', 'E', 'P', 'S', 'D', 'X', 'R', 'O', 0x20, 0x26, 0x12, 0x08};
+  std::vector<uint8_t> pipelines{'X', 'E', 'P', 'S', 'D', 'X', 'R', 'O', 0xd0, 0x4c, 0x24, 0x44};
   le64(pipelines, rex::HashXXH3(description));
   pipelines.insert(pipelines.end(), description.begin(), description.end());
   const auto mark_observed = [](std::filesystem::path path, std::span<const uint8_t> records) {
     std::vector<uint8_t> log;
-    for (size_t i = 12; i + 72 <= records.size(); i += 72)
+    for (size_t i = 12; i + 76 <= records.size(); i += 76)
       log.insert(log.end(), records.begin() + i, records.begin() + i + 8);
     write(path.replace_extension(".observed"), log);
   };
@@ -648,7 +714,7 @@ int main(int argc, char** argv) try {
   rejects([&] { prepare(header + "variant 1 2 0 1 1\n"); });
   {
     auto old_cache = pipelines;
-    be32(old_cache, 8, 0x20261207);
+    be32(old_cache, 8, 0x20261208);
     write(cached_pipelines, old_cache);
     prepare(header);
     check(std::ranges::equal(read_bytes(cached_pipelines), std::span(pipelines).first(12)),
@@ -741,7 +807,7 @@ int main(int argc, char** argv) try {
   }
   {
     const auto generated_cache = root / "generated-copy-cache";
-    std::vector<uint8_t> copy_description(64);
+    std::vector<uint8_t> copy_description(68);
     constexpr uint64_t copy_hash = 0x896985ccfaf3c47aull;
     for (unsigned i = 0; i < 8; ++i)
       copy_description[i] = uint8_t(copy_hash >> (i * 8));

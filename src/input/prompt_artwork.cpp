@@ -782,11 +782,11 @@ void install_game_ui_assets(rex::kernel::TitleRuntime& runtime,
   const auto root = cache_root / "ui" / language / voice;
 #endif
   auto cache = root / "gamepad";
-  using namespace rex::platform;
-  static const auto prompt_replacements = RegisterCounter("prompt_replacements").value();
-  static const auto prompt_hash_bytes = RegisterCounter("prompt_hash_bytes").value();
-  static const auto prompt_candidates = RegisterCounter("prompt_candidates").value();
-  static const auto prompt_match_ns = RegisterCounter("prompt_match_ns").value();
+  for (const char* name :
+       {"prompt_replacements", "prompt_hash_bytes", "prompt_candidates", "prompt_match_ns"}) {
+    if (auto counter = rex::platform::RegisterCounter(name); !counter)
+      REXLOG_WARN("{}", counter.error().message);
+  }
   if (lollipop::settings::Query<bool>("mnk_mode")) {
     const auto source = game_root / "AshGame/CookedXbox360/Startup.xxx";
     std::ifstream file(source, std::ios::binary | std::ios::ate);
@@ -813,13 +813,13 @@ void install_game_ui_assets(rex::kernel::TitleRuntime& runtime,
             return select_prompt_artwork(variants, data, keyboard);
           const auto start = std::chrono::steady_clock::now();
           const auto replacement = select_prompt_artwork(variants, data, keyboard);
-          IncrementCounter(prompt_match_ns, std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                                std::chrono::steady_clock::now() - start)
-                                                .count());
-          IncrementCounter(prompt_candidates);
-          IncrementCounter(prompt_hash_bytes, std::min(data.size(), prompt_sample_bytes));
+          REX_PERF_ADD("prompt_match_ns", std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                              std::chrono::steady_clock::now() - start)
+                                              .count());
+          REX_PERF_INC("prompt_candidates");
+          REX_PERF_ADD("prompt_hash_bytes", std::min(data.size(), prompt_sample_bytes));
           if (!replacement.empty())
-            IncrementCounter(prompt_replacements);
+            REX_PERF_INC("prompt_replacements");
           return replacement;
         });
     cache = root / std::to_string(rex::HashXXH3(rendered));

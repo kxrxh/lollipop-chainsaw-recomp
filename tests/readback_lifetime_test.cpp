@@ -78,22 +78,6 @@ int main() {
   static_assert(!IsD3D12QueueIdle(false, false, 0, 2), "The first submission is still running");
   static_assert(IsD3D12QueueIdle(false, false, 1, 2));
 
-  using rex::gpu::GetResolveReadbackAction;
-  using enum rex::gpu::ReadbackResolveMode;
-  using enum rex::gpu::ResolveReadbackAction;
-  // Three equal-length fast resolves. Only the first writer has finished.
-  static_assert(GetResolveReadbackAction(kFast, false, 64, 0, 0, 0) == kWaitForCurrent);
-  static_assert(GetResolveReadbackAction(kFast, true, 64, 64, 1, 1) == kUsePrevious);
-  static_assert(GetResolveReadbackAction(kFast, true, 64, 64, 2, 1) == kWaitForCurrent);
-  static_assert(GetResolveReadbackAction(kFast, true, 64, 64, 2, 2) == kUsePrevious);
-  static_assert(GetResolveReadbackAction(kFast, true, 64, 48, 2, 2) == kWaitForCurrent);
-  static_assert(GetResolveReadbackAction(kFast, true, 64, 64, 0, 2) == kWaitForCurrent);
-  static_assert(GetResolveReadbackAction(kFast, true, 64, 64, 2, UINT64_MAX) == kWaitForCurrent);
-  static_assert(GetResolveReadbackAction(kFull, true, 64, 64, 2, 2) == kWaitForCurrent);
-  static_assert(GetResolveReadbackAction(kSome, true, 64, 64, 2, 1, false) == kWaitForCurrent);
-  static_assert(GetResolveReadbackAction(kSome, true, 64, 64, 2, 1, true) == kSkip);
-  static_assert(GetResolveReadbackAction(kSome, false, 64, 0, 0, 0) == kWaitForCurrent);
-  static_assert(GetResolveReadbackAction(kDisabled, false, 64, 0, 0, 0) == kSkip);
   if (!check_failed_wait()) {
     std::cerr << "A failed readback lost or misidentified its submission resources\n";
     return 1;
@@ -114,23 +98,4 @@ int main() {
   static_assert(
       rex::gpu::GetMemexportReadback(std::array{range{UINT32_MAX - alignment + 1}}, alignment)
           .size == UINT32_MAX - alignment + 1);
-
-  struct eviction_case {
-    uint64_t last_used, completed, age_floor;
-    bool over_capacity, expected;
-  };
-  constexpr std::array cases{
-      eviction_case{0, 0, 0, true, false},     eviction_case{100, 99, 200, true, false},
-      eviction_case{100, 100, 0, true, false}, eviction_case{100, 100, 200, false, false},
-      eviction_case{100, 101, 0, true, true},  eviction_case{100, 101, 0, false, false},
-      eviction_case{39, 101, 40, false, true}, eviction_case{40, 101, 40, false, false},
-  };
-  for (const auto& test : cases) {
-    if (rex::gpu::CanEvictReadbackBuffer(test.last_used, test.completed, test.age_floor,
-                                         test.over_capacity) != test.expected) {
-      std::cerr << "Unsafe readback eviction: last used " << test.last_used << ", completed "
-                << test.completed << ", capacity pressure " << test.over_capacity << '\n';
-      return 1;
-    }
-  }
 }

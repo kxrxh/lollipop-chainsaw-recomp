@@ -22,15 +22,23 @@
 
 namespace lollipop {
 namespace {
-constexpr size_t description_size = 64;
-// MSAA (bits 46-47), depth, target formats and blending (50-63) come from the draw.
-constexpr uint64_t rov_state_mask = (3ull << 46) | (0x3fffull << 50);
+constexpr std::string_view legacy_inventory_header = "lollipop-pipelines-v1 d3d12-rov 20261208";
+constexpr size_t legacy_description_size = 64;
+constexpr size_t description_size = 68;
+using pipeline_description = std::array<uint8_t, description_size>;
+using fixed_state = std::array<uint8_t, description_size - 32>;
+// DXBC 20261222 stores 2-bit alpha, MSAA, depth, formats and blending in bits 45-61.
+constexpr uint64_t rov_state_mask = 0x1ffffull << 45;
 constexpr size_t max_file_size = 512 * 1024 * 1024;
 constexpr std::array<uint8_t, 8> shader_header{'X', 'E', 'S', 'H', 0x20, 0x20, 0x12, 0x19};
 constexpr std::array<uint8_t, 8> vulkan_shader_header{'X', 'E', 'S', 'H', 0x20, 0x26, 0x10, 0x17};
-constexpr std::array<uint8_t, 12> pipeline_header{'X', 'E', 'P',  'S',  'D',  'X',
-                                                  'R', 'O', 0x20, 0x26, 0x12, 0x08};
-using descriptions = std::map<uint64_t, std::array<uint8_t, description_size>>;
+constexpr std::array<uint8_t, 8> pipeline_magic{'X', 'E', 'P', 'S', 'D', 'X', 'R', 'O'};
+// ReXGlue pipeline_storage::CombineVersions adds the two layout versions and marks fast modes.
+constexpr uint32_t pipeline_version = 0x20261222u + 0x20261222u;
+constexpr uint32_t fast_vertex_math = 0x80000000u;
+constexpr uint32_t fast_texture_fetch = 0x10000000u;
+constexpr size_t pipeline_header_size = pipeline_magic.size() + 4;
+using descriptions = std::map<uint64_t, pipeline_description>;
 constexpr uint64_t loading_copy_hash = 0x896985ccfaf3c47aull;
 
 shader_program make_loading_copy_shader() {
@@ -167,14 +175,29 @@ std::vector<uint8_t> serialize_programs(const std::map<uint64_t, shader_program>
   }
   return data;
 }
+std::vector<uint8_t> serialize_pipelines(const descriptions& pipelines, bool exact_vertex_math,
+                                         bool exact_texture_fetch) {
+  const uint32_t version = pipeline_version | (exact_vertex_math ? 0u : fast_vertex_math) |
+                           (exact_texture_fetch ? 0u : fast_texture_fetch);
+  std::vector<uint8_t> data(pipeline_magic.begin(), pipeline_magic.end());
+  data.reserve(pipeline_header_size + pipelines.size() * (description_size + 8));
+  for (unsigned i = 0; i < 4; ++i)
+    data.push_back(uint8_t(version >> (24 - 8 * i)));
+  for (const auto& [hash, description] : pipelines) {
+    append64(data, hash);
+    data.insert(data.end(), description.begin(), description.end());
+  }
+  return data;
+}
 descriptions read_pipelines(std::span<const uint8_t> data) {
   descriptions result;
-  if (data.size() < pipeline_header.size() ||
-      !std::ranges::equal(data.first(pipeline_header.size()), pipeline_header) ||
-      (data.size() - pipeline_header.size()) % (description_size + 8))
+  // Accuracy changes the generated code, but the recorded draw keys are portable across modes.
+  if (data.size() < pipeline_header_size ||
+      !std::ranges::equal(data.first(pipeline_magic.size()), pipeline_magic) ||
+      (be32(data, 8) & ~(fast_vertex_math | fast_texture_fetch)) != pipeline_version ||
+      (data.size() - pipeline_header_size) % (description_size + 8))
     throw std::runtime_error("Unsupported or incomplete D3D12 ROV pipeline cache");
-  for (size_t offset = pipeline_header.size(); offset < data.size();
-       offset += description_size + 8) {
+  for (size_t offset = pipeline_header_size; offset < data.size(); offset += description_size + 8) {
     const auto description = data.subspan(offset + 8, description_size);
     const auto hash = rex::HashXXH3(description);
     if (hash != le64(data, offset))
@@ -183,7 +206,7 @@ descriptions read_pipelines(std::span<const uint8_t> data) {
   }
   return result;
 }
-std::string encode_description(const std::array<uint8_t, description_size>& description) {
+std::string encode_description(const pipeline_description& description) {
   constexpr char hex[] = "0123456789abcdef";
   std::string line;
   line.reserve(description_size * 2 + 1);
@@ -199,12 +222,43 @@ bool generic_pipeline(std::span<const uint8_t> description) {
   return le64(description, 16) && !(le64(description, 24) & rov_state_mask);
 }
 
+void upgrade_legacy_description(pipeline_description& d) {
+  // The ROV fields above MSAA moved down two bits when RTV flags moved to a separate view.
+  // Leave the new alpha, flat interpolation and provoking-vertex flags clear.
+  const auto pixel = le64(d, 24);
+  if (pixel & ((1ull << 45) | (3ull << 48)))
+    throw std::runtime_error("Unsupported legacy ROV shader modification");
+  d[30] = uint8_t(pixel >> 50);
+  d[31] = uint8_t(pixel >> 58);
+  // Insert provoking_vertex_last at bit 6 of the first packed rasterizer word.
+  auto raster = le32(d, 40);
+  // ReXGlue 0.16 clamps rectangle-list depth and ignores user clip planes for these draws.
+  if (((raster >> 4) & 3) == 2) {
+    raster &= ~(1u << 10);
+    d[10] &= 0xf0;
+  }
+  const auto shifted = (raster & 0x3f) | ((raster & 0x07ffffc0) << 1);
+  for (unsigned i = 0; i < 4; ++i)
+    d[40 + i] = uint8_t(shifted >> (8 * i));
+  // Older descriptions used the front masks for both faces. The new pair takes a packed u32.
+  std::ranges::copy_backward(std::span(d).subspan<48, 16>(), d.end());
+  d[48] = uint8_t(raster >> 19);
+  d[49] = d[44];
+  d[50] = d[51] = 0;
+}
+
 descriptions parse_inventory(std::string_view text, std::set<uint64_t>* inferred = nullptr,
-                             std::set<uint64_t>* recorded = nullptr) {
+                             std::set<uint64_t>* recorded = nullptr,
+                             std::string* normalized = nullptr) {
   std::istringstream file{std::string(text)};
   std::string line;
-  if (!read_line(file, line) || line != pipeline_inventory_header)
+  if (!read_line(file, line) ||
+      (line != pipeline_inventory_header && line != legacy_inventory_header))
     throw std::runtime_error("Unsupported pipeline inventory");
+  const bool legacy = line == legacy_inventory_header;
+  const auto size = legacy ? legacy_description_size : description_size;
+  if (normalized)
+    *normalized = std::string(pipeline_inventory_header) + '\n';
   descriptions result;
   bool guessing = false;
   bool recording = false;
@@ -220,12 +274,15 @@ descriptions parse_inventory(std::string_view text, std::set<uint64_t>* inferred
       recording = line == "# [recorded]";
     }
     if (line.empty() || line.starts_with('#') || line.starts_with("variant ") ||
-        line.starts_with("executable "))
+        line.starts_with("executable ")) {
+      if (normalized)
+        *normalized += line + '\n';
       continue;
-    if (line.size() != description_size * 2)
+    }
+    if (line.size() != size * 2)
       throw std::runtime_error("Invalid pipeline inventory record");
-    std::array<uint8_t, description_size> description{};
-    for (size_t i = 0; i < description.size(); ++i) {
+    pipeline_description description{};
+    for (size_t i = 0; i < size; ++i) {
       unsigned value = 0;
       const char* begin = line.data() + i * 2;
       const auto [end, error] = std::from_chars(begin, begin + 2, value, 16);
@@ -233,6 +290,10 @@ descriptions parse_inventory(std::string_view text, std::set<uint64_t>* inferred
         throw std::runtime_error("Invalid pipeline inventory encoding");
       description[i] = uint8_t(value);
     }
+    if (legacy)
+      upgrade_legacy_description(description);
+    if (normalized)
+      *normalized += encode_description(description);
     const auto hash = rex::HashXXH3(description);
     if (recorded && recording)
       recorded->insert(hash);
@@ -490,10 +551,10 @@ prediction predict(std::span<const std::filesystem::path> files, const descripti
     const auto it = origins.find(hash);
     return it == origins.end() ? hash : it->second;
   };
-  using state = std::pair<uint64_t, std::array<uint8_t, 32>>;
+  using state = std::pair<uint64_t, fixed_state>;
   using pass = std::tuple<std::string, std::string, std::string>;
   using key = std::tuple<uint64_t, uint64_t, std::string, std::string, std::string>;
-  std::map<std::pair<uint64_t, uint64_t>, std::vector<std::array<uint8_t, 64>>> observed;
+  std::map<std::pair<uint64_t, uint64_t>, std::vector<pipeline_description>> observed;
   std::map<uint64_t, std::map<std::vector<uint8_t>, size_t>> layouts;
   std::map<uint64_t, std::set<uint64_t>> bound_vertices;
   std::set<uint64_t> known_vertices, known_pixels;
@@ -549,15 +610,15 @@ prediction predict(std::span<const std::filesystem::path> files, const descripti
               le64(d, 8) != (pixel.pixel_modification & 65535) ||
               link_shader_interfaces(vertex, *programs.at(le64(d, 0)), pixel).hash != le64(d, 0))
             continue;
-          std::array<uint8_t, 32> fixed;
-          std::ranges::copy(std::span(d).last<32>(), fixed.begin());
+          fixed_state fixed;
+          std::ranges::copy(std::span(d).subspan<32>(), fixed.begin());
           states[{v.type, family, group.factory}].emplace(modification & rov_state_mask, fixed);
           seeds[k].insert(p.hash);
           declarations[k].insert(le64(d, 0));
         }
       }
     }
-  std::map<std::array<uint8_t, 64>, double> candidates;
+  std::map<pipeline_description, double> candidates;
   prediction result;
   std::set<std::pair<key, uint64_t>> visited;
   size_t relationships = 0;
@@ -612,7 +673,7 @@ prediction predict(std::span<const std::filesystem::path> files, const descripti
             append64(encoded, p.hash);
             append64(encoded, pixel.pixel_modification | rov);
             encoded.insert(encoded.end(), fixed.begin(), fixed.end());
-            std::array<uint8_t, 64> description;
+            pipeline_description description;
             std::ranges::copy(encoded, description.begin());
             if (known.contains(rex::HashXXH3(description)))
               continue;
@@ -626,8 +687,7 @@ prediction predict(std::span<const std::filesystem::path> files, const descripti
       }
     }
   }
-  std::vector<std::pair<std::array<uint8_t, 64>, double>> ranked(candidates.begin(),
-                                                                 candidates.end());
+  std::vector<std::pair<pipeline_description, double>> ranked(candidates.begin(), candidates.end());
   std::ranges::sort(ranked, [&](const auto& a, const auto& b) {
     return std::tuple(known_pixels.contains(le64(a.first, 16)), a.second, a.first) <
            std::tuple(known_pixels.contains(le64(b.first, 16)), b.second, b.first);
@@ -741,7 +801,8 @@ std::vector<shader_program> read_shader_library(std::span<const uint8_t> data) {
 uint32_t prepare_shader_inventory(const std::filesystem::path& game,
                                   const std::filesystem::path& cache, std::string_view inventory,
                                   const shader_progress& progress,
-                                  std::span<const uint8_t> executable, bool d3d12_pipelines) {
+                                  std::span<const uint8_t> executable, bool d3d12_pipelines,
+                                  bool exact_vertex_math, bool exact_texture_fetch) {
   const auto directory = cache / "shaders/shareable";
   const auto library = cache / "shaders/disc-library.xsh";
   const auto identity = cache / "shaders/disc-library.id";
@@ -843,7 +904,7 @@ uint32_t prepare_shader_inventory(const std::filesystem::path& game,
     }
   }
   const auto predicted_stamp =
-      stamp + ":3:" +
+      stamp + ":4:" +
       std::to_string(
           rex::HashXXH3({reinterpret_cast<const uint8_t*>(inventory.data()), inventory.size()}));
   prediction predicted;
@@ -877,12 +938,8 @@ uint32_t prepare_shader_inventory(const std::filesystem::path& game,
     std::ostringstream report;
     predicted = predict(files, pipelines, origins, programs, progress, report);
     publish_file(predicted_library, serialize_programs(predicted.programs));
-    std::vector<uint8_t> data(pipeline_header.begin(), pipeline_header.end());
-    for (const auto& [hash, description] : predicted.pipelines) {
-      append64(data, hash);
-      data.insert(data.end(), description.begin(), description.end());
-    }
-    publish_file(predicted_pipelines, data);
+    publish_file(predicted_pipelines,
+                 serialize_pipelines(predicted.pipelines, exact_vertex_math, exact_texture_fetch));
     const auto text = report.str();
     publish_file(cache / "shaders/automatic-report.txt",
                  {reinterpret_cast<const uint8_t*>(text.data()), text.size()});
@@ -905,19 +962,12 @@ uint32_t prepare_shader_inventory(const std::filesystem::path& game,
   if (std::filesystem::is_regular_file(pipeline_file)) {
     const auto draws = observed_draws(pipeline_file, false);
     std::set<uint64_t> old_guesses;
-    bool have_history = false;
     if (std::filesystem::is_regular_file(bundled)) {
       try {
         bundled_pipelines(bundled, old_guesses);
-        have_history = true;
       } catch (const std::runtime_error&) {
         progress("Rebuilding bundled pipeline history", 0, 0);
       }
-    }
-    if (!have_history) {
-      // The first 0.15 inventory predated seed tracking. Only these three inferred
-      // PSOs were superseded by recorded modes before the first tracked inventory.
-      old_guesses = {0xa46d064e139b11a5ull, 0x1ff166c7472eaac2ull, 0xdf432453b6975643ull};
     }
     try {
       auto cached = read_pipelines(read_file(pipeline_file));
@@ -936,12 +986,8 @@ uint32_t prepare_shader_inventory(const std::filesystem::path& game,
   // pipelines can match a draw, while vertex-only draws have no ROV state.
   std::erase_if(pipelines, [](const auto& entry) { return generic_pipeline(entry.second); });
   publish_file(runtime_library, serialize_programs(programs));
-  std::vector<uint8_t> data(pipeline_header.begin(), pipeline_header.end());
-  for (const auto& [hash, description] : pipelines) {
-    append64(data, hash);
-    data.insert(data.end(), description.begin(), description.end());
-  }
-  publish_file(pipeline_file, data);
+  publish_file(pipeline_file,
+               serialize_pipelines(pipelines, exact_vertex_math, exact_texture_fetch));
   publish_file(bundled, {reinterpret_cast<const uint8_t*>(inventory.data()), inventory.size()});
   progress("Game shader inventory ready", uint32_t(programs.size()), uint32_t(programs.size()));
   return uint32_t(programs.size());
@@ -1051,10 +1097,10 @@ void discover_shader_pipelines(const std::filesystem::path& inventory,
   // The ROV record stores two shader hash/modification pairs followed by fixed-function state.
   using shader_key = std::pair<uint64_t, uint64_t>;
   std::set<shader_key> vertices, pixels;
-  std::set<std::array<uint8_t, 32>> states;
-  const auto state_key = [](const std::array<uint8_t, description_size>& description) {
-    std::array<uint8_t, 32> state;
-    std::ranges::copy(std::span(description).last<32>(), state.begin());
+  std::set<fixed_state> states;
+  const auto state_key = [](const pipeline_description& description) {
+    fixed_state state;
+    std::ranges::copy(std::span(description).subspan<32>(), state.begin());
     return state;
   };
   for (const auto& [hash, d] : known) {
@@ -1086,8 +1132,9 @@ void predict_shader_inventory(const std::filesystem::path& game,
                               const std::filesystem::path& output, std::ostream& report,
                               bool all_candidates) {
   const auto bytes = read_file(inventory);
-  std::string text(bytes.begin(), bytes.end());
-  const auto known = parse_inventory(text);
+  std::string text;
+  const auto known =
+      parse_inventory(std::string(bytes.begin(), bytes.end()), nullptr, nullptr, &text);
   const auto files = shader_files(game);
   std::map<uint64_t, shader_program> disc;
   for (const auto& path : files)
@@ -1096,8 +1143,6 @@ void predict_shader_inventory(const std::filesystem::path& game,
   const auto origins = apply_variants(text, available);
   auto predicted =
       predict(files, known, origins, available, [](auto, auto, auto) {}, report, all_candidates);
-  if (!text.ends_with('\n'))
-    text += '\n';
   text += "# [inferred]\n";
   for (const auto& [hash, program] : predicted.programs)
     if (!available.contains(hash))

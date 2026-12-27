@@ -133,7 +133,7 @@ diff --git a/src/gpu/graphics_module.cpp b/src/gpu/graphics_module.cpp
 diff --git a/src/gpu/graphics_state.h b/src/gpu/graphics_state.h
 --- a/src/gpu/graphics_state.h
 +++ b/src/gpu/graphics_state.h
-@@ -56,6 +56,7 @@ struct GraphicsSystem::State {
+@@ -58,6 +58,7 @@ struct GraphicsSystem::State {
 
    std::mutex hook_mutex;
    MoveOnlyFunction<void(IOverlayRenderer&)> overlay_hook;
@@ -153,7 +153,7 @@ diff --git a/src/gpu/graphics_system.cpp b/src/gpu/graphics_system.cpp
 
  #include <rex/logging/log_category.h>
  #include <rex/platform.h>
-@@ -14,10 +16,101 @@ namespace rex::gpu {
+@@ -14,10 +16,105 @@ namespace rex::gpu {
 
  namespace {
 
@@ -234,6 +234,10 @@ diff --git a/src/gpu/graphics_system.cpp b/src/gpu/graphics_system.cpp
 +      callback ? std::make_shared<const ShaderPrecompileCallback>(std::move(callback)) : nullptr);
 +}
 +
++bool GraphicsSystem::UsesROV() {
++  return state_->xenos && state_->xenos->UsesROV();
++}
++
 +Result<void> GraphicsSystem::PrepareShaderStorage() {
 +  if (!state_->xenos) {
 +    return Err(ErrorCategory::kRuntime, "Shader preparation needs an attached Xenos driver");
@@ -255,7 +259,7 @@ diff --git a/src/gpu/graphics_system.cpp b/src/gpu/graphics_system.cpp
  rex::gpu::GraphicsSettings::GraphicsSettings() : SettingOwner("gpu") {}
 
  GraphicsSystem::GraphicsSystem() : state_(std::make_unique<State>(*this)) {}
-@@ -161,6 +254,9 @@ Result<void> GraphicsSystem::AttachTitle(const TitleInfo& info, IPhysicalMemory&
+@@ -161,6 +258,9 @@ Result<void> GraphicsSystem::AttachTitle(const TitleInfo& info, IPhysicalMemory&
      state_->memory = &memory;
      return {};
    }
@@ -265,7 +269,7 @@ diff --git a/src/gpu/graphics_system.cpp b/src/gpu/graphics_system.cpp
    return state_->driver->AttachTitle(info, memory, watch, interrupts);
  }
 
-@@ -172,9 +268,11 @@ void GraphicsSystem::DetachTitle() {
+@@ -172,9 +272,11 @@ void GraphicsSystem::DetachTitle() {
    }
  }
 
@@ -281,18 +285,19 @@ diff --git a/src/gpu/graphics_system.cpp b/src/gpu/graphics_system.cpp
 diff --git a/src/gpu/graphics_system.h b/src/gpu/graphics_system.h
 --- a/src/gpu/graphics_system.h
 +++ b/src/gpu/graphics_system.h
-@@ -38,6 +38,10 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsC
+@@ -38,6 +38,11 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsC
    std::string GetDriverName() const override;
    void ReportFrame() override;
    rex::gpu::FrameStats GetFrameStats() const override;
 +  void SetShaderPrecompile(bool blocking, ShaderPrecompileCallback callback) override;
 +  [[nodiscard]] Result<void> PrepareShaderStorage() override;
++  [[nodiscard]] bool UsesROV() override;
 +  [[nodiscard]] Result<GuestFrame> CaptureGuestFrame() override;
 +  bool GetAppliedDither() const override;
 
    [[nodiscard]] Result<void> AttachTitle(const TitleInfo& info, IPhysicalMemory& memory,
                                           IPhysicalWriteWatch& watch,
-@@ -65,13 +69,15 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsC
+@@ -66,13 +71,15 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsC
     *
     * @param hook Called on the present thread between BeginPresent and EndPresent.
     */
@@ -335,48 +340,10 @@ diff --git a/src/gpu/xenos/d3d12/d3d12_xenos_graphics_driver.h b/src/gpu/xenos/d
    void CreateProvider(bool with_presentation) override;
    std::unique_ptr<CommandProcessor> CreateCommandProcessor() override;
 
-diff --git a/src/gpu/xenos/d3d12/texture_cache.cpp b/src/gpu/xenos/d3d12/texture_cache.cpp
---- a/src/gpu/xenos/d3d12/texture_cache.cpp
-+++ b/src/gpu/xenos/d3d12/texture_cache.cpp
-@@ -1781,6 +1781,22 @@ bool D3D12TextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
-                                             host_block_height);
-       source_box.back = source_box.front + std::max(depth >> level, static_cast<u32>(1));
-       source_box_ptr = &source_box;
-+    } else if (level && (texture_resolution_scale_x > 1 || texture_resolution_scale_y > 1)) {
-+      // Small scaled mip footprints may exceed the destination's rounded-down mip.
-+      const auto& footprint = location_source.PlacedFootprint.Footprint;
-+      source_box = {};
-+      source_box.right = std::min(
-+          footprint.Width,
-+          rex::RoundUpPow2(std::max((width * texture_resolution_scale_x) >> level, uint32_t(1)),
-+                           host_block_width));
-+      source_box.bottom = std::min(
-+          footprint.Height,
-+          rex::RoundUpPow2(std::max((height * texture_resolution_scale_y) >> level, uint32_t(1)),
-+                           host_block_height));
-+      source_box.back = footprint.Depth;
-+      REX_ASSERT(source_box.right && source_box.right <= footprint.Width);
-+      REX_ASSERT(source_box.bottom && source_box.bottom <= footprint.Height);
-+      source_box_ptr = &source_box;
-     } else {
-       source_box_ptr = nullptr;
-     }
-@@ -1857,6 +1873,11 @@ ID3D12Resource* D3D12TextureCache::D3D12Texture::GetOrCreate3DAs2DResource(
-   desc.Alignment = 0;
-   desc.Width = GetKey().GetWidth();
-   desc.Height = GetKey().GetHeight();
-+  // This wrapper is loaded with the same scale as its source texture.
-+  if (GetKey().scaled_resolve) {
-+    desc.Width *= d3d12_cache.GetDrawResolutionScaleX();
-+    desc.Height *= d3d12_cache.GetDrawResolutionScaleY();
-+  }
-   desc.DepthOrArraySize = 1;
-   desc.MipLevels = 1;
-   desc.Format = d3d12_cache.GetDXGIResourceFormat(GetKey());
 diff --git a/src/gpu/xenos/pipeline/texture/cache.cpp b/src/gpu/xenos/pipeline/texture/cache.cpp
 --- a/src/gpu/xenos/pipeline/texture/cache.cpp
 +++ b/src/gpu/xenos/pipeline/texture/cache.cpp
-@@ -25,6 +25,7 @@
+@@ -28,6 +28,7 @@
  #include <rex/logging/log_category.h>
  #include <rex/math.h>
  #include <rex/bit.h>
@@ -384,7 +351,7 @@ diff --git a/src/gpu/xenos/pipeline/texture/cache.cpp b/src/gpu/xenos/pipeline/t
 
  namespace rex::gpu {
 
-@@ -118,6 +119,7 @@ void TextureCache::CompletedSubmissionUpdated(u64 completed_submission_index) {
+@@ -372,6 +373,7 @@ void TextureCache::CompletedSubmissionUpdated(u64 completed_submission_index) {
      if (found_texture_it != textures_.end()) {
        REX_ASSERT(found_texture_it->second.get() == texture);
        textures_.erase(found_texture_it);
@@ -392,8 +359,8 @@ diff --git a/src/gpu/xenos/pipeline/texture/cache.cpp b/src/gpu/xenos/pipeline/t
      }
    }
    if (destroyed_any) {
-@@ -267,6 +269,32 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_l
- void TextureCache::RequestTextures(u32 used_texture_mask) {
+@@ -520,6 +522,32 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_l
+ void TextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask) {
    const auto& regs = GetRegisterFile();
 
 +  // Check resident UI textures too: changing the input device must refresh a cached binding.
@@ -425,7 +392,7 @@ diff --git a/src/gpu/xenos/pipeline/texture/cache.cpp b/src/gpu/xenos/pipeline/t
    if (texture_became_outdated_.exchange(false, std::memory_order_acquire)) {
      REX_PERF_INC("texture_binding_resets");
      texture_bindings_outdated_check_ = UINT32_MAX;
-@@ -888,6 +916,8 @@ bool TextureCache::IsTextureBindingOutdated(const TextureBinding& binding) const
+@@ -1396,6 +1424,8 @@ bool TextureCache::IsTextureBindingOutdated(const TextureBinding& binding) const
 
  void TextureCache::UpdateTexturesTotalHostMemoryUsage(u64 add, u64 subtract) {
    textures_total_host_memory_usage_ = textures_total_host_memory_usage_ - subtract + add;
@@ -437,7 +404,25 @@ diff --git a/src/gpu/xenos/pipeline/texture/cache.cpp b/src/gpu/xenos/pipeline/t
 diff --git a/src/gpu/xenos/xenos_graphics_driver_base.cpp b/src/gpu/xenos/xenos_graphics_driver_base.cpp
 --- a/src/gpu/xenos/xenos_graphics_driver_base.cpp
 +++ b/src/gpu/xenos/xenos_graphics_driver_base.cpp
-@@ -151,7 +151,9 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
+@@ -142,6 +142,12 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
+   if (settings_ == nullptr) {
+     return Err(ErrorCategory::kRuntime, "AttachTitle needs Initialize first");
+   }
++  bool attached = false;
++  ScopeGuard rollback([&] {
++    if (!attached) {
++      DetachTitle();
++    }
++  });
+   title_info_ = info;
+   physical_memory_ = &memory;
+   write_watch_ = &watch;
+@@ -152,11 +158,13 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
+   }
+
+   command_processor_ = CreateCommandProcessor();
+-  if (!command_processor_->Initialize()) {
++  if (!command_processor_ || !command_processor_->Initialize()) {
      REXGPU_ERROR("Unable to initialize command processor");
      return Err(ErrorCategory::kRuntime, "Unable to initialize command processor");
    }
@@ -448,7 +433,13 @@ diff --git a/src/gpu/xenos/xenos_graphics_driver_base.cpp b/src/gpu/xenos/xenos_
 
    vsync_worker_running_ = true;
    auto thread = guest_interrupts_->StartHostThread("GPU VSync", [this](const std::stop_token&) {
-@@ -190,14 +192,37 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
+@@ -189,20 +197,51 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
+     }
+   });
+   if (!thread) {
+-    vsync_worker_running_ = false;
+     return Err(ErrorCategory::kRuntime,
+                std::format("Unable to start the vsync thread, {}", thread.error().message));
    }
    vsync_worker_thread_ = std::move(*thread);
 
@@ -461,9 +452,18 @@ diff --git a/src/gpu/xenos/xenos_graphics_driver_base.cpp b/src/gpu/xenos/xenos_
 +    }
    }
 
++  attached = true;
    return Ok();
  }
 
++bool XenosGraphicsDriverBase::UsesROV() {
++  bool active = false;
++  if (command_processor_) {
++    command_processor_->CallInThreadAndWait([&] { active = command_processor_->UsesROV(); });
++  }
++  return active;
++}
++
 +Result<void> XenosGraphicsDriverBase::PrepareShaderStorage() {
 +  const std::filesystem::path cache_root = REX_PATHS().cache_root.Get();
 +  if (!command_processor_ || !store_shaders.Get() || cache_root.empty()) {
@@ -488,7 +488,15 @@ diff --git a/src/gpu/xenos/xenos_graphics_driver_base.cpp b/src/gpu/xenos/xenos_
    vsync_worker_running_ = false;
    vsync_worker_thread_ = ScopeGuard();
 
-@@ -227,6 +252,7 @@ void XenosGraphicsDriverBase::OnHostGPULossFromAnyThread([[maybe_unused]] bool i
+@@ -210,6 +249,7 @@ void XenosGraphicsDriverBase::DetachTitle() {
+     command_processor_->Shutdown();
+     command_processor_.reset();
+   }
++  title_info_ = {};
+   shader_storage_opened_ = false;
+   physical_memory_ = nullptr;
+   write_watch_ = nullptr;
+@@ -232,6 +272,7 @@ void XenosGraphicsDriverBase::OnHostGPULossFromAnyThread([[maybe_unused]] bool i
    if (host_gpu_loss_reported_.test_and_set(std::memory_order_relaxed)) {
      return;
    }
@@ -496,10 +504,40 @@ diff --git a/src/gpu/xenos/xenos_graphics_driver_base.cpp b/src/gpu/xenos/xenos_
    REXGPU_FATAL("Graphics device lost (probably due to an internal error)");
  }
 
+@@ -318,18 +359,21 @@ void XenosGraphicsDriverBase::InvalidateGPUMemory() {
+
+ Result<void> XenosGraphicsDriverBase::InitializeShaderStorage(const std::filesystem::path& root,
+                                                               u32 title_id, bool blocking) {
+-  if (!store_shaders.Get() || shader_storage_opened_ || !command_processor_) {
++  if (!store_shaders.Get() || !command_processor_) {
+     return Ok();
+   }
+-  shader_storage_opened_ = true;
++  auto open = [this, root, title_id, blocking]() {
++    if (!shader_storage_opened_) {
++      shader_storage_opened_ = command_processor_->InitializeShaderStorage(root, title_id, blocking);
++    }
++  };
+   if (blocking) {
+-    command_processor_->CallInThreadAndWait([this, root = std::filesystem::path(root), title_id]() {
+-      command_processor_->InitializeShaderStorage(root, title_id, true);
+-    });
++    command_processor_->CallInThreadAndWait(std::move(open));
++    if (!shader_storage_opened_) {
++      return Err(ErrorCategory::kRuntime, "Could not open GPU shader storage");
++    }
+   } else {
+-    command_processor_->CallInThread([this, root = std::filesystem::path(root), title_id]() {
+-      command_processor_->InitializeShaderStorage(root, title_id, false);
+-    });
++    command_processor_->CallInThread(std::move(open));
+   }
+   return Ok();
+ }
 diff --git a/src/gpu/xenos/xenos_graphics_driver_base.h b/src/gpu/xenos/xenos_graphics_driver_base.h
 --- a/src/gpu/xenos/xenos_graphics_driver_base.h
 +++ b/src/gpu/xenos/xenos_graphics_driver_base.h
-@@ -74,6 +74,12 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
+@@ -74,6 +74,13 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
                                           IPhysicalWriteWatch& watch,
                                           IGuestInterrupts& interrupts) override;
    void DetachTitle() override;
@@ -507,12 +545,13 @@ diff --git a/src/gpu/xenos/xenos_graphics_driver_base.h b/src/gpu/xenos/xenos_gr
 +    blocking_shader_precompile_ = blocking;
 +  }
 +  [[nodiscard]] Result<void> PrepareShaderStorage() override;
++  [[nodiscard]] bool UsesROV() override;
 +  [[nodiscard]] Result<GuestFrame> CaptureGuestFrame() override;
 +  bool GetAppliedDither() const override;
 
    FrameStatus WaitForFrame(u32 timeout_ms) override;
    void ResizeSurface(u32 width, u32 height) override;
-@@ -157,6 +163,7 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
+@@ -157,6 +164,7 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
    virtual void CreateProvider(bool with_presentation) = 0;
 
    virtual std::unique_ptr<CommandProcessor> CreateCommandProcessor() = 0;
@@ -520,7 +559,7 @@ diff --git a/src/gpu/xenos/xenos_graphics_driver_base.h b/src/gpu/xenos/xenos_gr
 
    void MarkVblank();
 
-@@ -176,11 +183,13 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
+@@ -176,11 +184,13 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
    rex::log::OncePerKey<xenos::RegisterFile::kRegisterCount> unknown_read_once_;
    rex::log::OncePerKey<xenos::RegisterFile::kRegisterCount> unknown_write_once_;
    std::unique_ptr<CommandProcessor> command_processor_;
@@ -537,8 +576,8 @@ diff --git a/src/gpu/xenos/xenos_graphics_driver_base.h b/src/gpu/xenos/xenos_gr
 diff --git a/src/gpu/xenos/xenos_settings.h b/src/gpu/xenos/xenos_settings.h
 --- a/src/gpu/xenos/xenos_settings.h
 +++ b/src/gpu/xenos/xenos_settings.h
-@@ -41,7 +41,7 @@ class XenosSettings : public SettingOwner {
-   REX_SETTING(bool, allow_invalid_fetch_constants, false, "Allow invalid fetch constants");
+@@ -40,7 +40,7 @@ class XenosSettings : public SettingOwner {
+               "Fake sample count for occlusion queries", Range{1, 100000});
    REX_SETTING(std::string, dump_shaders, "", "Path to dump shaders to");
    REX_SETTING(std::string, swap_post_effect, "none", "Swap post effect",
 -              Allowed("none", "fxaa", "fxaa_extreme"), kRequiresRestart);

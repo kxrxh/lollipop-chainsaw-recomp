@@ -102,7 +102,7 @@ diff --git a/include/rex/ui/ui_system.h b/include/rex/ui/ui_system.h
  /** Returns the player's UI settings. */
    virtual UISettings& GetSettings() = 0;
 
-@@ -273,6 +276,9 @@ REX_DECLARE_INTERFACE(IUISystem, 6)
+@@ -277,6 +280,9 @@ REX_DECLARE_INTERFACE(IUISystem, 6)
     */
    virtual void AddDialog(std::unique_ptr<ui::IDialog> dialog) = 0;
 
@@ -153,36 +153,49 @@ diff --git a/src/hid/input_internal.h b/src/hid/input_internal.h
 diff --git a/src/hid/input_system.cpp b/src/hid/input_system.cpp
 --- a/src/hid/input_system.cpp
 +++ b/src/hid/input_system.cpp
-@@ -30,6 +30,28 @@ u32 ButtonBit(MouseButton button) {
+@@ -30,6 +30,41 @@ u32 ButtonBit(MouseButton button) {
    return 1u << static_cast<u32>(button);
  }
 
 +// Do not let a held button, stick drift or repeated reads steal keyboard prompts.
-+bool PadMoved(const PadState& state, const PadState& before) {
-+  if (detail::IsNeutral(state)) {
-+    return false;
-+  }
-+  const auto axis_changed = [](i16 current, i16 previous) {
-+    return std::abs(int(current)) >= detail::kThumbDeadzone &&
-+           std::abs(int(current) - previous) > 2048;
++bool PadMoved(PadState state, PadState& before, f64 left_deadzone, f64 right_deadzone) {
++  detail::ApplyDeadzones(state, left_deadzone, right_deadzone);
++  const auto axis_changed = [](i16 current, i16& previous) {
++    if (current == 0) {
++      previous = 0;
++      return false;
++    }
++    if (std::abs(int(current) - previous) <= 2048) {
++      return false;
++    }
++    previous = current;
++    return true;
 +  };
-+  const auto trigger_changed = [](u8 current, u8 previous) {
-+    return current >= detail::kTriggerThreshold &&
-+           std::abs(int(current) - previous) >= detail::kTriggerThreshold;
++  const auto trigger_changed = [](u8 current, u8& previous) {
++    if (current < detail::kTriggerThreshold) {
++      previous = 0;
++      return false;
++    }
++    if (std::abs(int(current) - previous) < detail::kTriggerThreshold) {
++      return false;
++    }
++    previous = current;
++    return true;
 +  };
-+  return detail::IsNeutral(before) ||
-+         trigger_changed(state.left_trigger, before.left_trigger) ||
-+         trigger_changed(state.right_trigger, before.right_trigger) ||
-+         axis_changed(state.thumb_lx, before.thumb_lx) ||
-+         axis_changed(state.thumb_ly, before.thumb_ly) ||
-+         axis_changed(state.thumb_rx, before.thumb_rx) ||
-+         axis_changed(state.thumb_ry, before.thumb_ry);
++  // Update every baseline, including releases while another control stays held.
++  bool moved = trigger_changed(state.left_trigger, before.left_trigger);
++  moved |= trigger_changed(state.right_trigger, before.right_trigger);
++  moved |= axis_changed(state.thumb_lx, before.thumb_lx);
++  moved |= axis_changed(state.thumb_ly, before.thumb_ly);
++  moved |= axis_changed(state.thumb_rx, before.thumb_rx);
++  moved |= axis_changed(state.thumb_ry, before.thumb_ry);
++  return moved;
 +}
 +
  struct Listener {
    MoveOnlyFunction<void(u32, bool)> fn;
    std::recursive_mutex call;
-@@ -81,6 +103,10 @@ struct InputSystem::State {
+@@ -81,6 +116,10 @@ struct InputSystem::State {
    std::array<rex::hid::PadState, detail::kMaxUsers> last_state{};
    std::array<u64, detail::kMaxUsers> last_signature{};
    std::atomic<i32> ui_blocks{0};
@@ -193,7 +206,16 @@ diff --git a/src/hid/input_system.cpp b/src/hid/input_system.cpp
 
    std::atomic<bool> focused{true};
    std::atomic<bool> captured{true};
-@@ -172,7 +198,7 @@ void InputSystem::State::RefreshDevicesLocked(std::vector<ConnectionEvent>& even
+@@ -116,7 +155,7 @@ struct InputSystem::State {
+   void RefreshDevicesLocked(std::vector<ConnectionEvent>& events);
+   const detail::Device* FindDeviceLocked(const detail::DeviceKey& key) const;
+   bool ChooseDeviceLocked(u32 user, detail::DeviceKey& out) const;
+-  Result<rex::hid::PadState> ReadRawLocked(u32 user);
++  Result<rex::hid::PadState> ReadRawLocked(u32 user, bool consume = false);
+   Result<InputSystem::PadReading> ReadUserLocked(u32 user);
+   void UpdateConnectionsLocked(std::vector<ConnectionEvent>& events);
+   void Fire(const std::vector<ConnectionEvent>& events) const;
+@@ -172,7 +211,7 @@ void InputSystem::State::RefreshDevicesLocked(std::vector<ConnectionEvent>& even
    detail::AssignOrdinals(devices, seen);
    for (detail::Device& device : seen) {
      if (const detail::Device* old = FindDeviceLocked(device.key)) {
@@ -202,7 +224,7 @@ diff --git a/src/hid/input_system.cpp b/src/hid/input_system.cpp
      }
    }
    for (const detail::Device& old : devices) {
-@@ -202,6 +228,8 @@ void InputSystem::State::UpdateConnectionsLocked(std::vector<ConnectionEvent>& e
+@@ -202,6 +241,8 @@ void InputSystem::State::UpdateConnectionsLocked(std::vector<ConnectionEvent>& e
      } else {
        REXHID_INFO("Controller disconnected from user {}.", user);
        consumed[user] = 0;
@@ -211,8 +233,45 @@ diff --git a/src/hid/input_system.cpp b/src/hid/input_system.cpp
        presses[user] = 0;
      }
      events.push_back({user, now});
-@@ -244,8 +272,17 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
-     u16 pressed = sources[key.source]->TakeDevicePresses(key.id);
+@@ -222,14 +263,25 @@ bool InputSystem::State::ChooseDeviceLocked(u32 user, detail::DeviceKey& out) co
+   return true;
+ }
+
+-Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
++Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user, bool consume) {
+   if (user >= detail::kMaxUsers || users[user].empty()) {
+     return std::unexpected(NotFound("no pad is assigned to the user"));
+   }
+   rex::hid::PadState merged;
++  const f64 left_deadzone = owner.GetSettings().left_stick_deadzone.Get();
++  const f64 right_deadzone = owner.GetSettings().right_stick_deadzone.Get();
++  u16 held_buttons = 0;
++  bool held_left = false;
++  bool held_right = false;
++  const auto observe_held = [&](const PadState& state) {
++    held_buttons |= state.buttons;
++    held_left |= state.left_trigger >= detail::kTriggerThreshold;
++    held_right |= state.right_trigger >= detail::kTriggerThreshold;
++  };
+   bool any = false;
+   for (const detail::DeviceKey& key : users[user]) {
+-    auto state = sources[key.source]->GetDeviceState(key.id);
++    u16 pressed = 0;
++    auto state = sources[key.source]->GetDeviceSample(key.id, pressed);
+     if (!state) {
+       continue;
+     }
+@@ -237,21 +289,28 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
+                              ? !IsActive()
+                              : !focused.load(std::memory_order_relaxed) &&
+                                    !owner.GetSettings().background_input.Get();
+-    if (neutral) {
+-      *state = rex::hid::PadState{};
+-    }
+-    active.Observe(user, key, *state);
+-    u16 pressed = sources[key.source]->TakeDevicePresses(key.id);
++    // Focus filtering must neither release a consumed control nor synthesize a press on return.
++    observe_held(*state);
      for (detail::Device& device : devices) {
        if (device.key == key) {
 -        pressed |= static_cast<u16>(state->buttons & ~device.seen_buttons);
@@ -220,18 +279,26 @@ diff --git a/src/hid/input_system.cpp b/src/hid/input_system.cpp
 +        auto& before = device.previous;
 +        pressed |= static_cast<u16>(state->buttons & ~before.buttons);
 +        if (user == 0 && !device.synthetic) {
-+          if (!neutral && (pressed || PadMoved(*state, before))) {
++          const bool pad_moved = PadMoved(*state, before, left_deadzone, right_deadzone);
++          if (!neutral && (pressed || pad_moved)) {
 +            active_input.store(0, std::memory_order_relaxed);
-+            before = *state;
-+          } else if (detail::IsNeutral(*state)) {
-+            before = *state;
 +          }
 +        }
 +        before.buttons = state->buttons;
          break;
        }
      }
-@@ -259,6 +296,13 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
+-    if (ui_blocks.load() == 0 && !neutral) {
++    if (neutral) {
++      *state = rex::hid::PadState{};
++    } else if (ui_blocks.load() == 0) {
+       presses[user] |= pressed;
+     }
++    active.Observe(user, key, *state);
+     if (!any) {
+       merged = *state;
+       any = true;
+@@ -259,14 +318,30 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
        detail::MergeInto(merged, *state);
      }
    }
@@ -239,19 +306,33 @@ diff --git a/src/hid/input_system.cpp b/src/hid/input_system.cpp
 +    bool keyboard = true;
 +    const auto state = test_input(keyboard);
 +    active_input.store(keyboard ? 1 : 0, std::memory_order_relaxed);
++    observe_held(state);
 +    detail::MergeInto(merged, state);
 +    any = true;
 +  }
    if (!any) {
      return std::unexpected(NotFound("no device answers for the user"));
    }
-@@ -276,11 +320,19 @@ Result<InputSystem::PadReading> InputSystem::State::ReadUserLocked(u32 user) {
-     return std::unexpected(raw.error());
++  if (consume) {
++    consumed[user] = held_buttons;
++    consumed_left_trigger[user] = held_left;
++    consumed_right_trigger[user] = held_right;
++  } else {
++    consumed[user] &= held_buttons;
++    consumed_left_trigger[user] &= held_left;
++    consumed_right_trigger[user] &= held_right;
++  }
+   if (!owner.GetSettings().guide_button.Get()) {
+     merged.buttons = static_cast<u16>(merged.buttons & ~rex::hid::kPadGuide);
    }
+-  detail::ApplyDeadzones(merged, owner.GetSettings().left_stick_deadzone.Get(),
+-                         owner.GetSettings().right_stick_deadzone.Get());
++  detail::ApplyDeadzones(merged, left_deadzone, right_deadzone);
+   return merged;
+ }
+
+@@ -278,9 +353,14 @@ Result<InputSystem::PadReading> InputSystem::State::ReadUserLocked(u32 user) {
    rex::hid::PadState state = *raw;
-+  consumed[user] &= state.buttons;
-+  consumed_left_trigger[user] &= state.left_trigger >= detail::kTriggerThreshold;
-+  consumed_right_trigger[user] &= state.right_trigger >= detail::kTriggerThreshold;
    if (ui_blocks.load() > 0) {
      state = {};
 -  } else if (consumed[user] != 0) {
@@ -267,7 +348,7 @@ diff --git a/src/hid/input_system.cpp b/src/hid/input_system.cpp
    }
    u64 signature = 0xCBF29CE484222325ull;
    for (const detail::DeviceKey& key : users[user]) {
-@@ -394,6 +446,8 @@ void InputSystem::Stop() {
+@@ -394,6 +474,8 @@ void InputSystem::Stop() {
    std::lock_guard lock(state.mutex);
    state.sources.clear();
    state.devices.clear();
@@ -276,7 +357,7 @@ diff --git a/src/hid/input_system.cpp b/src/hid/input_system.cpp
    state.users = {};
    state.revisions.clear();
    state.connected = {};
-@@ -442,6 +496,35 @@ Result<u16> InputSystem::TakePadPresses(u32 user) {
+@@ -442,6 +524,35 @@ Result<u16> InputSystem::TakePadPresses(u32 user) {
    return result;
  }
 
@@ -312,7 +393,7 @@ diff --git a/src/hid/input_system.cpp b/src/hid/input_system.cpp
  Result<rex::hid::PadCapabilities> InputSystem::GetCapabilities(u32 user) {
    State& state = *state_;
    std::vector<ConnectionEvent> events;
-@@ -599,6 +682,7 @@ ScopeGuard InputSystem::OnConnectionChange(MoveOnlyFunction<void(u32 user, bool
+@@ -599,6 +710,7 @@ ScopeGuard InputSystem::OnConnectionChange(MoveOnlyFunction<void(u32 user, bool
 
  void InputSystem::AcquireUIBlock() {
    state_->ui_blocks.fetch_add(1);
@@ -320,16 +401,18 @@ diff --git a/src/hid/input_system.cpp b/src/hid/input_system.cpp
    state_->NotifyPointerListener();
  }
 
-@@ -612,6 +696,8 @@ void InputSystem::ReleaseUIBlock() {
+@@ -610,9 +722,7 @@ void InputSystem::ReleaseUIBlock() {
+     if (state.started) {
+       state.RefreshDevicesLocked(events);
        for (u32 user = 0; user < detail::kMaxUsers; ++user) {
-         if (auto raw = state.ReadRawLocked(user)) {
-           state.consumed[user] |= raw->buttons;
-+          state.consumed_left_trigger[user] |= raw->left_trigger >= detail::kTriggerThreshold;
-+          state.consumed_right_trigger[user] |= raw->right_trigger >= detail::kTriggerThreshold;
-         }
+-        if (auto raw = state.ReadRawLocked(user)) {
+-          state.consumed[user] |= raw->buttons;
+-        }
++        (void)state.ReadRawLocked(user, true);
        }
      }
-@@ -632,7 +718,10 @@ void InputSystem::OnInputEvent(InputEvent& event) {
+     state.ui_blocks.fetch_sub(1);
+@@ -632,7 +742,10 @@ void InputSystem::OnInputEvent(InputEvent& event) {
        if (index < 256) {
          const u64 bit = u64{1} << (index & 63);
          if (event.type == Type::kKeyDown) {
@@ -341,7 +424,7 @@ diff --git a/src/hid/input_system.cpp b/src/hid/input_system.cpp
          } else {
            state.keys[index >> 6].fetch_and(~bit, std::memory_order_relaxed);
          }
-@@ -641,6 +730,7 @@ void InputSystem::OnInputEvent(InputEvent& event) {
+@@ -641,6 +754,7 @@ void InputSystem::OnInputEvent(InputEvent& event) {
      }
      case Type::kButtonDown:
        state.buttons.fetch_or(ButtonBit(event.button), std::memory_order_relaxed);
@@ -349,7 +432,7 @@ diff --git a/src/hid/input_system.cpp b/src/hid/input_system.cpp
        break;
      case Type::kButtonUp:
        state.buttons.fetch_and(~ButtonBit(event.button), std::memory_order_relaxed);
-@@ -649,6 +739,7 @@ void InputSystem::OnInputEvent(InputEvent& event) {
+@@ -649,6 +763,7 @@ void InputSystem::OnInputEvent(InputEvent& event) {
        const bool locked =
            state.focused.load(std::memory_order_relaxed) &&
            state.captured.load(std::memory_order_relaxed) &&
@@ -357,7 +440,7 @@ diff --git a/src/hid/input_system.cpp b/src/hid/input_system.cpp
            (state.keyboard_mouse->IsPointerLockWanted() ||
             state.requested_mode.load(std::memory_order_relaxed) == PointerMode::kLocked);
        if (locked) {
-@@ -667,6 +758,9 @@ void InputSystem::OnInputEvent(InputEvent& event) {
+@@ -667,6 +782,9 @@ void InputSystem::OnInputEvent(InputEvent& event) {
            state.moved.store(true, std::memory_order_relaxed);
          }
        }
@@ -367,7 +450,7 @@ diff --git a/src/hid/input_system.cpp b/src/hid/input_system.cpp
        break;
      }
      case Type::kWheel: {
-@@ -713,7 +807,11 @@ void InputSystem::OnInputEvent(InputEvent& event) {
+@@ -713,7 +831,11 @@ void InputSystem::OnInputEvent(InputEvent& event) {
  }
 
  void InputSystem::SetInputCaptured(bool captured) {
@@ -406,7 +489,23 @@ diff --git a/src/hid/keyboard_mouse_pad.cpp b/src/hid/keyboard_mouse_pad.cpp
  #include <cstring>
  #include <ranges>
  #include <utility>
-@@ -338,13 +339,34 @@ Result<rex::hid::PadState> KeyboardMousePad::GetDeviceState(rex::hid::PadDeviceI
+@@ -325,6 +326,15 @@ bool KeyboardMousePad::IsPressed(size_t index) const {
+ }
+
+ Result<rex::hid::PadState> KeyboardMousePad::GetDeviceState(rex::hid::PadDeviceID id) {
++  return ReadSample(id, nullptr);
++}
++
++Result<rex::hid::PadState> KeyboardMousePad::GetDeviceSample(rex::hid::PadDeviceID id, u16& pressed) {
++  pressed = 0;
++  return ReadSample(id, &pressed);
++}
++
++Result<rex::hid::PadState> KeyboardMousePad::ReadSample(rex::hid::PadDeviceID id, u16* pressed) {
+   if (!IsEnabled() || id != kKeyboardMouseDevice) {
+     return std::unexpected(NotConnected());
+   }
+@@ -378,13 +388,34 @@ Result<rex::hid::PadState> KeyboardMousePad::GetDeviceState(rex::hid::PadDeviceI
      ry -= INT16_MAX;
    }
 
@@ -447,7 +546,16 @@ diff --git a/src/hid/keyboard_mouse_pad.cpp b/src/hid/keyboard_mouse_pad.cpp
 
    auto clamp16 = [](i32 value) {
      return static_cast<i16>(
-@@ -523,7 +545,8 @@ void KeyboardMousePad::OnButton(const InputEvent& event, bool down) {
+@@ -397,6 +428,8 @@ Result<rex::hid::PadState> KeyboardMousePad::GetDeviceState(rex::hid::PadDeviceI
+   state.thumb_ly = clamp16(ly);
+   state.thumb_rx = clamp16(rx);
+   state.thumb_ry = clamp16(ry);
++  if (pressed)
++    *pressed = std::exchange(pressed_, u16{0});
+   return state;
+ }
+
+@@ -564,7 +597,8 @@ void KeyboardMousePad::OnButton(const InputEvent& event, bool down) {
  }
 
  void KeyboardMousePad::OnMotion(const InputEvent& event) {
@@ -457,7 +565,7 @@ diff --git a/src/hid/keyboard_mouse_pad.cpp b/src/hid/keyboard_mouse_pad.cpp
      return;
    }
    std::lock_guard lock(mutex_);
-@@ -538,6 +561,15 @@ void KeyboardMousePad::OnFocusLost() {
+@@ -579,6 +613,15 @@ void KeyboardMousePad::OnFocusLost() {
    pressed_ = 0;
    mouse_dx_ = 0.0f;
    mouse_dy_ = 0.0f;
@@ -495,106 +603,6 @@ diff --git a/src/hid/merge.cpp b/src/hid/merge.cpp
      axis_y = 0;
    }
  }
-diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver.cpp
---- a/src/hid/sdl3/sdl3_input_driver.cpp
-+++ b/src/hid/sdl3/sdl3_input_driver.cpp
-@@ -172,6 +172,7 @@ struct SDL3InputDriver::State {
-   IDriverContext* context = nullptr;
-   std::atomic<u64> revision{1};
-   std::atomic<bool> running{false};
-+  std::atomic<bool> pump_queued{false};
-   std::atomic<size_t> unflushed{0};
-
-   std::mutex event_mutex;
-@@ -195,7 +196,7 @@ struct SDL3InputDriver::State {
-   void OnButtonLocked(const SDL_Event& event);
-   Controller* FindByInstance(SDL_JoystickID instance);
-   Controller* FindByID(PadDeviceID id);
--  void Pump() const;
-+  void QueuePump(const std::shared_ptr<State>& self);
- };
-
- bool SDL3InputDriver::State::EventWatch(void* userdata, SDL_Event* event) {
-@@ -216,11 +217,11 @@ void SDL3InputDriver::State::HandleEvent(const SDL_Event& event) {
-     SDL_FlushEvents(SDL_EVENT_JOYSTICK_AXIS_MOTION, SDL_EVENT_FINGER_DOWN - 1);
-     unflushed = 0;
-   }
-+  std::lock_guard<std::mutex> guard(event_mutex);
-+  pending.push_back(event);
-   if (event.type == SDL_EVENT_GAMEPAD_ADDED || event.type == SDL_EVENT_GAMEPAD_REMOVED) {
-     ++revision;
-   }
--  std::lock_guard<std::mutex> guard(event_mutex);
--  pending.push_back(event);
- }
-
- std::unique_lock<std::mutex> SDL3InputDriver::State::DrainAndLock() {
-@@ -398,11 +399,17 @@ SDL3InputDriver::State::Controller* SDL3InputDriver::State::FindByID(PadDeviceID
-   return nullptr;
- }
-
--void SDL3InputDriver::State::Pump() const {
--  if (!running || !events_up) {
-+void SDL3InputDriver::State::QueuePump(const std::shared_ptr<State>& self) {
-+  // A guest read holds the HID lock, which the UI also needs to draw the controller menu.
-+  if (!running || !events_up || pump_queued.exchange(true)) {
-     return;
-   }
--  std::ignore = context->RunOnUIThread([] { SDL_PumpEvents(); });
-+  context->PostToUIThread([self] {
-+    if (self->running && self->events_up) {
-+      SDL_PumpEvents();
-+    }
-+    self->pump_queued = false;
-+  });
- }
-
- SDL3InputDriver::SDL3InputDriver() : SettingOwner("hid.sdl") {}
-@@ -505,7 +512,7 @@ u64 SDL3InputDriver::GetDeviceRevision() const {
-   if (!state_) {
-     return 0;
-   }
--  state_->Pump();
-+  state_->QueuePump(state_);
-   return state_->revision.load();
- }
-
-@@ -514,7 +521,7 @@ void SDL3InputDriver::EnumerateDevices(std::vector<PadDevice>& out) {
-   if (!state_ || !state_->gamepad_up) {
-     return;
-   }
--  state_->Pump();
-+  state_->QueuePump(state_);
-   auto guard = state_->DrainAndLock();
-   for (const State::Controller& controller : state_->controllers) {
-     SDL_Gamepad* sdl = controller.sdl;
-@@ -538,7 +545,7 @@ Result<PadState> SDL3InputDriver::GetDeviceState(PadDeviceID id) {
-   if (!state_ || !state_->gamepad_up) {
-     return std::unexpected(NotConnected());
-   }
--  state_->Pump();
-+  state_->QueuePump(state_);
-   auto guard = state_->DrainAndLock();
-   const State::Controller* controller = state_->FindByID(id);
-   if (!controller) {
-@@ -563,7 +570,7 @@ Result<PadCapabilities> SDL3InputDriver::GetDeviceCapabilities(PadDeviceID id) {
-   if (!state_ || !state_->gamepad_up) {
-     return std::unexpected(NotConnected());
-   }
--  state_->Pump();
-+  state_->QueuePump(state_);
-   auto guard = state_->DrainAndLock();
-   const State::Controller* controller = state_->FindByID(id);
-   if (!controller) {
-@@ -612,7 +619,7 @@ Result<void> SDL3InputDriver::SetDeviceVibration(PadDeviceID id, const PadVibrat
-   if (!state_ || !state_->gamepad_up) {
-     return std::unexpected(NotConnected());
-   }
--  state_->Pump();
-+  state_->QueuePump(state_);
-   auto guard = state_->DrainAndLock();
-   const State::Controller* controller = state_->FindByID(id);
-   if (!controller) {
 diff --git a/src/ui/overlay/bind_table.cpp b/src/ui/overlay/bind_table.cpp
 --- a/src/ui/overlay/bind_table.cpp
 +++ b/src/ui/overlay/bind_table.cpp
@@ -628,10 +636,10 @@ diff --git a/src/ui/overlay/bind_table.cpp b/src/ui/overlay/bind_table.cpp
    {
      std::lock_guard lock(mutex_);
      for (const Entry& entry : entries_) {
--      if (entry.callback && entry.chord.key != VirtualKey::kNone && entry.chord.key == e.key &&
+-      if (entry.callback && entry.chord.key != VirtualKey::kNone &&
 +      if (entry.callback && (!global_only || entry.global_hotkey) &&
-+          entry.chord.key != VirtualKey::kNone && entry.chord.key == e.key &&
-           ChordModifiersMatch(entry.chord, e.modifiers)) {
++          entry.chord.key != VirtualKey::kNone &&
+           MatchesKey(entry.chord.key, e.key) && ChordModifiersMatch(entry.chord, e.modifiers)) {
          callback = entry.callback;
          break;
 diff --git a/src/ui/overlay/bind_table.h b/src/ui/overlay/bind_table.h
@@ -750,7 +758,7 @@ diff --git a/src/ui/ui_event.cpp b/src/ui/ui_event.cpp
    if (imgui) {
      imgui->HandleEvent(event);
    }
-@@ -334,7 +343,7 @@ void UISystem::State::CreateToast() {
+@@ -354,7 +363,7 @@ void UISystem::State::CreateToast() {
    imgui->AddDialog(*toast);
    toast_listener = achievements->OnAchievementUnlocked([this](const Achievement& achievement) {
      std::lock_guard callback_lock(toast_mutex);
@@ -762,7 +770,7 @@ diff --git a/src/ui/ui_event.cpp b/src/ui/ui_event.cpp
 diff --git a/src/ui/ui_state.h b/src/ui/ui_state.h
 --- a/src/ui/ui_state.h
 +++ b/src/ui/ui_state.h
-@@ -97,6 +97,7 @@ struct UISystem::State {
+@@ -101,6 +101,7 @@ struct UISystem::State {
    std::atomic<bool> title_stopping{false};
    std::atomic<bool> stopped{false};
    std::atomic<bool> quit{false};
@@ -773,7 +781,7 @@ diff --git a/src/ui/ui_state.h b/src/ui/ui_state.h
 diff --git a/src/ui/ui_system.cpp b/src/ui/ui_system.cpp
 --- a/src/ui/ui_system.cpp
 +++ b/src/ui/ui_system.cpp
-@@ -415,6 +415,7 @@ void UISystem::State::CloseWindow() {
+@@ -417,6 +417,7 @@ void UISystem::State::CloseWindow() {
    }
    imgui.reset();
    overlay_visible_count = 0;
@@ -781,7 +789,7 @@ diff --git a/src/ui/ui_system.cpp b/src/ui/ui_system.cpp
    window_open = false;
    driver->CloseUIWindow();
  }
-@@ -532,6 +533,11 @@ void UISystem::AddDialog(std::unique_ptr<ui::IDialog> dialog) {
+@@ -534,6 +535,11 @@ void UISystem::AddDialog(std::unique_ptr<ui::IDialog> dialog) {
    }
  }
 
@@ -793,7 +801,7 @@ diff --git a/src/ui/ui_system.cpp b/src/ui/ui_system.cpp
  bool UISystem::HasDialogs() const {
    return state_->dialog_count.load(std::memory_order_relaxed) != 0;
  }
-@@ -556,6 +562,7 @@ void UISystem::DrawOverlays(IOverlayRenderer& renderer) {
+@@ -558,6 +564,7 @@ void UISystem::DrawOverlays(IOverlayRenderer& renderer) {
          }
          s.imgui->SetDisplay(s.window_width, s.window_height, s.content_scale);
          data = s.imgui->BuildFrame();
