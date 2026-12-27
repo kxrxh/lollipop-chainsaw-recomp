@@ -6,6 +6,26 @@ use std::{fs, path::Path};
 const PROFILE: &str = include_str!("../../../recomplauncher.json");
 const LANGUAGES: [&str; 2] = ["lollipop_language", "lollipop_voice_language"];
 
+// Play can create the settings profile before Easy Setup imports the disc.
+pub(super) fn initial_profile_only(data: &Path) -> Result<bool> {
+    if !platform::managed()
+        || !platform::data_directory().is_some_and(|root| platform::same_path(&root, data))
+    {
+        return Ok(false);
+    }
+    let profile = data.join("user/pc-settings.toml");
+    files::no_links(&profile)?;
+    if !profile.is_file() {
+        return Ok(false);
+    }
+    let mut entries = fs::read_dir(data.join("user"))?;
+    Ok(entries
+        .next()
+        .transpose()?
+        .is_some_and(|entry| entry.path() == profile)
+        && entries.next().transpose()?.is_none())
+}
+
 // RecompLauncher reads choices from the installed project's manifest. A setting's
 // "when" can disable a whole row, but cannot hide an individual language.
 pub(super) fn refresh(tools: &Tools, executable: &Path, data: &Path) {

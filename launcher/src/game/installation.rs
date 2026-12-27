@@ -59,7 +59,8 @@ pub fn initialize(destination: &Path) -> Result<()> {
     }
     for name in ["out", "game", "user", "cache", platform::LAUNCHER_NAME] {
         ensure!(
-            !destination.join(name).exists(),
+            !destination.join(name).try_exists()?
+                || (name == "user" && super::recomplauncher::initial_profile_only(destination)?),
             "This folder already contains game or setup files. Choose a new folder for this installation."
         );
     }

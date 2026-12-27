@@ -41,12 +41,12 @@ fn manifest_settings_match_the_existing_settings_loader() {
 }
 
 #[test]
-fn managed_updates_are_blocked_before_network_or_file_access() {
+fn managed_setup_preserves_settings_and_blocks_self_updates() {
     let data = super::temp_dir();
     let result = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "recomplauncher::managed_update_guard_child",
+            "recomplauncher::managed_launcher_child",
             "--ignored",
             "--nocapture",
         ])
@@ -64,9 +64,22 @@ fn managed_updates_are_blocked_before_network_or_file_access() {
 
 #[test]
 #[ignore = "run in a child process with RECOMPLAUNCHER=1"]
-fn managed_update_guard_child() {
+fn managed_launcher_child() {
     assert!(platform::managed());
     assert!(releases::latest().unwrap().is_none());
+    let data = platform::data_directory().unwrap();
+    let user = data.join("user");
+    let profile = user.join("pc-settings.toml");
+    let settings = b"lollipop_language = \"FRA\"\n";
+    fs::create_dir(&user).unwrap();
+    fs::write(&profile, settings).unwrap();
+    fs::write(user.join("save"), b"keep").unwrap();
+    assert!(lollipop_launcher::game::initialize(&data).is_err());
+    assert!(!data.join("out").exists());
+    assert_eq!(fs::read(user.join("save")).unwrap(), b"keep");
+    fs::rename(user.join("save"), data.join("saved-fixture")).unwrap();
+    lollipop_launcher::game::initialize(&data).unwrap();
+    assert_eq!(fs::read(&profile).unwrap(), settings);
     #[cfg(feature = "ui")]
     {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
@@ -91,7 +104,6 @@ fn managed_update_guard_child() {
                 .is_file()
         );
         drop(controller);
-        let data = platform::data_directory().unwrap();
         if platform::GAME_AVAILABLE {
             for repair in [false, true] {
                 if repair {

@@ -291,6 +291,8 @@ fn setup_refuses_existing_player_data_without_an_install_marker() {
     let temp = temp_dir();
     fs::create_dir(temp.path().join("user")).unwrap();
     assert!(lollipop_launcher::game::initialize(temp.path()).is_err());
+    fs::write(temp.path().join("user/pc-settings.toml"), "").unwrap();
+    assert!(lollipop_launcher::game::initialize(temp.path()).is_err());
 }
 
 #[test]
