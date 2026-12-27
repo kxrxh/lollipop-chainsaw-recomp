@@ -65,10 +65,20 @@ void put(std::vector<uint8_t>& data, size_t position, uint32_t value) {
     data.at(position + i) = uint8_t(value >> (24 - i * 8));
 }
 
-std::vector<uint8_t> unpack_package(bytes data) {
+std::vector<uint8_t> unpack_package(bytes data, const shader_package_chunks& decoded) {
   std::vector<uint8_t> result;
+  const auto append = [&](size_t index, bytes packed, size_t limit) {
+    const auto plain = decoded.find(index, packed);
+    if (plain.empty()) {
+      append_package_chunk(packed, result, limit);
+      return;
+    }
+    if (result.size() > limit || plain.size() > limit - result.size())
+      throw std::runtime_error("Invalid compressed package size");
+    result.insert(result.end(), plain.begin(), plain.end());
+  };
   if (word(data, 4) == 0x20000) {
-    append_package_chunk(data, result, max_size);
+    append(0, data, max_size);
     if (word(result, 0) != 0x9e2a83c1 || word(result, 4) != 0x0008032d)
       throw std::runtime_error("Unsupported compressed shader package version");
     return result;
@@ -93,7 +103,7 @@ std::vector<uint8_t> unpack_package(bytes data) {
       const auto header = reader{data}.take(offset);
       result.assign(header.begin(), header.end());
     }
-    append_package_chunk(reader{data, packed_offset}.take(packed_size), result, offset + size);
+    append(i, reader{data, packed_offset}.take(packed_size), offset + size);
     if (result.size() != offset + size)
       throw std::runtime_error("Incomplete cooked shader chunk");
   }
@@ -312,7 +322,31 @@ private:
 };
 } // namespace
 
-shader_asset_metadata read_shader_metadata(std::span<const uint8_t> source) {
+shader_package_chunks::shader_package_chunks(bytes source) {
+  constexpr std::array<uint8_t, 8> tag{0x9e, 0x2a, 0x83, 0xc1, 0, 2, 0, 0};
+  while (source.size() >= tag.size()) {
+    const auto match = std::ranges::search(source, tag);
+    if (match.empty())
+      break;
+    source = source.subspan(size_t(match.begin() - source.begin()));
+    const auto start = data_.size();
+    const auto consumed = append_package_chunk(source, data_, max_size);
+    chunks_.push_back({source.first(consumed), start, data_.size() - start});
+    source = source.subspan(consumed);
+  }
+}
+
+std::span<const uint8_t> shader_package_chunks::find(size_t index, bytes packed) const {
+  if (index >= chunks_.size())
+    return {};
+  const auto& chunk = chunks_[index];
+  if (packed.data() != chunk.packed.data() || packed.size() != chunk.packed.size())
+    return {};
+  return data().subspan(chunk.offset, chunk.size);
+}
+
+shader_asset_metadata read_shader_metadata(std::span<const uint8_t> source,
+                                           const shader_package_chunks& decoded) {
   shader_asset_metadata result;
   if (source.size() < 24)
     return result;
@@ -324,7 +358,7 @@ shader_asset_metadata read_shader_metadata(std::span<const uint8_t> source) {
   }
   if (word(source, 0) != 0x9e2a83c1)
     return result;
-  const auto unpacked = unpack_package(source);
+  const auto unpacked = unpack_package(source, decoded);
   const bytes data = unpacked;
   const size_t summary = 16ull + word(data, 12);
   reader names_reader{data, word(data, summary + 8)};

@@ -6,6 +6,10 @@
 #include <mutex>
 #include <string>
 
+namespace rex::gpu {
+class IGraphicsSystem;
+}
+
 namespace rex::ui {
 class IDialog;
 } // namespace rex::ui
@@ -18,4 +22,5 @@ struct shader_loading_state {
 };
 std::unique_ptr<rex::ui::IDialog> make_shader_loading(std::shared_ptr<shader_loading_state> state,
                                                       std::function<void()> close);
+std::unique_ptr<rex::ui::IDialog> make_game_loading(rex::gpu::IGraphicsSystem& gpu);
 } // namespace lollipop

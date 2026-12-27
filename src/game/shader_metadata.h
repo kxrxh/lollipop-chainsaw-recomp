@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <span>
@@ -33,8 +34,27 @@ struct shader_asset_metadata {
   std::vector<material_shader_group> groups;
 };
 
+// The bytecode scan searches all chunks, including those outside the UE3 table.
+// Keep their source ranges so the metadata reader can reuse matching chunks.
+class shader_package_chunks {
+public:
+  shader_package_chunks() = default;
+  explicit shader_package_chunks(std::span<const uint8_t> source);
+  std::span<const uint8_t> data() const { return data_; }
+  std::span<const uint8_t> find(size_t index, std::span<const uint8_t> packed) const;
+
+private:
+  struct chunk {
+    std::span<const uint8_t> packed;
+    size_t offset, size;
+  };
+  std::vector<chunk> chunks_;
+  std::vector<uint8_t> data_;
+};
+
 // Reads cooked UE3 813/8 metadata. Unsupported formats are rejected before use.
-shader_asset_metadata read_shader_metadata(std::span<const uint8_t> data);
+shader_asset_metadata read_shader_metadata(std::span<const uint8_t> data,
+                                           const shader_package_chunks& decoded = {});
 shader_program link_shader_interfaces(const shader_interface& vertex, const shader_program& layout,
                                       const shader_interface& pixel);
 } // namespace lollipop

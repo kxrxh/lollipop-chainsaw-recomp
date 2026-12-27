@@ -169,7 +169,6 @@ protected:
         install_game_ui_assets(title, game, cache, subtitles);
         install_live_prompt_updates(title);
         set_game_ui_memory(title.GetMembase().GetBase());
-        prefetch_recompiled_code();
       }
       const auto driver = GetGraphics().GetDriverName();
       const bool can_prepare = !cache.empty() && settings::Query<bool>("store_shaders") &&
@@ -179,9 +178,16 @@ protected:
             "Shader preparation requires a cache directory and a Vulkan or D3D12 "
             "renderer with shader storage enabled.");
       if (can_prepare) {
-        REX_TRY_VOID(prepare_shaders(title, game, cache));
+        REX_TRY_VOID(prepare_shaders(title, game, cache, prepare_only));
         if (prepare_only)
           RequestShutdown();
+      } else {
+        prefetch_recompiled_code();
+      }
+      if (!prepare_only && !rex::app::IsShutdownRequested() && GetUI().HasWindow() &&
+          GetGraphics().HasDriver()) {
+        game_loading_ = make_game_loading(GetGraphics());
+        game_loading_guard_ = GetUI().AddDialog(*game_loading_);
       }
       const auto directory = settings::GetFlagByName("lollipop_test_directory");
       if (!directory.empty() && !rex::app::IsShutdownRequested())
@@ -224,6 +230,8 @@ protected:
   }
 
   void OnTitleUnload(rex::kernel::TitleRuntime&) override {
+    game_loading_guard_.Reset();
+    game_loading_.reset();
     achievement_listener_.Reset();
     update_achievements();
     achievements_.stop();
@@ -249,7 +257,7 @@ private:
 
   rex::Result<void> prepare_shaders(rex::kernel::TitleRuntime& title,
                                     const std::filesystem::path& game,
-                                    const std::filesystem::path& cache) {
+                                    const std::filesystem::path& cache, bool prepare_only) {
     auto state = std::make_shared<shader_loading_state>();
     auto dialog = make_shader_loading(state, [this] { RequestShutdown(); });
     auto visible = GetUI().AddDialog(*dialog);
@@ -292,6 +300,16 @@ private:
     rex::ScopeGuard reset([&] { gpu.SetShaderPrecompile(false, {}); });
     REX_TRY_VOID(title.AttachForLaunch());
     auto worker = std::async(std::launch::async, [&] {
+      // Reading the disc and writing native pipelines can evict prefetched pages.
+      // Warm the translated executable only when the game is about to start.
+      const auto finish = [&](std::string_view stage, uint32_t count) {
+        if (!prepare_only && !rex::app::IsShutdownRequested()) {
+          report("Loading game code", 0, 0);
+          prefetch_recompiled_code();
+        }
+        if (!rex::app::IsShutdownRequested())
+          report(stage, count, count);
+      };
       const bool vulkan = gpu.GetDriverName() == "vulkan";
       if (!vulkan && !gpu.UsesROV()) {
         // Leave the RTV recording available for play without seeding an unused ROV cache.
@@ -302,7 +320,7 @@ private:
             result->completed != result->total)
           throw std::runtime_error("Could not confirm the D3D12 render target path.");
         REXLOG_WARN("Skipping ROV shader preparation because the renderer selected RTV");
-        report("Unsupported", 0, 0);
+        finish("Unsupported", 0);
         return;
       }
 #ifdef _WIN32
@@ -342,7 +360,7 @@ private:
       // Vulkan may have no recorded pipelines on first launch. Count imports only after
       // the driver confirms successful storage initialization and replay.
       const auto count = vulkan ? program_count : result->total;
-      report("Complete", count, count);
+      finish("Complete", count);
     });
     while (worker.wait_for(std::chrono::milliseconds(2)) != std::future_status::ready) {
       if (!RunFrame())
@@ -361,6 +379,8 @@ private:
     return rex::Ok();
   }
   std::jthread test_worker_;
+  std::unique_ptr<rex::ui::IDialog> game_loading_;
+  rex::ScopeGuard game_loading_guard_;
   launcher_achievements achievements_;
   rex::ScopeGuard achievement_listener_;
 };

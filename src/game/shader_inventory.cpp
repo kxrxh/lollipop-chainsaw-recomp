@@ -8,6 +8,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -144,10 +145,15 @@ void append64(std::vector<uint8_t>& data, uint64_t word) {
   append32(data, uint32_t(word >> 32));
 }
 std::vector<uint8_t> read_file(const std::filesystem::path& path) {
-  std::ifstream file(path, std::ios::binary | std::ios::ate);
-  if (!file || file.tellg() < 0 || uint64_t(file.tellg()) > max_file_size)
+  std::ifstream file(path, std::ios::binary);
+#ifdef _MSC_VER
+  // MSVC splits stream reads into 4 KiB chunks. Buffer the sequential package scan.
+  file.rdbuf()->pubsetbuf(nullptr, 256 * 1024);
+#endif
+  const auto size = file.seekg(0, std::ios::end).tellg();
+  if (!file || size < 0 || uint64_t(size) > max_file_size)
     throw std::runtime_error("Could not read shader input: " + path.string());
-  std::vector<uint8_t> data(size_t(file.tellg()));
+  std::vector<uint8_t> data(static_cast<size_t>(size));
   file.seekg(0);
   if (!file.read(reinterpret_cast<char*>(data.data()), data.size()))
     throw std::runtime_error("Incomplete shader input: " + path.string());
@@ -460,21 +466,6 @@ std::vector<std::filesystem::path> shader_files(const std::filesystem::path& gam
   return files;
 }
 
-void scan_package(std::span<const uint8_t> data, std::map<uint64_t, shader_program>& programs) {
-  add_programs(programs, scan_shader_containers(data));
-  std::vector<uint8_t> plain;
-  constexpr std::array<uint8_t, 8> tag{0x9e, 0x2a, 0x83, 0xc1, 0, 2, 0, 0};
-  size_t search = 0;
-  while (search + tag.size() <= data.size()) {
-    const auto match = std::ranges::search(data.subspan(search), tag);
-    if (match.empty())
-      break;
-    const size_t offset = size_t(match.begin() - data.begin());
-    search = offset + append_package_chunk(data.subspan(offset), plain, max_file_size);
-  }
-  add_programs(programs, scan_shader_containers(plain));
-}
-
 std::string shader_family(std::string type) {
   if (type.starts_with("FUber"))
     while (!type.empty() && type.back() >= '0' && type.back() <= '9')
@@ -515,26 +506,42 @@ struct prediction {
   std::map<uint64_t, shader_program> programs;
 };
 
-prediction predict(std::span<const std::filesystem::path> files, const descriptions& known,
-                   const variant_sources& origins,
-                   const std::map<uint64_t, shader_program>& available,
-                   const shader_progress& progress, std::ostream& report,
-                   bool all_candidates = false) {
+struct material_inventory {
   shader_asset_metadata assets;
   size_t skipped = 0;
-  for (size_t i = 0; i < files.size(); ++i) {
-    progress("Reading material shader relationships", uint32_t(i), uint32_t(files.size()));
+
+  void add(const std::filesystem::path& path, std::ostream& report,
+           std::optional<std::span<const uint8_t>> data = {},
+           const shader_package_chunks& decoded = {}) {
     try {
-      auto package = read_shader_metadata(read_file(files[i]));
+      auto package =
+          data ? read_shader_metadata(*data, decoded) : read_shader_metadata(read_file(path));
       assets.interfaces.merge(package.interfaces);
       assets.groups.insert(assets.groups.end(), std::make_move_iterator(package.groups.begin()),
                            std::make_move_iterator(package.groups.end()));
     } catch (const std::runtime_error& error) {
       ++skipped;
-      report << "# Skipped metadata " << files[i].filename().string() << ": " << error.what()
-             << '\n';
+      report << "# Skipped metadata " << path.filename().string() << ": " << error.what() << '\n';
     }
   }
+};
+
+void scan_package(const std::filesystem::path& path, std::map<uint64_t, shader_program>& programs,
+                  material_inventory* materials, std::ostream& report) {
+  const auto data = read_file(path);
+  add_programs(programs, scan_shader_containers(data));
+  const shader_package_chunks decoded(data);
+  add_programs(programs, scan_shader_containers(decoded.data()));
+  if (materials)
+    materials->add(path, report, data, decoded);
+}
+
+prediction predict(const material_inventory& materials, const descriptions& known,
+                   const variant_sources& origins,
+                   const std::map<uint64_t, shader_program>& available,
+                   const shader_progress& progress, std::ostream& report,
+                   bool all_candidates = false) {
+  const auto& assets = materials.assets;
   // Metadata may supply additional programs. Borrow both sets of bytecode for prediction.
   std::map<uint64_t, const shader_program*> programs;
   for (const auto& [hash, program] : available)
@@ -713,8 +720,8 @@ prediction predict(std::span<const std::filesystem::path> files, const descripti
   report << "# Material groups: " << assets.groups.size()
          << ", shader programs: " << originals.size()
          << ", shader interfaces: " << assets.interfaces.size()
-         << ", compatible relationships: " << relationships << ", skipped packages: " << skipped
-         << '\n'
+         << ", compatible relationships: " << relationships
+         << ", skipped packages: " << materials.skipped << '\n'
          << "# Pipeline candidates: " << candidates.size()
          << ", selected: " << result.pipelines.size()
          << ", shader programs: " << result.programs.size() << '\n';
@@ -833,12 +840,15 @@ uint32_t prepare_shader_inventory(const std::filesystem::path& game,
       progress("Rebuilding disc shader cache", 0, 0);
     }
   }
-  if (programs.empty()) {
+  material_inventory materials;
+  std::ostringstream report;
+  const bool scan_disc = programs.empty();
+  if (scan_disc) {
     uint32_t completed = 0;
     progress("Reading game shaders", completed, uint32_t(files.size()));
     for (const auto& path : files) {
       try {
-        scan_package(read_file(path), programs);
+        scan_package(path, programs, d3d12_pipelines ? &materials : nullptr, report);
       } catch (const std::exception& error) {
         throw std::runtime_error(path.filename().string() + ": " + error.what());
       }
@@ -935,8 +945,13 @@ uint32_t prepare_shader_inventory(const std::filesystem::path& game,
     }
   }
   if (!predictions_ready) {
-    std::ostringstream report;
-    predicted = predict(files, pipelines, origins, programs, progress, report);
+    if (!scan_disc) {
+      for (size_t i = 0; i < files.size(); ++i) {
+        progress("Reading material shader relationships", uint32_t(i), uint32_t(files.size()));
+        materials.add(files[i], report);
+      }
+    }
+    predicted = predict(materials, pipelines, origins, programs, progress, report);
     publish_file(predicted_library, serialize_programs(predicted.programs));
     publish_file(predicted_pipelines,
                  serialize_pipelines(predicted.pipelines, exact_vertex_math, exact_texture_fetch));
@@ -1137,12 +1152,13 @@ void predict_shader_inventory(const std::filesystem::path& game,
       parse_inventory(std::string(bytes.begin(), bytes.end()), nullptr, nullptr, &text);
   const auto files = shader_files(game);
   std::map<uint64_t, shader_program> disc;
+  material_inventory materials;
   for (const auto& path : files)
-    scan_package(read_file(path), disc);
+    scan_package(path, disc, &materials, report);
   auto available = disc;
   const auto origins = apply_variants(text, available);
-  auto predicted =
-      predict(files, known, origins, available, [](auto, auto, auto) {}, report, all_candidates);
+  auto predicted = predict(
+      materials, known, origins, available, [](auto, auto, auto) {}, report, all_candidates);
   text += "# [inferred]\n";
   for (const auto& [hash, program] : predicted.programs)
     if (!available.contains(hash))

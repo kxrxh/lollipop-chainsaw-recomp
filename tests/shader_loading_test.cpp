@@ -35,6 +35,26 @@ int main() try {
   ImGui::EndFrame();
   if (cancelled != 1)
     throw std::runtime_error("Escape must invoke the shader Cancel action");
+
+  // The SDK keeps counting guest frames across title restarts.
+  for (int i = 0; i < 40; ++i)
+    gpu.ReportFrame();
+  auto loading = lollipop::make_game_loading(gpu);
+  if (loading->WantsExclusiveInput() || !loading->NeedsContinuousPaint())
+    throw std::runtime_error("Startup feedback must animate without blocking game input");
+  const auto visible = [&] {
+    ImGui::NewFrame();
+    const bool open = loading->Draw(io);
+    ImGui::EndFrame();
+    return open;
+  };
+  for (int i = 0; i < 32; ++i) {
+    if (!visible() || !visible())
+      throw std::runtime_error("Overlay repaints must not advance the startup movie");
+    gpu.ReportFrame();
+  }
+  if (visible())
+    throw std::runtime_error("Dismiss startup feedback when the loading movie takes over");
   return 0;
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';

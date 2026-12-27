@@ -222,9 +222,17 @@ int main(int argc, char** argv) try {
       check(std::string(bytes.begin(), bytes.end()) ==
                 header + observed + "\n# [inferred]\n" + pipeline_record(expected) + '\n',
             "Separate predictions from a final record without a newline");
-      lollipop::prepare_shader_inventory(root / "prediction", root / "predicted-cache",
-                                         header + observed + '\n' + generic + '\n',
-                                         [](auto, auto, auto) {});
+      const auto seed_inventory = header + observed + '\n' + generic + '\n';
+      const auto package = root / "prediction/AshGame/GlobalShaderCache-Xbox360.bin";
+      const auto held = root / "scanned.bin";
+      lollipop::prepare_shader_inventory(
+          root / "prediction", root / "predicted-cache", seed_inventory,
+          [&](std::string_view stage, uint32_t done, uint32_t total) {
+            // A cold launch must already have the metadata when it finishes the disc scan.
+            if (stage == "Reading game shaders" && done == total)
+              std::filesystem::rename(package, held);
+          });
+      std::filesystem::rename(held, package);
       const auto predicted = read_bytes(root / "predicted-cache/shaders/automatic.xpso");
       check(predicted.size() == 12 + 8 + expected.size() &&
                 std::ranges::equal(std::span(predicted).subspan(20), expected),
@@ -233,6 +241,11 @@ int main(int argc, char** argv) try {
       check(std::filesystem::file_size(prepared) == 12 + 2 * (8 + expected.size()),
             "Precompile the recorded and predicted specializations without the generic PSO");
       const auto cache = root / "predicted-cache";
+      std::filesystem::remove(cache / "shaders/automatic.xpso");
+      lollipop::prepare_shader_inventory(root / "prediction", cache, seed_inventory,
+                                         [](auto, auto, auto) {});
+      check(read_bytes(cache / "shaders/automatic.xpso") == predicted,
+            "Rebuild identical predictions when only the disc shader cache is warm");
       const auto guessed = record(pixel, 15, rov ^ (1ull << 52));
       const auto other = record(pixel, 15, rov ^ (1ull << 53));
       const auto seed = header + "# [recorded]\n" + observed + "\n# [inferred]\n" +
@@ -445,22 +458,40 @@ int main(int argc, char** argv) try {
             material.groups[0].factory == "FLocalVertexFactory" &&
             material.groups[0].shaders[0].hash == metadata.groups[0].shaders[0].hash,
         "Resolve material permutation GUIDs and vertex factories with byte-sized normal settings");
-    auto wrap = [&] {
-      const auto payload = compress(package);
+    auto wrap = [](std::span<const uint8_t> input) {
+      const auto payload = compress(input);
       std::vector<uint8_t> outer(24);
       be32(outer, 0, 0x9e2a83c1);
       be32(outer, 4, 0x20000);
       be32(outer, 8, uint32_t(payload.size()));
-      be32(outer, 12, uint32_t(package.size()));
+      be32(outer, 12, uint32_t(input.size()));
       be32(outer, 16, uint32_t(payload.size()));
-      be32(outer, 20, uint32_t(package.size()));
+      be32(outer, 20, uint32_t(input.size()));
       outer.insert(outer.end(), payload.begin(), payload.end());
       return outer;
     };
-    check(lollipop::read_shader_metadata(wrap()).groups.size() == 1,
+    const auto full = wrap(package);
+    check(lollipop::read_shader_metadata(full).groups.size() == 1 &&
+              lollipop::read_shader_metadata(full, lollipop::shader_package_chunks(full))
+                      .groups.size() == 1,
           "Read fully compressed material shader metadata");
+    // Keep the summary uncompressed and store the rest as one UE3 chunk.
+    const auto body = wrap(std::span(package).subspan(128));
+    std::vector<uint8_t> chunked(package.begin(), package.begin() + 97);
+    append_be32(chunked, {4, 1, 128, uint32_t(package.size() - 128), 128, uint32_t(body.size())});
+    chunked.resize(128);
+    chunked.insert(chunked.end(), body.begin(), body.end());
+    const lollipop::shader_package_chunks chunks(chunked);
+    check(chunks.find(0, std::span(chunked).subspan(128)).size() == package.size() - 128 &&
+              lollipop::read_shader_metadata(chunked, chunks).groups.size() == 1,
+          "Reuse the shader scan's matching cooked chunk");
+    be32(chunked, 117, uint32_t(body.size() - 1));
+    rejects([&] { lollipop::read_shader_metadata(chunked, chunks); });
+    be32(chunked, 117, uint32_t(body.size()));
+    be32(chunked, 109, uint32_t(package.size() - 129));
+    rejects([&] { lollipop::read_shader_metadata(chunked, chunks); });
     be32(package, 4, 0x0008032e);
-    rejects([&] { lollipop::read_shader_metadata(wrap()); });
+    rejects([&] { lollipop::read_shader_metadata(wrap(package)); });
     be32(package, 4, 0x0008032d);
     be32(package, cache_offset + map_end, uint32_t(package.size() + 1));
     rejects([&] { lollipop::read_shader_metadata(package); });

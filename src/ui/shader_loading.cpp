@@ -4,10 +4,48 @@
 #include <cmath>
 
 #include <imgui.h>
+#include <rex/gpu/graphics_system.h>
 #include <rex/ui/ui_system.h>
 
 namespace lollipop {
 namespace {
+void draw_spinner(ImDrawList& draw, ImVec2 center, float scale) {
+  const float rotation = float(std::fmod(ImGui::GetTime(), 1.0)) * 6.2831853f;
+  draw.PathArcTo(center, 9 * scale, rotation, rotation + 4.712389f, 24);
+  draw.PathStroke(ImGui::GetColorU32(ImVec4(1, 0.47f, 0.69f, 1)), 0, 3 * scale);
+}
+
+class game_loading final : public rex::ui::DialogBase {
+public:
+  explicit game_loading(rex::gpu::IGraphicsSystem& gpu)
+      : gpu_(gpu), start_(gpu.GetFrameStats().frame_count) {}
+
+  bool Draw(ImGuiIO& io) override {
+    // Both discs start with a clear, a 30-frame black movie and a transition clear.
+    // Count guest swaps only. Overlay repaints continue while the engine is loading.
+    if (gpu_.GetFrameStats().frame_count - start_ >= 32)
+      return false;
+
+    constexpr auto label = "Starting game";
+    const float scale = std::clamp(io.DisplaySize.y / 720, 0.75f, 2.0f);
+    auto* draw = ImGui::GetForegroundDrawList();
+    const float size = 18 * scale;
+    auto* font = ImGui::GetFont();
+    const auto text = font->CalcTextSizeA(size, io.DisplaySize.x, 0, label);
+    const ImVec2 end(io.DisplaySize.x - 24 * scale, io.DisplaySize.y - 24 * scale);
+    const ImVec2 pos(end.x - text.x - 58 * scale, end.y - 44 * scale);
+    draw->AddRectFilled(pos, end, IM_COL32(33, 23, 33, 235), 8 * scale);
+    draw_spinner(*draw, {pos.x + 22 * scale, pos.y + 22 * scale}, scale);
+    draw->AddText(font, size, {pos.x + 42 * scale, pos.y + (44 * scale - text.y) / 2},
+                  IM_COL32_WHITE, label);
+    return true;
+  }
+
+private:
+  rex::gpu::IGraphicsSystem& gpu_;
+  uint64_t start_;
+};
+
 class shader_loading final : public rex::ui::DialogBase {
 public:
   shader_loading(std::shared_ptr<shader_loading_state> state, std::function<void()> close)
@@ -50,10 +88,7 @@ public:
     ImGui::TextUnformatted(stage.c_str());
     const auto cursor = ImGui::GetCursorScreenPos();
     const ImVec2 center(cursor.x + 12 * scale, cursor.y + 14 * scale);
-    auto* draw = ImGui::GetWindowDrawList();
-    const float rotation = float(std::fmod(ImGui::GetTime(), 1.0)) * 6.2831853f;
-    draw->PathArcTo(center, 9 * scale, rotation, rotation + 4.712389f, 24);
-    draw->PathStroke(ImGui::GetColorU32(ImVec4(1, 0.47f, 0.69f, 1)), 0, 3 * scale);
+    draw_spinner(*ImGui::GetWindowDrawList(), center, scale);
     ImGui::Dummy(ImVec2(30 * scale, 28 * scale));
     ImGui::SameLine();
     ImGui::TextUnformatted("Preparing for smoother gameplay...");
@@ -91,5 +126,9 @@ private:
 std::unique_ptr<rex::ui::IDialog> make_shader_loading(std::shared_ptr<shader_loading_state> state,
                                                       std::function<void()> close) {
   return std::make_unique<shader_loading>(std::move(state), std::move(close));
+}
+
+std::unique_ptr<rex::ui::IDialog> make_game_loading(rex::gpu::IGraphicsSystem& gpu) {
+  return std::make_unique<game_loading>(gpu);
 }
 } // namespace lollipop
