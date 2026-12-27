@@ -67,7 +67,7 @@ diff --git a/src/kernel/apu.cpp b/src/kernel/apu.cpp
 diff --git a/src/kernel/xma/context.cpp b/src/kernel/xma/context.cpp
 --- a/src/kernel/xma/context.cpp
 +++ b/src/kernel/xma/context.cpp
-@@ -89,6 +89,10 @@
+@@ -89,6 +89,10 @@ bool XMAContext::Work() {
    }
 
    std::lock_guard<std::mutex> lock(lock_);
@@ -78,7 +78,7 @@ diff --git a/src/kernel/xma/context.cpp b/src/kernel/xma/context.cpp
    SetEnabled(false);
 
    auto context_ptr = GetAddressSpace()->TranslateVirtual(GetGuestPtr());
-@@ -201,6 +205,7 @@
+@@ -201,6 +205,7 @@ void XMAContext::Release() {
    std::lock_guard<std::mutex> lock(lock_);
    REX_ASSERT(IsAllocated());
 
@@ -86,14 +86,22 @@ diff --git a/src/kernel/xma/context.cpp b/src/kernel/xma/context.cpp
    SetAllocated(false);
    ResetDecoderState();
    auto context_ptr = GetAddressSpace()->TranslateVirtual(GetGuestPtr());
+@@ -651,6 +656,7 @@ void XMAContext::Decode(XMA_CONTEXT_DATA* data) {
+   PreparePacket(packet_info.current_frame_size, padding_start);
+   const bool decoded = DecodePacket(av_context_, av_packet_, av_frame_);
+   if (decoded) {
++    REX_PERF_INC("xma_frames_decoded");
+     ConvertFrame(reinterpret_cast<const u8**>(&av_frame_->data), static_cast<bool>(data->is_stereo),
+                  decoded_frame_.data());
+
 diff --git a/src/kernel/xma/decoder.cpp b/src/kernel/xma/decoder.cpp
 --- a/src/kernel/xma/decoder.cpp
 +++ b/src/kernel/xma/decoder.cpp
-@@ -264,6 +264,7 @@
-         auto& context = contexts_[context_id];
-         if (context.Work()) {
-           context.SignalWorkDone();
-+          REX_PERF_INC("xma_frames_decoded");
-         }
+@@ -107,7 +107,6 @@ void XMADecoder::WorkerThreadMain(const std::stop_token& stop) {
+       bool worked = context.Work();
+       if (worked) {
+         context.SignalWorkDone();
+-        REX_PERF_INC("xma_frames_decoded");
        }
+       did_work = did_work || worked;
      }
