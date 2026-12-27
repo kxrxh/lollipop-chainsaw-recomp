@@ -4,6 +4,9 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <rex/memory/virtual_memory.h>
 #include <thread>
 
@@ -79,10 +82,47 @@ bool check_game_bridge() {
          dialog.selection() == 0 && !dialog.request();
 }
 
+bool check_bridge_startup(input_fixture& app) {
+  namespace fs = std::filesystem;
+  using namespace std::chrono_literals;
+  using clock = std::chrono::steady_clock;
+  const auto root =
+      fs::current_path() / "bridge-test" / std::to_string(clock::now().time_since_epoch().count());
+  if (!fs::create_directories(root))
+    return false;
+  const auto directory = root / "control";
+  std::ofstream(root / "pending.txt", std::ios::binary) << "first\nget lollipop_film_grain\n";
+  bool received = false;
+  {
+    std::jthread sender([&](std::stop_token stop) {
+      while (!stop.stop_requested() && !fs::is_directory(directory))
+        std::this_thread::yield();
+      if (!stop.stop_requested())
+        fs::rename(root / "pending.txt", directory / "command.txt");
+    });
+    auto worker = lollipop::start_test_bridge(app.GetInput(), app.GetUI(), directory, [] {});
+    const auto deadline = clock::now() + 2s;
+    while (clock::now() < deadline) {
+      std::ifstream response(directory / "response.txt");
+      std::string id, result;
+      if (std::getline(response, id) && std::getline(response, result) && !response.eof()) {
+        received = id == "first" && result == "ok false";
+        break;
+      }
+      std::this_thread::sleep_for(5ms);
+    }
+  }
+  fs::remove(directory / "command.txt");
+  fs::remove(directory / "response.txt");
+  fs::remove(directory);
+  fs::remove(root);
+  return received;
+}
+
 int main() {
   if (!check_game_bridge())
     return 27;
-  input_fixture app("lollipop-test-bridge");
+  input_fixture app("lollipop-test-bridge", true);
   auto controls = std::make_shared<test_controls>();
   const auto run = [&](const std::string& s) { return execute_test_command(*controls, s); };
   for (const auto* command : {"mouse_motion", "mouse_motion 1", "mouse_motion nan 0",
@@ -126,6 +166,8 @@ int main() {
   if (run("set lollipop.film_grain false") != "ok false" ||
       run("get lollipop_film_grain") != "ok false")
     return 1;
+  if (!check_bridge_startup(app))
+    return 44;
   if (!run("set lollipop.language JPN").starts_with("error setting requires restart"))
     return 100;
   for (const auto* invalid :

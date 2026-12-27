@@ -26,6 +26,13 @@
 
 namespace lollipop {
 namespace {
+std::string read_request(const std::filesystem::path& directory) {
+  std::ifstream file(directory / "command.txt", std::ios::binary);
+  std::array<char, 640> buffer{};
+  file.read(buffer.data(), buffer.size());
+  return std::string(buffer.data(), size_t(file.gcount()));
+}
+
 std::string capture_frame(const std::filesystem::path& path) {
   auto* graphics = REX_INTERFACE(rex::gpu::IGraphicsSystem);
   if (!graphics)
@@ -235,25 +242,21 @@ std::string execute_test_command(test_controls& controls, const std::string& com
 
 std::jthread start_test_bridge(rex::hid::IInputSystem& input, rex::ui::IUISystem& ui,
                                const std::filesystem::path& directory, std::function<void()> quit) {
+  // Clients send as soon as the directory appears. Ignore only a previous session's command.
+  auto previous = read_request(directory);
   std::filesystem::create_directories(directory);
   auto controls = std::make_shared<test_controls>();
   input.SetTestInput([controls](bool& keyboard) {
     keyboard = controls->keyboard_input.load();
     return controls->read_pad(keyboard);
   });
-  return std::jthread([controls, &input, &ui, directory,
-                       quit = std::move(quit)](std::stop_token stop) {
-    std::string last_request;
-    bool first_poll = true;
+  return std::jthread([controls, &input, &ui, directory, quit = std::move(quit),
+                       last_request = std::move(previous)](std::stop_token stop) mutable {
     while (!stop.stop_requested()) {
-      std::ifstream file(directory / "command.txt", std::ios::binary);
-      std::array<char, 640> buffer{};
-      file.read(buffer.data(), buffer.size());
-      std::string request(buffer.data(), size_t(file.gcount()));
-      file.close();
-      if (!first_poll && !request.empty() && request != last_request) {
-        last_request = request;
-        std::istringstream lines(request);
+      auto request = read_request(directory);
+      if (!request.empty() && request != last_request) {
+        last_request = std::move(request);
+        std::istringstream lines(last_request);
         std::string id, command;
         std::getline(lines, id);
         std::getline(lines, command);
@@ -341,8 +344,6 @@ std::jthread start_test_bridge(rex::hid::IInputSystem& input, rex::ui::IUISystem
           ui.PostTask(std::move(execute));
         }
       }
-      last_request = request;
-      first_poll = false;
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     controls->active.store(false);

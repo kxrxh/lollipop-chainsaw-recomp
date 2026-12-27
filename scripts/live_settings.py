@@ -9,7 +9,7 @@ import time
 from .frames import measure
 from .game_session import GameSession, new_output, test_arguments
 from .run_game import launch_arguments
-from .test_control import read_text, request
+from .test_control import read_text
 
 
 def add_arguments(parser):
@@ -43,17 +43,11 @@ def main(args):
         "--lollipop.vignette=true", "--gpu.xenos.store_shaders=false",
     ])
     with GameSession(args.build_directory, arguments, control, log) as game:
-        def bridge_ready():
-            if not control.is_dir() or "Frame output" not in read_text(log):
-                return False
-            try:
-                return request(control, "get lollipop_fps", timeout=0.5) == "ok 60"
-            except RuntimeError:
-                return False
-
-        # The bridge deliberately ignores a command present on its first poll.
-        game.wait(bridge_ready, 240, "Test bridge did not start")
+        game.wait(lambda: control.is_dir() and "Frame output" in read_text(log),
+                  240, "Test bridge did not start")
         command = game.command
+        if command("get lollipop_fps") != "ok 60":
+            raise RuntimeError("Unexpected starting frame rate.")
 
         def wait_for_scale(scale):
             expected = f"ok {1280 * scale}x{720 * scale}"
