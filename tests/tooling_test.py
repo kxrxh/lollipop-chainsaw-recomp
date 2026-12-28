@@ -27,12 +27,15 @@ class ToolingTest(unittest.TestCase):
         program = self.root / "launcher"
         program.write_bytes(b"launcher fixture")
         profile = (build_tools.ROOT / "recomplauncher.json").read_bytes()
+        start = json.loads(profile)["start"]
+        self.assertEqual(start["opens"], "game")
+        self.assertEqual(start["args"][0], "--play")
         licenses = {f"LICENSE.{name}": (build_tools.ROOT / f"launcher/assets/LICENSE.{name}").read_bytes()
                     for name in ("RecompAchievements", "rcheevos", "cJSON")}
         for windows in (True, False):
             output = launcher_build.release_archive(program, self.root, windows=windows)
             name = "Lollipop Chainsaw Launcher.exe" if windows else "lollipop-launcher"
-            self.assertIn(name, json.loads(profile)["start"]["program"])
+            self.assertIn(name, start["program"])
             expected = {name: b"launcher fixture", "recomplauncher.json": profile, **licenses}
             if windows:
                 with zipfile.ZipFile(output) as archive:
