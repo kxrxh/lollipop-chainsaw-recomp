@@ -8,6 +8,7 @@
 #include <rex/memory.h>
 #include <rex/memory/virtual_memory.h>
 #include <stdexcept>
+#include <string>
 
 namespace {
 void check(bool value, const char* message) {
@@ -37,6 +38,47 @@ int main() try {
   auto read = [&](uint32_t address) {
     return rex::memory::load_and_swap<uint32_t>(memory.base + address);
   };
+
+  constexpr auto scene_flag = "lollipop.screen_percentage";
+  constexpr auto percentage = lollipop::guest_address(0x83369678, 0x83369738);
+  constexpr auto upscale = lollipop::guest_address(0x8336967C, 0x8336973C);
+  constexpr auto editor = lollipop::guest_address(0x83369750, 0x83369810);
+  auto scene_scale = [&] { return rex::memory::load_and_swap<float>(memory.base + percentage); };
+  put(percentage, 75.0f);
+  put(upscale, 0u);
+  put(editor, 0u);
+  put(upscale + 4, 1280u);
+  put(upscale + 8, 720u);
+  lollipop::initialize_screen_percentage(memory.base);
+  check(scene_scale() == 75.0f && read(upscale) == 0, "Default preserves native scene settings");
+  for (const auto* bad : {"24", "101", "50.5", "invalid"})
+    check(!lollipop::settings::SetFlagFromCommandLine(scene_flag, bad),
+          "Reject invalid scene percentages");
+  for (const auto* wanted : {"25", "50", "99"}) {
+    check(lollipop::settings::SetFlagFromCommandLine(scene_flag, wanted),
+          "Accept scene percentage at launch");
+    lollipop::initialize_screen_percentage(memory.base);
+    check(scene_scale() == std::stof(wanted) && read(upscale) == 1 && read(upscale + 4) == 1280 &&
+              read(upscale + 8) == 720,
+          "Scale only the scene and enable native upscaling before the HUD");
+  }
+  put(upscale, 0u);
+  for (const auto invalid : {0.0f, -1.0f, 101.0f, std::numeric_limits<float>::quiet_NaN()}) {
+    put(percentage, invalid);
+    const auto original = read(percentage);
+    lollipop::initialize_screen_percentage(memory.base);
+    check(read(percentage) == original && read(upscale) == 0,
+          "Invalid native scene scale leaves both fields untouched");
+  }
+  put(percentage, 100.0f);
+  put(upscale, 2u);
+  lollipop::initialize_screen_percentage(memory.base);
+  check(scene_scale() == 100.0f && read(upscale) == 2, "Reject unknown native upscaling values");
+  put(upscale, 0u);
+  put(editor, 1u);
+  lollipop::initialize_screen_percentage(memory.base);
+  check(scene_scale() == 100.0f && read(upscale) == 0, "Respect the native editor guard");
+
   constexpr auto game_size = lollipop::guest_address(0x833696A8, 0x83369768);
   constexpr auto render_size = lollipop::guest_address(0x83369740, 0x83369800);
   constexpr auto density = lollipop::guest_address(0x833696B0, 0x83369770);

@@ -21,7 +21,7 @@
 #include <objidl.h>
 
 #include <gdiplus.h>
-#else
+#elif !defined(__ANDROID__)
 #include <cairo.h>
 #endif
 
@@ -129,6 +129,7 @@ std::wstring key_label(std::string_view flag) {
   return std::wstring(key.begin(), key.end());
 }
 
+#ifndef __ANDROID__
 #ifdef _WIN32
 void comic_shading(Gdiplus::Graphics &g, Gdiplus::GraphicsPath &shape) {
   Gdiplus::RectF bounds;
@@ -516,6 +517,7 @@ void upscale_controller_prompt(std::vector<uint8_t> &package, const prompt &p) {
   write32(package, offset + p.size - 28, 128);
   write32(package, offset + p.size - 24, 128);
 }
+#endif
 
 }  // namespace
 
@@ -624,6 +626,9 @@ bool cache_keyboard_prompts(std::span<const uint8_t> package, const std::filesys
 }
 
 prompt_packages make_prompt_packages(std::span<const uint8_t> startup) {
+#ifdef __ANDROID__
+  throw std::runtime_error("Android builds use the original gamepad prompts");
+#else
   constexpr std::array<uint8_t, 32> expected = {
       0x44, 0x19, 0x7b, 0x07, 0x5e, 0x3f, 0x8f, 0x98, 0x6f, 0x51, 0x99,
       0xb5, 0xe7, 0xbf, 0xfc, 0xa9, 0xb0, 0xa7, 0x1b, 0x2a, 0xb3, 0x8b,
@@ -657,6 +662,7 @@ prompt_packages make_prompt_packages(std::span<const uint8_t> startup) {
     paint_prompt(package, p, movement);
   }
   return {std::move(package), std::move(gamepad)};
+#endif
 }
 
 std::vector<prompt_variants> make_prompt_variants(

@@ -19,6 +19,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     modules = {
         "sdk": "sdk_build", "build": "build", "run": "run_game",
+        "android": "android_build", "android-deploy": "deploy_android",
         "import-game": "game", "launcher": "launcher_build",
         "pack-sdk": "pack_sdk", "pack-compiler": "pack_compiler",
         "rust-notices": "rust_notices", "package-macos": "pack_macos",

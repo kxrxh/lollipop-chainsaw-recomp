@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-if(WIN32 AND CMAKE_GENERATOR MATCHES "Ninja")
+if(CMAKE_HOST_WIN32 AND CMAKE_GENERATOR MATCHES "Ninja")
     # Keep object paths containing shell metacharacters out of cmd.exe commands.
     set(CMAKE_NINJA_FORCE_RESPONSE_FILE ON)
     # Shorten nested SDK object names early enough for Ninja's .obj.rsp files.
@@ -14,27 +14,29 @@ endif()
 
 find_package(rexglue 0.16.1 EXACT REQUIRED CONFIG)
 
-include(FetchContent)
-set(ach_revision ba51afdb16f59bd6bb3a7171a39c9b7ef2ae96f6)
-FetchContent_Declare(ach
-    # Ninja appends .rsp to object paths. Leave room under the Windows path limit.
-    BINARY_DIR "${CMAKE_BINARY_DIR}/ach"
-    URL https://codeload.github.com/elripalda/RecompAchievements/tar.gz/${ach_revision}
-    URL_HASH SHA256=bd41354c79eddff9b3aaae96958799b4709735a59e9cde07be0dbeb8cc067cc4
-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-    SOURCE_SUBDIR sdk)
-FetchContent_MakeAvailable(ach)
-if(NOT TARGET rl_achievements)
-    # Brackets in the install path can prevent CMake from stripping the archive root.
-    add_subdirectory("${ach_SOURCE_DIR}/RecompAchievements-${ach_revision}/sdk" "${ach_BINARY_DIR}")
-endif()
+if(NOT ANDROID)
+    include(FetchContent)
+    set(ach_revision ba51afdb16f59bd6bb3a7171a39c9b7ef2ae96f6)
+    FetchContent_Declare(ach
+        # Ninja appends .rsp to object paths. Leave room under the Windows path limit.
+        BINARY_DIR "${CMAKE_BINARY_DIR}/ach"
+        URL https://codeload.github.com/elripalda/RecompAchievements/tar.gz/${ach_revision}
+        URL_HASH SHA256=bd41354c79eddff9b3aaae96958799b4709735a59e9cde07be0dbeb8cc067cc4
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        SOURCE_SUBDIR sdk)
+    FetchContent_MakeAvailable(ach)
+    if(NOT TARGET rl_achievements)
+        # Brackets in the install path can prevent CMake from stripping the archive root.
+        add_subdirectory("${ach_SOURCE_DIR}/RecompAchievements-${ach_revision}/sdk" "${ach_BINARY_DIR}")
+    endif()
 
-get_target_property(ach_sdk rl_achievements SOURCE_DIR)
-if(ach_sdk MATCHES "\\[")
-    # The SDK's own glob also treats literal brackets as a character class.
-    string(REPLACE "[" "[[]" ach_glob "${ach_sdk}/third_party/rcheevos/src")
-    file(GLOB ach_runtime "${ach_glob}/runtime/*.c" "${ach_glob}/util/*.c")
-    target_sources(rl_achievements PRIVATE ${ach_runtime})
+    get_target_property(ach_sdk rl_achievements SOURCE_DIR)
+    if(ach_sdk MATCHES "\\[")
+        # The SDK's own glob also treats literal brackets as a character class.
+        string(REPLACE "[" "[[]" ach_glob "${ach_sdk}/third_party/rcheevos/src")
+        file(GLOB ach_runtime "${ach_glob}/runtime/*.c" "${ach_glob}/util/*.c")
+        target_sources(rl_achievements PRIVATE ${ach_runtime})
+    endif()
 endif()
 
 set(LOLLIPOP_MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/lollipop_manifest.toml"
@@ -69,6 +71,11 @@ add_custom_target(lollipop_codegen
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     VERBATIM)
 
+if(ANDROID)
+    # TitleRuntime reads the complete mappings from lollipop_init.cpp. The unused
+    # standalone registrar produces a single 51k-call function on ARM64.
+    list(REMOVE_ITEM GENERATED_SOURCES "${LOLLIPOP_GENERATED_DIR}/lollipop_register.cpp")
+endif()
 add_library(lollipop_recomp OBJECT ${GENERATED_SOURCES})
 target_include_directories(lollipop_recomp PRIVATE "${LOLLIPOP_GENERATED_DIR}")
 target_link_libraries(lollipop_recomp PRIVATE rex::sdk)
@@ -81,6 +88,8 @@ add_library(lollipop_host_sdk STATIC src/settings/runtime_settings.cpp src/game/
 if(WIN32)
     target_link_libraries(lollipop_host_sdk PUBLIC bcrypt)
     set(prompt_renderer gdiplus)
+elseif(ANDROID)
+    target_link_libraries(lollipop_host_sdk PUBLIC SDL3::SDL3)
 else()
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
     find_package(PkgConfig REQUIRED)
@@ -95,14 +104,20 @@ add_library(lollipop_guest_hooks STATIC src/game/combat_timing.cpp src/game/timi
     src/input/mouse_camera.cpp)
 target_link_libraries(lollipop_guest_hooks PUBLIC lollipop_host_sdk)
 
-add_library(lollipop_shader_support STATIC src/game/shader_inventory.cpp src/game/shader_metadata.cpp
-    src/game/package_lzx.cpp)
+add_library(lollipop_shader_support STATIC src/game/package_lzx.cpp)
 target_link_libraries(lollipop_shader_support PUBLIC lollipop_host_sdk)
 
-add_executable(lollipop WIN32
-    src/main.cpp
+if(ANDROID)
+    add_library(lollipop SHARED src/main.cpp src/input/touch_controls.cpp)
+    target_link_options(lollipop PRIVATE -Wl,--strip-debug)
+    target_link_libraries(lollipop PRIVATE ${CMAKE_DL_LIBS})
+else()
+    target_sources(lollipop_shader_support PRIVATE src/game/shader_inventory.cpp src/game/shader_metadata.cpp)
+    add_executable(lollipop WIN32 src/main.cpp src/game/launcher_achievements.cpp src/input/keyboard_controls.cpp)
+    target_link_libraries(lollipop PRIVATE ${prompt_renderer} rl_achievements)
+endif()
+target_sources(lollipop PRIVATE
     src/app/application.cpp
-    src/game/launcher_achievements.cpp
     src/game/game_settings.cpp
     src/game/cheats.cpp
     src/game/costume_dlc.cpp
@@ -114,7 +129,6 @@ add_executable(lollipop WIN32
     src/game/post_process.cpp
     src/game/shadow_settings.cpp
     src/game/startup_hooks.cpp
-    src/input/keyboard_controls.cpp
     src/input/prompt_artwork.cpp
     src/input/live_prompts.cpp
     src/settings/pc_settings.cpp
@@ -135,7 +149,7 @@ if(WIN32)
     set_property(SOURCE assets/lollipop.rc APPEND PROPERTY OBJECT_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/pipelines.txt")
     target_include_directories(lollipop PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/assets")
-else()
+elseif(NOT ANDROID)
     target_link_libraries(lollipop PRIVATE SDL3::SDL3)
     set(pipeline_inventory "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/pipelines.txt")
     set_property(TARGET lollipop APPEND PROPERTY LINK_DEPENDS "${pipeline_inventory}")
@@ -144,9 +158,16 @@ else()
             "$<TARGET_FILE_DIR:lollipop>/pipelines.txt" VERBATIM)
 endif()
 target_include_directories(lollipop PRIVATE "${LOLLIPOP_GENERATED_DIR}")
-target_link_libraries(lollipop PRIVATE lollipop_recomp lollipop_guest_hooks lollipop_shader_support
-    ${prompt_renderer} rl_achievements)
+target_link_libraries(lollipop PRIVATE lollipop_recomp lollipop_guest_hooks lollipop_shader_support)
 rexglue_configure_target(lollipop)
+if(ANDROID)
+    # ReXGlue 0.16.1 uses this template for the activity and native library list.
+    set(_rexglue_android_manifest "${CMAKE_CURRENT_SOURCE_DIR}/src/app/AndroidManifest.xml.in")
+    rexglue_add_android_apk(lollipop_android TARGET lollipop
+        PACKAGE org.lcrecomp.lollipop LABEL "Lollipop Chainsaw")
+    return()
+endif()
+
 add_custom_command(TARGET lollipop POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E touch
         "$<TARGET_FILE_DIR:lollipop>/shader-precompile-v1.ready"

@@ -1,0 +1,16 @@
+diff --git a/cmake/rexglue_host_tool.cmake b/cmake/rexglue_host_tool.cmake
+--- a/cmake/rexglue_host_tool.cmake
++++ b/cmake/rexglue_host_tool.cmake
+@@ -39,6 +39,12 @@ endfunction ()
+ #
+ # Defines rex::rexglue as an imported executable at the tool.
+ function (rexglue_add_host_tool)
++  if (REXGLUE_HOST_TOOL)
++    add_custom_target(rexglue-host)
++    add_executable(rex::rexglue IMPORTED GLOBAL)
++    set_target_properties(rex::rexglue PROPERTIES IMPORTED_LOCATION "${REXGLUE_HOST_TOOL}")
++    return()
++  endif ()
+   _rexglue_host_preset(preset)
+   set(build "${PROJECT_BINARY_DIR}/rexglue-host")
+   set(dir "${REXGLUE_ROOT}/out/${preset}/Release")

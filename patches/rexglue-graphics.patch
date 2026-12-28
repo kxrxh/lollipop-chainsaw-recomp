@@ -156,13 +156,37 @@ diff --git a/src/gpu/graphics_system.cpp b/src/gpu/graphics_system.cpp
 
  #include <rex/logging/log_category.h>
  #include <rex/platform.h>
-@@ -14,10 +16,105 @@ namespace rex::gpu {
+@@ -14,10 +16,129 @@ namespace rex::gpu {
 
  namespace {
 
-+std::atomic<std::shared_ptr<const ShaderPrecompileCallback>> shader_precompile_callback;
++#if defined(__cpp_lib_atomic_shared_ptr)
++template <typename T>
++using CallbackSlot = std::atomic<std::shared_ptr<const T>>;
++#else
++// Android NDK r29 libc++ lacks the atomic<shared_ptr> specialization.
++// Take a snapshot before calling into the application on a GPU thread.
++template <typename T>
++class CallbackSlot {
++ public:
++  void store(std::shared_ptr<const T> callback) {
++    std::lock_guard lock(mutex_);
++    callback_.swap(callback);
++  }
++  std::shared_ptr<const T> load() {
++    std::lock_guard lock(mutex_);
++    return callback_;
++  }
++
++ private:
++  std::mutex mutex_;
++  std::shared_ptr<const T> callback_;
++};
++#endif
++
++CallbackSlot<ShaderPrecompileCallback> shader_precompile_callback;
 +std::atomic<bool> shader_precompile_cancelled{false};
-+std::atomic<std::shared_ptr<const TextureDataCallback>> texture_data_callback;
++CallbackSlot<TextureDataCallback> texture_data_callback;
 +
 +std::mutex scale_mutex;
 +u64 scale_revision = 0;
@@ -262,7 +286,7 @@ diff --git a/src/gpu/graphics_system.cpp b/src/gpu/graphics_system.cpp
  rex::gpu::GraphicsSettings::GraphicsSettings() : SettingOwner("gpu") {}
 
  GraphicsSystem::GraphicsSystem() : state_(std::make_unique<State>(*this)) {}
-@@ -161,6 +258,9 @@ Result<void> GraphicsSystem::AttachTitle(const TitleInfo& info, IPhysicalMemory&
+@@ -161,6 +282,9 @@ Result<void> GraphicsSystem::AttachTitle(const TitleInfo& info, IPhysicalMemory&
      state_->memory = &memory;
      return {};
    }
@@ -272,7 +296,7 @@ diff --git a/src/gpu/graphics_system.cpp b/src/gpu/graphics_system.cpp
    return state_->driver->AttachTitle(info, memory, watch, interrupts);
  }
 
-@@ -172,9 +272,11 @@ void GraphicsSystem::DetachTitle() {
+@@ -172,9 +296,11 @@ void GraphicsSystem::DetachTitle() {
    }
  }
 

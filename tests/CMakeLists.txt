@@ -169,6 +169,12 @@ add_executable(lollipop_cheats_menu_test tests/cheats_menu_test.cpp
 target_link_libraries(lollipop_cheats_menu_test PRIVATE lollipop_guest_hooks)
 add_test(NAME lollipop_cheats_menu COMMAND lollipop_cheats_menu_test)
 
+add_executable(lollipop_settings_menu_test tests/settings_menu_test.cpp
+    src/ui/settings_menu.cpp src/ui/menu_text.cpp src/settings/pc_settings.cpp)
+target_link_libraries(lollipop_settings_menu_test PRIVATE lollipop_host_sdk)
+add_test(NAME lollipop_settings_menu COMMAND lollipop_settings_menu_test
+    "${CMAKE_CURRENT_BINARY_DIR}/settings-test/gamepad.toml")
+
 add_executable(lollipop_shader_loading_test tests/shader_loading_test.cpp src/ui/shader_loading.cpp)
 target_link_libraries(lollipop_shader_loading_test PRIVATE lollipop_host_sdk)
 add_test(NAME lollipop_shader_cancellation COMMAND lollipop_shader_loading_test)
@@ -181,6 +187,10 @@ add_executable(lollipop_mouse_camera_test tests/mouse_camera_test.cpp
     src/input/keyboard_controls.cpp)
 target_link_libraries(lollipop_mouse_camera_test PRIVATE lollipop_guest_hooks)
 add_test(NAME lollipop_mouse_camera COMMAND lollipop_mouse_camera_test)
+
+add_executable(lollipop_touch_controls_test tests/touch_controls_test.cpp src/input/touch_controls.cpp)
+target_link_libraries(lollipop_touch_controls_test PRIVATE lollipop_host_sdk SDL3::SDL3)
+add_test(NAME lollipop_touch_controls COMMAND lollipop_touch_controls_test)
 
 # Every executable exchanging C++ objects with SDK modules must use the SDK allocator.
 get_property(lollipop_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
@@ -203,6 +213,9 @@ if(LOLLIPOP_SCRIPT_TESTS)
     add_test(NAME lollipop_game_import
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools.py"
             check --pattern prepare_game_test.py)
+    add_test(NAME lollipop_android_deploy
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools.py"
+            check --pattern deploy_android_test.py)
     add_test(NAME lollipop_portable_tooling
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools.py"
             check --pattern tooling_test.py)

@@ -27,17 +27,22 @@
 #include <rex/platform/file.h>
 #include <rex/string/text.h>
 #include <rex/ui/ui_system.h>
+#ifdef __ANDROID__
+#include "input/touch_controls.h"
+#else
 #include <rex/xam/achievement_manager.h>
+
+#include "game/launcher_achievements.h"
+#include "game/shader_inventory.h"
+#include "game/startup_hooks.h"
+#include "input/keyboard_controls.h"
+#endif
 
 #include "game/asset_file.h"
 #include "game/cheats.h"
 #include "game/game_menus.h"
 #include "game/languages.h"
-#include "game/launcher_achievements.h"
-#include "game/shader_inventory.h"
-#include "game/startup_hooks.h"
 #include "game/timing_hooks.h"
-#include "input/keyboard_controls.h"
 #include "input/live_prompts.h"
 #include "input/prompt_artwork.h"
 #include "lollipop_init.h"
@@ -90,6 +95,33 @@ protected:
     // NVIDIA's bindless path can hang during junkyard texture-cache churn.
     REX_TRY_VOID(registry.SetText(layer, "gpu.d3d12.bindless", "false"));
 #endif
+#ifdef __ANDROID__
+    // ReXActivity points XDG_DATA_HOME at this package's external files directory.
+    // The launcher icon supplies no arguments, and /proc/self/exe is app_process.
+    const auto files = rex::platform::GetUserFolder();
+    if (files.empty())
+      return rex::Err(rex::ErrorCategory::kRuntime, "Android app storage is unavailable.");
+    REX_TRY_VOID(root.SetText(layer, rex::string::PathToUTF8(files)));
+    REX_TRY_VOID(registry.SetText(layer, "title.game_root", "{app.root}/game"));
+    REX_TRY_VOID(REX_PATHS().cache_root.SetText(layer, "{app.root}/cache"));
+    REX_TRY_VOID(registry.SetText(rex::SettingLayer::kLock, "hid.mnk_mode", "false"));
+    REX_TRY_VOID(registry.SetText(layer, "ui.window_width", "1280"));
+    REX_TRY_VOID(registry.SetText(layer, "ui.window_height", "720"));
+    REX_TRY_VOID(registry.SetText(layer, "gpu.resolution_scale_x", "1"));
+    REX_TRY_VOID(registry.SetText(layer, "gpu.resolution_scale_y", "1"));
+    REX_TRY_VOID(registry.SetText(layer, "gpu.anisotropic_override", "-1"));
+    // The translated radial blur darkens the prologue bike sequence on Adreno.
+    REX_TRY_VOID(registry.SetText(layer, "gpu.vulkan.native_draws", "true"));
+    REX_TRY_VOID(registry.SetText(layer, "gpu.vulkan.native_render_targets", "true"));
+    // Keep watched uploads resident. Recopying unchanged geometry breaks the
+    // Vulkan render pass on every transfer, forcing tile stores on mobile GPUs.
+    REX_TRY_VOID(registry.SetText(layer, "gpu.xenos.clear_memory_page_state", "false"));
+    REX_TRY_VOID(registry.SetText(layer, "gpu.xenos.exact_write_invalidation", "true"));
+    // The host query path drains the queue for each visibility test. Use
+    // Xenos's conservative visibility fallback and compile new pipelines in parallel.
+    REX_TRY_VOID(registry.SetText(layer, "gpu.xenos.occlusion_query_enable", "false"));
+    REX_TRY_VOID(registry.SetText(layer, "gpu.xenos.async_shader_compilation", "true"));
+#else
     // Complete missing pipelines before presenting new scenery.
     REX_TRY_VOID(registry.SetText(layer, "gpu.xenos.async_shader_compilation", "false"));
     const auto binary = rex::platform::GetExecutableFolder();
@@ -99,17 +131,31 @@ protected:
     REX_TRY_VOID(paths.cache_root.SetText(layer, "{app.user_root}/cache"));
     REX_TRY_VOID(
         paths.config_file.SetText(layer, rex::string::PathToUTF8(binary / "lollipop.toml")));
+#endif
     return registry.SetText(rex::SettingLayer::kTitle, "ui.bind.settings", "");
   }
 
   rex::Result<void> OnInit() override {
     const auto& paths = GetTitleRuntime().GetTitlePaths();
     const auto game = paths.game_root.Get();
+#ifdef __ANDROID__
+    if (settings::Query<bool>("lollipop_precompile_only"))
+      return rex::Err(rex::ErrorCategory::kRuntime, "Android builds cache shaders during play.");
+    std::error_code ec;
+    if (game.empty() || !std::filesystem::is_regular_file(game / "default.xex", ec) ||
+        !std::filesystem::is_directory(game / "AshGame", ec) ||
+        !std::filesystem::is_directory(game / "Engine", ec))
+      return rex::Err(rex::ErrorCategory::kRuntime,
+                      std::format("Copy default.xex, AshGame and Engine from your extracted "
+                                  "disc to {} and restart the game.",
+                                  game.string()));
+#else
     if (game.empty())
       return rex::Err(rex::ErrorCategory::kRuntime,
                       "Please use the LAUNCHER to start Lollipop Chainsaw Recomp.\n\n"
                       "Open Lollipop Chainsaw Launcher, select your game installation, "
                       "and click Play.");
+#endif
     if (std::filesystem::exists(game) &&
         (!std::filesystem::is_directory(game) || paths.entry.Get() != "default.xex" ||
          !matches_disc(game / "default.xex")))
@@ -143,11 +189,19 @@ protected:
     configure_frame_rate();
     if (settings::Query<bool>("lollipop_precompile_only"))
       return rex::Ok();
+#ifndef __ANDROID__
     configure_keyboard_controls();
+#endif
     register_cheats_hotkey(ui);
     ui.AddDialog(make_settings_menu(GetInput(), config, GetGraphics().GetDriverName(),
                                     [this] { RequestShutdown(); }));
     ui.AddDialog(make_cheats_menu(GetInput()));
+#ifdef __ANDROID__
+    // On Android the poll sentinel wakes SDL's own timed wait, spinning a core.
+    SDL_SetHint(SDL_HINT_POLL_SENTINEL, "0");
+    if (settings::GetFlagByName("lollipop_test_directory").empty())
+      ui.AddDialog(make_touch_controls(GetInput()));
+#endif
     return rex::Ok();
   }
 
@@ -158,6 +212,7 @@ protected:
       const bool prepare_only = settings::Query<bool>("lollipop_precompile_only");
       if (!prepare_only) {
         const auto subtitles = configure_languages(game);
+#ifndef __ANDROID__
         auto& achievements = title.GetAchievementManager();
         auto catalog = achievements.ListAchievements();
         for (auto& achievement : catalog)
@@ -167,20 +222,26 @@ protected:
             [this](const rex::xam::AchievementEvent& event) {
               achievements_.unlock(event.achievement.id);
             });
+#endif
         install_game_ui_assets(title, game, cache, subtitles);
         install_live_prompt_updates(title);
         set_game_ui_memory(title.GetMembase().GetBase());
       }
       const auto driver = GetGraphics().GetDriverName();
       if (!prepare_only) {
-        REXLOG_INFO("Video settings at launch: {}, {} FPS limit, VSync {}, render scale {}x{}, "
+        const auto limit = settings::Query<bool>("lollipop_uncapped")
+                               ? "uncapped"
+                               : settings::GetFlagByName("lollipop_fps") + " FPS limit";
+        REXLOG_INFO("Video settings at launch: {}, {}, VSync {}, render scale {}x{}, "
                     "anti-aliasing {}, depth of field {}",
-                    driver, settings::GetFlagByName("lollipop_fps"),
-                    settings::GetFlagByName("vsync"), settings::GetFlagByName("resolution_scale_x"),
+                    driver, limit, settings::GetFlagByName("vsync"),
+                    settings::GetFlagByName("resolution_scale_x"),
                     settings::GetFlagByName("resolution_scale_y"),
                     settings::GetFlagByName("swap_post_effect"),
                     settings::GetFlagByName("lollipop_depth_of_field"));
       }
+      // Android lets the Vulkan driver populate its shader cache as the title runs.
+#ifndef __ANDROID__
       const bool can_prepare = !cache.empty() && settings::Query<bool>("store_shaders") &&
                                (driver == "vulkan" || driver == "d3d12");
       if (prepare_only && !can_prepare)
@@ -194,6 +255,7 @@ protected:
       } else {
         prefetch_recompiled_code();
       }
+#endif
       if (!prepare_only && !rex::app::IsShutdownRequested() && GetUI().HasWindow() &&
           GetGraphics().HasDriver()) {
         game_loading_ = make_game_loading(GetGraphics());
@@ -203,7 +265,9 @@ protected:
       if (!directory.empty() && !rex::app::IsShutdownRequested())
         test_worker_ = start_test_bridge(GetInput(), GetUI(), rex::string::to_path(directory),
                                          [this] { RequestShutdown(); });
+#ifndef __ANDROID__
       update_achievements();
+#endif
       return rex::Ok();
     } catch (const std::exception& ex) {
       return rex::Err(rex::ErrorCategory::kRuntime, ex.what());
@@ -234,19 +298,23 @@ protected:
     rex::app::RequestShutdown(int(status(reason)));
   }
 
+#ifndef __ANDROID__
   void OnRun() override {
     while (!rex::app::IsShutdownRequested() && RunFrame())
       update_achievements();
   }
+#endif
 
   void OnTitleUnload(rex::kernel::TitleRuntime&) override {
     if (const auto* audio = REX_AUDIO())
       REXLOG_INFO("Audio underruns at title unload: {}", audio->GetStats().underruns);
     game_loading_guard_.Reset();
     game_loading_.reset();
+#ifndef __ANDROID__
     achievement_listener_.Reset();
     update_achievements();
     achievements_.stop();
+#endif
     test_worker_ = {};
     stop_live_prompt_updates();
     set_game_ui_memory(nullptr);
@@ -254,6 +322,7 @@ protected:
   }
 
 private:
+#ifndef __ANDROID__
   void update_achievements() {
     achievements_.update(settings::Query<bool>("lollipop_cheats_menu") ||
                          std::ranges::any_of(cheat_options(), [](const auto& option) {
@@ -390,11 +459,14 @@ private:
       report("Cancelled", 0, 0);
     return rex::Ok();
   }
+#endif
   std::jthread test_worker_;
   std::unique_ptr<rex::ui::IDialog> game_loading_;
   rex::ScopeGuard game_loading_guard_;
+#ifndef __ANDROID__
   launcher_achievements achievements_;
   rex::ScopeGuard achievement_listener_;
+#endif
 };
 } // namespace
 

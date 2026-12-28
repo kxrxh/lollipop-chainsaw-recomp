@@ -16,7 +16,10 @@
     "rexglue-gpu-lifetime.patch",
     "rexglue-shader-storage.patch",
     "rexglue-recovery.patch",
-    "rexglue-latency.patch"
+    "rexglue-latency.patch",
+    "rexglue-android.patch",
+    "rexglue-native-vulkan.patch",
+    "rexglue-vulkan-shaders.patch"
   ],
   "windows": {
     "runtime": [

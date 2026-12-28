@@ -26,12 +26,16 @@ struct game_options final : rex::SettingOwner {
   REX_SETTING(bool, depth_of_field, true,
               "Blurs near or distant objects to simulate camera focus.");
   REX_SETTING(bool, vignette, true, "Darkens the edges of the gameplay picture.");
+  REX_SETTING(int32_t, screen_percentage, 100,
+              "Scene resolution per axis in percent. 100 keeps the original game settings.",
+              rex::Range{25, 100}, rex::kInitOnly);
   REX_SETTING(int32_t, shadow_resolution, 0,
               "Character shadow resolution: 0 = original, 256, 512 or 1024",
               rex::Allowed{"0", "256", "512", "1024"});
   REX_SETTING(bool, legacy_60fps, true, "Legacy 30/60 FPS switch; use lollipop_fps instead",
               rex::kRequiresRestart);
   REX_SETTING(int32_t, fps, 60, "Frame limit: 30 or 60 FPS", rex::Allowed{"30", "60"});
+  REX_SETTING(bool, uncapped, false, "Disable guest frame pacing for benchmarks", rex::kInitOnly);
   REX_SETTING(std::string, tick_trace_csv, "", "Opt-in candidate engine Tick timing log",
               rex::kInitOnly);
   REX_SETTING(std::string, test_directory, "", "Opt-in local console and controller test directory",

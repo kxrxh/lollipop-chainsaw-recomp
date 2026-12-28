@@ -5,6 +5,7 @@
 
 namespace lollipop {
 
+void initialize_screen_percentage(uint8_t* memory);
 void initialize_shadow_settings(uint8_t* memory);
 bool update_shadow_settings(uint8_t* memory);
 

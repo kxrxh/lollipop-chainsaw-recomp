@@ -25,10 +25,37 @@ _DEFAULT_ALIASES = {
     "xenos.d3d12_pipeline_creation_threads": "gpu.d3d12.pipeline_creation_threads",
     "render_target_path_d3d12": "gpu.d3d12.render_target_path",
     "xenos.d3d12_render_target_path": "gpu.d3d12.render_target_path",
+    "vsync": "gpu.vsync",
+    "resolution_scale": "lollipop.resolution_scale",
+    "lollipop_resolution_scale": "lollipop.resolution_scale",
+    "window_width": "ui.window_width",
+    "window_height": "ui.window_height",
+    "anisotropic_override": "gpu.anisotropic_override",
+    "lollipop_film_grain": "lollipop.film_grain",
+    "lollipop_fps": "lollipop.fps",
 }
 
 
-def launch_arguments(game, user, cache, arguments, precompile=False):
+# Desktop-only launch overrides. Keep the saved profile and normal launcher unchanged.
+_FAST_VULKAN_SCALES = {"1440p": 2, "4k": 3}
+_FAST_VULKAN = {
+    "gpu.driver": "vulkan",
+    "lollipop.resolution_scale": 1,
+    "lollipop.fps": 60,
+    "lollipop.uncapped": "true",
+    "gpu.frame_limit": 0,
+    "gpu.vsync": "false",
+    "gpu.vulkan.allow_present_mode_immediate": "false",
+    "gpu.vulkan.native_render_targets": "true",
+    "gpu.vulkan.native_draws": "true",
+    "gpu.vulkan.submit_on_primary_buffer_end": "false",
+    "gpu.xenos.clear_memory_page_state": "false",
+    "gpu.xenos.exact_write_invalidation": "true",
+    "gpu.xenos.occlusion_query_enable": "false",
+}
+
+
+def launch_arguments(game, user, cache, arguments, precompile=False, *, fast_vulkan=False):
     cache = Path(cache).resolve()
     defaults = {
         "title.game_root": Path(game).resolve(),
@@ -36,7 +63,19 @@ def launch_arguments(game, user, cache, arguments, precompile=False):
         "app.cache_root": cache,
         "log.file_name": cache / "shader-precompile.log" if precompile else ROOT / "logs/lollipop.log",
     }
-    if WINDOWS:
+    if fast_vulkan:
+        defaults.update(_FAST_VULKAN)
+        if fast_vulkan is not True:
+            scale = _FAST_VULKAN_SCALES[fast_vulkan]
+            defaults["lollipop.resolution_scale"] = scale
+            defaults["ui.window_width"] = 1280 * scale
+            defaults["ui.window_height"] = 720 * scale
+            # Use the material's sampler instead of forcing 16x filtering.
+            defaults["gpu.anisotropic_override"] = -1
+            if scale == 3:
+                # The guest's grain pass adds red speckling to dark areas at 3x.
+                defaults["lollipop.film_grain"] = "false"
+    elif WINDOWS:
         defaults["gpu.d3d12.pipeline_creation_threads"] = 4
         defaults["gpu.d3d12.render_target_path"] = "rov"
     for argument in arguments:
@@ -52,6 +91,9 @@ def add_arguments(parser):
     parser.add_argument("--cache-directory", type=Path, default=ROOT / "cache")
     parser.add_argument("--build-directory", type=Path, default=default_build())
     parser.add_argument("--precompile-shaders", action="store_true")
+    parser.add_argument("--fast-vulkan", nargs="?", const=True, default=False,
+                        choices=tuple(_FAST_VULKAN_SCALES),
+                        help="Run the experimental uncapped Vulkan profile at 720p by default.")
     parser.add_argument("game_arguments", nargs=argparse.REMAINDER, help="Runtime flags after --.")
 
 
@@ -64,7 +106,7 @@ def main(args):
     if arguments[:1] == ["--"]:
         arguments = arguments[1:]
     arguments = launch_arguments(args.game_directory, args.user_directory, args.cache_directory,
-                                 arguments, args.precompile_shaders)
+                                 arguments, args.precompile_shaders, fast_vulkan=args.fast_vulkan)
     if not args.precompile_shaders:
         for argument in arguments:
             if argument.startswith(("--log.file_name=", "--log_file=")):

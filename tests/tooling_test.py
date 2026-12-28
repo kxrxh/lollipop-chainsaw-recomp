@@ -1,5 +1,6 @@
 """Portable path, packaging, subprocess and test-bridge regressions."""
 
+import argparse
 import json
 import os
 from pathlib import Path
@@ -12,7 +13,7 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from scripts import (build_tools, launcher_build, pack_compiler, pack_sdk, run_game, sdk_build,
+from scripts import (android_build, build_tools, launcher_build, pack_compiler, pack_sdk, run_game, sdk_build,
                      sdk_package, shader_startup, test_control)
 
 
@@ -62,6 +63,43 @@ class ToolingTest(unittest.TestCase):
         other = lambda text: [line for line in text.splitlines() if not re.match(r"(game_root|file_path|out_directory_path)\s*=", line)]
         self.assertEqual(other(original), other(actual))
 
+    def test_android_cross_build_uses_native_codegen_and_separate_outputs(self):
+        parser = argparse.ArgumentParser()
+        android_build.add_arguments(parser)
+        paths = {name: self.root.resolve() / name for name in (
+            "android-home", "ndk-directory", "source-directory", "host-sdk-directory",
+            "build-directory", "runtime-build-directory", "sdk-directory", "game-directory")}
+        args = parser.parse_args([item for name, path in paths.items() for item in ("--" + name, str(path))])
+        generator = args.host_sdk_directory / "bin" / build_tools.executable("rexglue")
+        for path in (generator, args.source_directory / "CMakeLists.txt",
+                     args.android_home / "platforms/android-34/android.jar",
+                     args.ndk_directory / "build/cmake/android.toolchain.cmake"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        stamp = args.host_sdk_directory / "lollipop-sdk.id"
+        tools = build_tools.BuildTools(Path("cmake"), Path("ctest"), Path("ninja"),
+                                       Path("clang"), Path("clang++"), {})
+        with patch.object(android_build, "validate_game", return_value=build_tools.ROOT / "lollipop_manifest.toml"), \
+                patch.object(android_build, "get_build_tools", return_value=tools), \
+                patch.object(android_build, "run") as run:
+            with self.assertRaisesRegex(RuntimeError, "tools.py sdk"):
+                android_build.main(args)
+            run.assert_not_called()
+            stamp.write_text(sdk_package.sdk_identity())
+            run.return_value.stdout = sdk_package.SDK_COMMIT
+            android_build.main(args)
+        commands = [call.args[0] for call in run.call_args_list]
+        configure = [cmd for cmd in commands if "-S" in cmd]
+        self.assertEqual(len(configure), 2)
+        for cmd in configure:
+            self.assertIn("-DANDROID_ABI=arm64-v8a", cmd)
+            self.assertIn("-DANDROID_PLATFORM=android-34", cmd)
+        self.assertIn(f"-DREXGLUE_HOST_TOOL:FILEPATH={generator}", configure[0])
+        self.assertIn(f"-DCMAKE_INSTALL_PREFIX={args.sdk_directory}", configure[0])
+        self.assertIn([generator, "codegen", args.build_directory / "codegen.toml"], commands)
+        self.assertIn(f"-DLOLLIPOP_GENERATED_DIR={args.build_directory / 'generated'}", configure[1])
+        self.assertEqual(commands[-1][-2:], ["--target", "lollipop_android"])
+
     def test_configure_recovers_moved_or_unknown_compiler(self):
         build = self.root / "build"
         build.mkdir()
@@ -99,6 +137,63 @@ class ToolingTest(unittest.TestCase):
         ):
             arguments = run_game.launch_arguments(self.root, self.root / "user", self.root / "cache", overrides)
             self.assertEqual(arguments, overrides)
+
+    @patch.object(run_game, "WINDOWS", True)
+    def test_fast_vulkan_is_temporary_and_respects_explicit_flags(self):
+        parser = argparse.ArgumentParser()
+        run_game.add_arguments(parser)
+        self.assertFalse(parser.parse_args([]).fast_vulkan)
+        self.assertTrue(parser.parse_args(["--fast-vulkan"]).fast_vulkan)
+        overrides = ["--vsync=true", "--gpu.vulkan.native_draws=false", "--resolution_scale=2"]
+        args = run_game.launch_arguments(self.root, self.root / "user", self.root / "cache",
+                                         overrides, fast_vulkan=True)
+        self.assertIn("--gpu.driver=vulkan", args)
+        self.assertIn("--lollipop.uncapped=true", args)
+        self.assertIn("--gpu.xenos.exact_write_invalidation=true", args)
+        self.assertFalse(any(arg.startswith("--gpu.d3d12.") for arg in args))
+        self.assertNotIn("--gpu.vsync=false", args)
+        self.assertNotIn("--lollipop.resolution_scale=1", args)
+        self.assertNotIn("--gpu.vulkan.native_draws=true", args)
+        self.assertEqual(args[-len(overrides):], overrides)
+        fresh = run_game.launch_arguments(self.root, self.root / "user", self.root / "cache",
+                                         [], fast_vulkan=True)
+        self.assertIn("--gpu.vulkan.native_draws=true", fresh)
+        self.assertIn("--lollipop.resolution_scale=1", fresh)
+        self.assertFalse(any(arg.startswith("--ui.window_") for arg in fresh))
+
+    def test_fast_vulkan_resolution_presets_and_overrides(self):
+        parser = argparse.ArgumentParser()
+        run_game.add_arguments(parser)
+        for preset, scale, width, height in (("1440p", 2, 2560, 1440), ("4k", 3, 3840, 2160)):
+            with self.subTest(preset=preset):
+                parsed = parser.parse_args(["--fast-vulkan", preset])
+                args = run_game.launch_arguments(self.root, self.root / "user", self.root / "cache",
+                                                 [], fast_vulkan=parsed.fast_vulkan)
+                self.assertIn("--gpu.driver=vulkan", args)
+                self.assertIn(f"--lollipop.resolution_scale={scale}", args)
+                self.assertIn(f"--ui.window_width={width}", args)
+                self.assertIn(f"--ui.window_height={height}", args)
+                self.assertIn("--gpu.anisotropic_override=-1", args)
+                self.assertEqual("--lollipop.film_grain=false" in args, scale == 3)
+        overrides = ["--lollipop_film_grain=true", "--anisotropic_override=5"]
+        args = run_game.launch_arguments(self.root, self.root / "user", self.root / "cache",
+                                         overrides, fast_vulkan="4k")
+        self.assertNotIn("--lollipop.film_grain=false", args)
+        self.assertNotIn("--gpu.anisotropic_override=-1", args)
+        for overrides in (["--resolution_scale=1", "--window_width=1600", "--window_height=900"],
+                          ["--lollipop_resolution_scale=1", "--ui.window_width", "1600",
+                           "--ui.window_height=900"],
+                          ["--lollipop.resolution_scale=1", "--ui.window_width=1600",
+                           "--window_height", "900"]):
+            with self.subTest(overrides=overrides):
+                parsed = parser.parse_args(["--fast-vulkan", "4k", "--", *overrides])
+                self.assertEqual(parsed.game_arguments, ["--", *overrides])
+                args = run_game.launch_arguments(self.root, self.root / "user", self.root / "cache",
+                                                 overrides, fast_vulkan=parsed.fast_vulkan)
+                self.assertEqual(args[-len(overrides):], overrides)
+                self.assertNotIn("--lollipop.resolution_scale=3", args)
+                self.assertNotIn("--ui.window_width=3840", args)
+                self.assertNotIn("--ui.window_height=2160", args)
 
     def test_game_creates_its_log_directory_and_shader_logs_stay_in_cache(self):
         with patch.object(run_game, "ROOT", self.root.resolve()):
@@ -164,6 +259,48 @@ class ToolingTest(unittest.TestCase):
             patch_text = (build_tools.ROOT / "patches" / patch_name).read_text(encoding="utf-8")
             for name in re.findall(r"^\+\+\+ b/(.+)$", patch_text, re.M):
                 self.assertEqual(owners.setdefault(name, patch_name), patch_name, name)
+
+    def test_native_vulkan_patch_uses_shared_sdk_shaders(self):
+        name = "rexglue-native-vulkan.patch"
+        self.assertEqual(sdk_package.SDK_PATCHES.count(name), 1)
+        patch_text = (build_tools.ROOT / "patches" / name).read_text(encoding="utf-8")
+        additions = {}
+        path = None
+        for line in patch_text.splitlines():
+            if line.startswith("+++ b/"):
+                path = line.removeprefix("+++ b/")
+                self.assertNotIn(path, additions.keys())
+                additions[path] = []
+            elif path and line.startswith("+"):
+                additions[path].append(line[1:].strip())
+
+        base = "src/gpu/xenos/"
+        cmake = "\n".join(additions[base + "CMakeLists.txt"])
+        for source in ("vulkan/native_resolve_pipeline.cpp", "vulkan/lc_renderer.cpp"):
+            self.assertIn(base + source, additions.keys())
+            self.assertIn(source, cmake.splitlines())
+        self.assertNotRegex(cmake, r"(?i)\b(?:glslc|CMAKE_ANDROID_NDK|ANDROID_NDK)\b")
+        entries = re.findall(r"\bshaders/(\w+\.[vpc]s)=(\w+)", cmake)
+        # Every stage in the patch must be compiled exactly once, including any new stages.
+        self.assertCountEqual(
+            [path for path in additions if path.endswith((".hlsl", ".vert", ".frag"))],
+            [f"{base}shaders/{shader}.hlsl" for shader, _ in entries])
+        shaders = {
+            "native_resolve.ps": "kNativeResolvePS",
+            "lc_draw.vs": "kLCDrawVS",
+            "lc_video.ps": "kLCVideoPS",
+            "lc_color.ps": "kLCColorPS",
+            "lc_geometry.ps": "kLCGeometryPS",
+        }
+        for shader, symbol in shaders.items():
+            with self.subTest(shader=shader):
+                self.assertIn((shader, symbol), entries)
+                source = "\n".join(additions[f"{base}shaders/{shader}.hlsl"])
+                self.assertRegex(source, r"\bvoid\s+main\s*\(")
+                # The SDK's host compiler supplies the GLSL version for both platforms.
+                self.assertNotRegex(source, r"(?m)^#version\b")
+                for include in re.findall(r'(?m)^#include\s+"(lc_\w+\.hlsli)"', source):
+                    self.assertIn(f"{base}shaders/{include}", additions.keys())
 
     # CTest on Windows can drop empty Git config values while retaining their keys.
     @patch.dict(os.environ, GIT_CONFIG_COUNT="0")

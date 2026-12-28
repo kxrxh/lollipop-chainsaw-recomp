@@ -1,0 +1,836 @@
+diff --git a/tests/unit/gpu/shader_translation_test.cpp b/tests/unit/gpu/shader_translation_test.cpp
+--- a/tests/unit/gpu/shader_translation_test.cpp
++++ b/tests/unit/gpu/shader_translation_test.cpp
+@@ -32,6 +32,7 @@
+
+ #include "xenos/shader/shader.h"
+ #include "xenos/shader/translator.h"
++#include "shader_translate_fixture.h"
+ #include "temp_folder.h"
+ #include "ucode_corpus.h"
+
+@@ -167,6 +168,44 @@ class FetchCountingTranslator final : public rex::gpu::ShaderTranslator {
+
+ }  // namespace
+
++REX_TEST_CASE("Only guarded pixel kills allow early depth with b128 clear", "[gpu][shader]") {
++  namespace detail = rex::test::ucode_corpus_detail;
++  using rex::u32;
++  using namespace rex::xenos::ucode;
++  constexpr u32 jump = std::to_underlying(ControlFlowOpcode::kCondJmp) << 12;
++  constexpr u32 guard = jump | (128u << 2);
++  const auto analyze = [](u32 branch, bool enter_kill, bool second_kill, bool scalar) {
++    // An optional jump to the kill bypasses its guard. The final exec is
++    // reachable from both paths and therefore may never discard.
++    std::vector<u32> words(12);
++    if (enter_kill)
++      detail::WriteControlFlow(words, 0, 2, jump);
++    detail::WriteControlFlow(words, 1, 3, branch);
++    detail::WriteExec(words, 2, false, 2, 1, 0);
++    detail::WriteExec(words, 3, true, second_kill ? 2 : 3, 1, 0);
++    const auto kill = detail::Alu(scalar ? AluVectorOpcode::kAdd : AluVectorOpcode::kKillEq,
++                                  0, false, 0, {0, true}, {1, true}, {0, true},
++                                  scalar ? AluScalarOpcode::kKillsGt : AluScalarOpcode::kRetainPrev);
++    const auto color = detail::Export(0, 0);
++    std::copy(kill.words.begin(), kill.words.end(), words.begin() + 6);
++    std::copy(color.words.begin(), color.words.end(), words.begin() + 9);
++    BindingShader shader(rex::xenos::ShaderType::kPixel, 0, words.data(), words.size(),
++                         std::endian::native);
++    rex::string::StringBuffer scratch;
++    shader.AnalyzeUcode(scratch, {});
++    CHECK(shader.IsUcodeValid());
++    CHECK(shader.DoesKillPixels());
++    CHECK(!shader.IsImplicitEarlyZWriteAllowed());
++    return shader.KillsOnlyWhenB128();
++  };
++  CHECK(analyze(guard, false, false, false));
++  CHECK(analyze(guard, false, false, true));
++  CHECK(!analyze(guard | (1u << 10), false, false, false));
++  CHECK(!analyze(jump | (127u << 2), false, false, false));
++  CHECK(!analyze(guard, true, false, false));
++  CHECK(!analyze(guard, false, true, false));
++}
++
+ REX_TEST_CASE("A destroyed translation is freed and its slot empties", "[gpu][shader]") {
+   g_destroyed = 0;
+   CountedShader shader(rex::xenos::ShaderType::kVertex, 1, kUcode.data(), kUcode.size());
+@@ -204,6 +243,62 @@ REX_TEST_CASE("Analysis gathers the texture fetch constants of each instruction
+         std::array<rex::u32, 4>{0, 0b1100'0111, 0b0011'1000, 0});
+ }
+
++REX_TEST_CASE("Only specialized pixel texture slots can bypass computed gradients",
++              "[gpu][shader]") {
++  namespace detail = rex::test::ucode_corpus_detail;
++  using rex::u32;
++  using Translator = rex::gpu::SPIRVShaderTranslator;
++  using rex::xenos::ShaderType;
++  using rex::xenos::ucode::ExportRegister;
++  auto check = [](ShaderType type, u32 slot, bool enable, bool specialized) {
++    CAPTURE(type, slot, enable);
++    rex::test::SPIRVTranslateOptions options;
++    options.type = type;
++    options.features.emplace(true).specialize_pixel_textures = enable;
++    const auto output =
++        type == ShaderType::kPixel ? ExportRegister::kPSColor0 : ExportRegister::kVSPosition;
++    // Both fetches use the same constant and must share the same SpecIds.
++    const auto code = detail::AssembleExecs({detail::TextureFetch2D(1, 0, slot),
++                                             detail::TextureFetch2D(1, 1, slot),
++                                             detail::Export(std::to_underlying(output), 1)});
++    const auto words = rex::test::TranslateSPIRV(code, options);
++    std::set<u32> spec_ids, zero_ids;
++    bool has_grad = false;
++    bool has_base = false;
++    for (size_t i = 5; i < words.size();) {
++      const u32 count = words[i] >> 16;
++      REQUIRE(count != 0);
++      REQUIRE(count <= words.size() - i);
++      const auto op = static_cast<spv::Op>(words[i] & 0xFFFF);
++      if (op == spv::Op::OpDecorate && count == 4 &&
++          words[i + 2] == std::to_underlying(spv::Decoration::SpecId)) {
++        CHECK(spec_ids.insert(words[i + 3]).second);
++      } else if (op == spv::Op::OpConstant && count == 4 && words[i + 3] == 0) {
++        zero_ids.insert(words[i + 2]);
++      } else if (op == spv::Op::OpImageSampleExplicitLod && count >= 7) {
++        const auto mask = static_cast<spv::ImageOperandsMask>(words[i + 5]);
++        has_grad |= mask == spv::ImageOperandsMask::Grad;
++        has_base |= mask == spv::ImageOperandsMask::Lod && zero_ids.contains(words[i + 6]);
++      }
++      i += count;
++    }
++    if (specialized) {
++      CHECK(spec_ids == std::set<u32>{slot / 4, Translator::kTextureSignWords + slot,
++                                      Translator::kTextureSamplingWord});
++    } else {
++      CHECK(spec_ids.empty());
++    }
++    CHECK(has_grad == (type == ShaderType::kPixel));
++    if (type == ShaderType::kPixel)
++      CHECK(has_base == specialized);
++  };
++  check(ShaderType::kPixel, 0, true, true);
++  check(ShaderType::kPixel, Translator::kSpecializedTextures - 1, true, true);
++  check(ShaderType::kPixel, Translator::kSpecializedTextures, true, false);
++  check(ShaderType::kPixel, 0, false, false);
++  check(ShaderType::kVertex, 0, true, false);
++}
++
+ REX_TEST_CASE("An undefined fetch opcode makes the ucode invalid", "[gpu]") {
+   // 0 is a vertex fetch; 1, 16 to 19 and 24 to 26 are the defined texture fetch opcodes.
+   for (rex::u32 fetch_opcode : {2u, 15u, 20u, 31u}) {
+diff --git a/src/xenos/shader/shader.h b/src/xenos/shader/shader.h
+--- a/src/xenos/shader/shader.h
++++ b/src/xenos/shader/shader.h
+@@ -904,6 +904,12 @@ class Shader : public rex::NonCopyable {
+
+   bool DoesKillPixels() const { return kills_pixels_; }
+
++  /** All pixel kills are skipped with b128 clear, with no depth or memory exports. */
++  bool KillsOnlyWhenB128() const {
++    return IsUcodeAnalyzed() && IsUcodeValid() && DoesKillPixels() && kills_only_when_b128_ &&
++           !IsDepthWritten() && !GetMemExportEMWritten();
++  }
++
+   /** Reports whether any fetch other than vertex fetch writes non constant components. */
+   bool HasTextureFetchInstructionResults() const { return uses_texture_fetch_instruction_results_; }
+
+@@ -987,6 +993,7 @@ class Shader : public rex::NonCopyable {
+   ConstantRegisterMap constant_register_map_ = {};
+   std::set<u32> label_addresses_;
+   bool uses_subroutines_ = false;
++  bool kills_only_when_b128_ = false;
+   u32 cf_pair_index_bound_ = 0;
+   u32 register_static_address_bound_ = 0;
+   u32 writes_interpolators_ = 0;
+diff --git a/src/xenos/shader/translator.cpp b/src/xenos/shader/translator.cpp
+--- a/src/xenos/shader/translator.cpp
++++ b/src/xenos/shader/translator.cpp
+@@ -26,6 +26,27 @@ namespace rex::gpu {
+
+ using namespace xenos::ucode;
+
++// Walk only straight-line predecessors. A jump or loop can enter at any label,
++// including the kill's exec itself, so never infer a guard across a label.
++static bool IsExecGuardedByB128(const Shader& shader, u32 exec_cf_index) {
++  for (u32 index = exec_cf_index; index && !shader.GetLabelAddresses().contains(index);) {
++    --index;
++    ControlFlowInstruction pair[2];
++    UnpackControlFlowInstructions(shader.GetUcodeDwords() + size_t{index >> 1} * 3, pair);
++    const ControlFlowInstruction& cf = pair[index & 1];
++    if (cf.GetOpcode() == ControlFlowOpcode::kCondJmp) {
++      const auto& jump = cf.cond_jmp;
++      return !jump.IsUnconditional() && !jump.IsPredicated() && jump.GetBoolAddress() == 128 &&
++             !jump.GetCondition() && jump.GetAddress() > exec_cf_index &&
++             jump.GetAddress() < shader.GetCFPairIndexBound() * 2;
++    }
++    if (!IsControlFlowOpcodeExec(cf.GetOpcode()) && cf.GetOpcode() != ControlFlowOpcode::kNop) {
++      break;
++    }
++  }
++  return false;
++}
++
+ /**
+  * Gathers bindings, register and constant usage and memory export state, and formats the ucode
+  * disassembly when disassemble is set or dump_path is not empty.
+@@ -98,6 +119,7 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer, const std::
+   }
+   VertexFetchInstruction previous_vfetch_full{};
+   u32 unique_texture_bindings = 0;
++  kills_only_when_b128_ = GetType() == xenos::ShaderType::kPixel && !UsesSubroutines();
+   for (u32 i = 0; i < cf_pair_index_bound_; ++i) {
+     ControlFlowInstruction cf_ab[2];
+     UnpackControlFlowInstructions(ucode_dwords_.data() + size_t{i} * 3, cf_ab);
+@@ -504,11 +526,14 @@ void Shader::GatherALUInstructionInformation(const AluInstruction& op, u32 exec_
+   }
+   instr.AddFirstWriteComponents();
+
+-  kills_pixels_ = kills_pixels_ ||
+-                  (xenos::ucode::GetAluVectorOpcodeTraits(op.GetVectorOpcode()).changed_state &
+-                   xenos::ucode::kAluOpChangedStatePixelKill) ||
+-                  (xenos::ucode::GetAluScalarOpcodeTraits(op.GetScalarOpcode()).changed_state &
+-                   xenos::ucode::kAluOpChangedStatePixelKill);
++  if ((!kills_pixels_ || kills_only_when_b128_) &&
++      ((GetAluVectorOpcodeTraits(op.GetVectorOpcode()).changed_state &
++        kAluOpChangedStatePixelKill) ||
++       (GetAluScalarOpcodeTraits(op.GetScalarOpcode()).changed_state &
++        kAluOpChangedStatePixelKill))) {
++    kills_pixels_ = true;
++    kills_only_when_b128_ = kills_only_when_b128_ && IsExecGuardedByB128(*this, exec_cf_index);
++  }
+
+   GatherAluResultInformation(instr.vector_and_constant_result, exec_cf_index);
+   GatherAluResultInformation(instr.scalar_result, exec_cf_index);
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator.h b/src/gpu/xenos/pipeline/shader/spirv_translator.h
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator.h
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator.h
+@@ -54,6 +54,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
+        */
+       kFloat24Truncating,
+       kFloat24Rounding,
++      // Every discard is guarded by guest boolean 128, which is false on this draw.
++      kEarlyB128Off,
+     };
+
+     struct {
+@@ -456,6 +458,20 @@ class SPIRVShaderTranslator : public ShaderTranslator {
+   /** SPIR-V generator magic tool ID of the ReXGlue Emulator Microcode Translator. */
+   static constexpr u32 kSPIRVMagicToolID = 26;
+
++  // Pixel texture 0..7 cover the common material bindings. Other slots keep
++  // reading uniforms to bound the pipeline key and the number of variants.
++  static constexpr u32 kSpecializedTextures = 8;
++  static constexpr u32 kTextureSignWords = kSpecializedTextures / 4;
++  static constexpr u32 kTextureSamplingWord = kTextureSignWords + kSpecializedTextures;
++  static constexpr u32 kTextureSpecWords = kTextureSamplingWord + 1;
++  // Only specialize cases that remove work. Zero keeps all dynamic fetch behavior.
++  static constexpr u32 kTextureSamplingBits = 4;
++  static_assert(kTextureSamplingBits * kSpecializedTextures <= 32);
++  static constexpr u32 kTextureNoExponent = 1u;
++  static constexpr u32 kTextureNoLODBias = 2u;
++  static constexpr u32 kTextureNoShaderClamp = 4u;
++  static constexpr u32 kTextureBaseLevelOnly = 8u;
++
+   struct Features {
+     explicit Features(const gpu::vulkan::VulkanDevice* vulkan_device);
+     explicit Features(bool all = false);
+@@ -491,6 +507,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
+      * fine derivatives. Configuration, off in both constructors.
+      */
+     bool interlock_quad_swaps;
++    bool specialize_pixel_textures = false;
+
+     /** Returns the lowest interpolators of the mask that have a location for a Flat copy. */
+     u32 GetFlatInterpolatorCopyMask(u32 interpolator_mask) const {
+@@ -769,7 +786,15 @@ class SPIRVShaderTranslator : public ShaderTranslator {
+                                         Shader::HostVertexShaderType::kRectangleListAsTriangleStrip;
+   }
+
++  bool IsB128Off() const {
++    return IsPixelShader() && !edram_fragment_shader_interlock_ &&
++           GetSPIRVShaderModification().pixel.depth_stencil_mode ==
++               Modification::DepthStencilMode::kEarlyB128Off &&
++           GetCurrentShader().KillsOnlyWhenB128();
++  }
+   bool IsExecutionModeEarlyFragmentTests() const {
++    if (IsB128Off())
++      return true;
+     return IsPixelShader() &&
+            GetSPIRVShaderModification().pixel.depth_stencil_mode ==
+                Modification::DepthStencilMode::kEarlyHint &&
+@@ -901,6 +926,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
+   /** Closes conditionals opened by exec and the instructions within it, but not by labels. */
+   void CloseExecConditionals();
+
++  /** Pointer to a statically addressed r# or one of its components. */
++  spv::Id GetRegisterPointer(u32 index, u32 component = UINT32_MAX);
+   spv::Id GetStorageAddressingIndex(InstructionStorageAddressingMode addressing_mode,
+                                     u32 storage_index, bool is_float_constant = false);
+   /** Loads the unswizzled operand without sign modifiers as float4. */
+@@ -1510,6 +1537,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
+    * Separate images and samplers, as maxPerStageDescriptorSamplers is often lower than
+    * maxPerStageDescriptorSampledImages.
+    */
++  std::array<spv::Id, kTextureSpecWords> texture_spec_ids_{};
+   std::vector<TextureBinding> texture_bindings_;
+   /** The fetch constants that a texture fetch of the shader filters, see IsFilteringForced. */
+   u32 forced_filtering_texture_mask_;
+@@ -1591,7 +1619,9 @@ class SPIRVShaderTranslator : public ShaderTranslator {
+   spv::Id var_main_tfetch_lod_;
+   spv::Id var_main_tfetch_gradients_h_;
+   spv::Id var_main_tfetch_gradients_v_;
++  /** Only shaders with relative r# accesses need an indexable array. */
+   spv::Id var_main_registers_;
++  std::vector<spv::Id> var_main_static_registers_;
+   /** Set by SetScaledTextureOffsets. */
+   bool scaled_texture_offsets_ = true;
+   /** Set by SetVertexMath. */
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator.cpp b/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
+@@ -28,11 +28,38 @@
+ #include <rex/math.h>
+ #include <rex/bit.h>
+ #include <rex/string/text.h>
++#include <rex/xenos/ucode.h>
+
+ namespace rex::gpu {
+
+ namespace {
+
++// Labels cover jumps, calls and guest loops. A conditional exit still needs a structured
++// branch to the outer loop merge, as does an early end followed by more guest instructions.
++bool CanFallThroughToEpilogue(const Shader& shader) {
++  if (!shader.GetLabelAddresses().empty()) {
++    return false;
++  }
++  using xenos::ucode::ControlFlowOpcode;
++  bool ended = false;
++  for (u32 i = 0; i < shader.GetCFPairIndexBound(); ++i) {
++    xenos::ucode::ControlFlowInstruction pair[2];
++    xenos::ucode::UnpackControlFlowInstructions(shader.GetUcodeData().data() + size_t{i} * 3, pair);
++    for (const auto& instruction : pair) {
++      const auto opcode = instruction.GetOpcode();
++      if (opcode == ControlFlowOpcode::kNop || opcode == ControlFlowOpcode::kMarkVSFetchDone) {
++        continue;
++      }
++      if (ended ||
++          (xenos::ucode::IsControlFlowOpcodeEnd(opcode) && opcode != ControlFlowOpcode::kExecEnd)) {
++        return false;
++      }
++      ended = opcode == ControlFlowOpcode::kExecEnd;
++    }
++  }
++  return true;
++}
++
+ /** Locations left by the position and 8 clip and cull distances. */
+ constexpr u32 GetInterpolatorLocations(u32 components) {
+   return components / 4 - 3;
+@@ -164,11 +191,13 @@ void SPIRVShaderTranslator::Reset() {
+   output_fragment_sample_mask_ = spv::NoResult;
+
+   sampler_bindings_.clear();
++  texture_spec_ids_.fill(spv::NoResult);
+   texture_bindings_.clear();
+   forced_filtering_texture_mask_ = 0;
+
+   main_interface_.clear();
+   var_main_registers_ = spv::NoResult;
++  var_main_static_registers_.clear();
+   var_main_memexport_address_ = spv::NoResult;
+   std::ranges::fill(var_main_memexport_data_, spv::NoResult);
+   var_main_memexport_data_written_ = spv::NoResult;
+@@ -529,13 +558,21 @@ void SPIRVShaderTranslator::StartTranslation() {
+     var_main_tfetch_gradients_v_ =
+         builder_->createVariable(spv::NoPrecision, spv::StorageClass::Function, type_float3,
+                                  "xe_var_tfetch_gradients_v", const_float3_0);
+-    if (GetRegisterCount()) {
+-      u32 register_array_size =
+-          GetRegisterCount() + (GetCurrentShader().HasRegisterDynamicAddressing() ? 1 : 0);
++    if (GetCurrentShader().HasRegisterDynamicAddressing()) {
++      // The last element receives discarded out-of-range stores.
++      u32 register_array_size = GetRegisterCount() + 1;
+       spv::Id type_register_array =
+           builder_->makeArrayType(type_float4, builder_->makeUintConstant(register_array_size), 1);
+       var_main_registers_ = builder_->createVariable(spv::NoPrecision, spv::StorageClass::Function,
+                                                      type_register_array, "xe_var_registers");
++    } else {
++      // Separate function variables let drivers promote r# to SSA without array splitting.
++      var_main_static_registers_.reserve(GetRegisterCount());
++      for (u32 i = 0; i < GetRegisterCount(); ++i) {
++        var_main_static_registers_.push_back(
++            builder_->createVariable(spv::NoPrecision, spv::StorageClass::Function, type_float4,
++                                     std::format("xe_var_r{}", i).c_str()));
++      }
+     }
+     if (IsSPIRVRectangleListVertexLoopEnabled()) {
+       Modification shader_modification = GetSPIRVShaderModification();
+@@ -600,7 +637,8 @@ void SPIRVShaderTranslator::StartTranslation() {
+     StartFragmentShaderInMain();
+   }
+
+-  if (is_depth_only_fragment_shader_) {
++  if (is_depth_only_fragment_shader_ ||
++      (!IsSPIRVRectangleListVertexLoopEnabled() && CanFallThroughToEpilogue(GetCurrentShader()))) {
+     return;
+   }
+
+@@ -659,6 +697,8 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
+   bool rectangle_vertex_loop = IsSPIRVRectangleListVertexLoopEnabled();
+   if (!is_depth_only_fragment_shader_) {
+     CloseExecConditionals();
++  }
++  if (main_loop_exit_) {
+     bool has_main_switch = !GetCurrentShader().GetLabelAddresses().empty();
+     if (!builder_->getBuildPoint()->isTerminated()) {
+       builder_->createBranch(false, has_main_switch ? main_switch_merge_ : main_loop_merge_);
+@@ -797,11 +837,7 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
+         builder_->createStore(const_float3_0, var_main_tfetch_gradients_h_);
+         builder_->createStore(const_float3_0, var_main_tfetch_gradients_v_);
+         for (u32 i = 0; i < GetRegisterCount(); ++i) {
+-          id_vector_temp_.clear();
+-          id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<int>(i)));
+-          builder_->createStore(const_float4_0,
+-                                builder_->CreateAccessChain(spv::StorageClass::Function,
+-                                                            var_main_registers_, id_vector_temp_));
++          builder_->createStore(const_float4_0, GetRegisterPointer(i));
+         }
+         u32 iteration_interpolators_remaining = GetModificationInterpolatorMask();
+         while (rex::bit_scan_forward(iteration_interpolators_remaining, &interpolator_index)) {
+@@ -929,12 +965,7 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
+               rectangle_vertex_index_min, rectangle_vertex_index_max);
+           spv::Id rectangle_vertex_index_float =
+               builder_->createUnaryOp(spv::Op::OpConvertUToF, type_float, rectangle_vertex_index);
+-          id_vector_temp_.clear();
+-          id_vector_temp_.push_back(const_int_0_);
+-          id_vector_temp_.push_back(const_int_0_);
+-          builder_->createStore(rectangle_vertex_index_float,
+-                                builder_->CreateAccessChain(spv::StorageClass::Function,
+-                                                            var_main_registers_, id_vector_temp_));
++          builder_->createStore(rectangle_vertex_index_float, GetRegisterPointer(0, 0));
+         }
+
+         if (has_main_switch) {
+@@ -1358,7 +1389,7 @@ void SPIRVShaderTranslator::ProcessExecInstructionBegin(const ParsedExecInstruct
+ void SPIRVShaderTranslator::ProcessExecInstructionEnd(const ParsedExecInstruction& instr) {
+   if (instr.is_end) {
+     CloseInstructionPredication();
+-    if (!builder_->getBuildPoint()->isTerminated()) {
++    if (main_loop_exit_ && !builder_->getBuildPoint()->isTerminated()) {
+       builder_->createBranch(false, GetCurrentShader().GetLabelAddresses().empty()
+                                         ? main_loop_merge_
+                                         : main_switch_merge_);
+@@ -1887,11 +1918,7 @@ void SPIRVShaderTranslator::StartVertexOrTessEvalShaderInMain() {
+   }
+
+   for (u32 i = 0; i < GetRegisterCount(); ++i) {
+-    id_vector_temp_.clear();
+-    id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<int>(i)));
+-    builder_->createStore(const_float4_0,
+-                          builder_->CreateAccessChain(spv::StorageClass::Function,
+-                                                      var_main_registers_, id_vector_temp_));
++    builder_->createStore(const_float4_0, GetRegisterPointer(i));
+   }
+
+   if (!IsSPIRVComputeShader()) {
+@@ -1938,12 +1965,7 @@ void SPIRVShaderTranslator::StartVertexOrTessEvalShaderInMain() {
+
+   if (GetRegisterCount()) {
+     auto store_register_component = [this](u32 register_index, u32 component, spv::Id value) {
+-      id_vector_temp_.clear();
+-      id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<int>(register_index)));
+-      id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<int>(component)));
+-      builder_->createStore(
+-          value, builder_->CreateAccessChain(spv::StorageClass::Function, var_main_registers_,
+-                                             id_vector_temp_));
++      builder_->createStore(value, GetRegisterPointer(register_index, component));
+     };
+     if (IsSPIRVTessEvalShader()) {
+       auto load_tess_coord_component = [this](u32 component) {
+@@ -2492,16 +2514,12 @@ void SPIRVShaderTranslator::StoreVertexGenIndex(spv::Id vertex_index) {
+   if (!GetSPIRVShaderModification().vertex.gen_index_vtx || GetRegisterCount() <= 2) {
+     return;
+   }
+-  id_vector_temp_.clear();
+-  id_vector_temp_.push_back(builder_->makeIntConstant(2));
+-  id_vector_temp_.push_back(const_int_0_);
+   builder_->createStore(
+       builder_->createUnaryOp(
+           spv::Op::OpConvertUToF, type_float,
+           builder_->createBinOp(spv::Op::OpBitwiseAnd, type_uint, vertex_index,
+                                 builder_->makeUintConstant(xenos::kVertexIndexMask))),
+-      builder_->CreateAccessChain(spv::StorageClass::Function, var_main_registers_,
+-                                  id_vector_temp_));
++      GetRegisterPointer(2, 0));
+ }
+
+ spv::Id SPIRVShaderTranslator::MakeCullingDistanceAsClip(spv::Id is_outside) {
+@@ -3132,7 +3150,7 @@ void SPIRVShaderTranslator::StartFragmentShaderBeforeMain() {
+ }
+
+ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
+-  if (GetCurrentShader().DoesKillPixels()) {
++  if (GetCurrentShader().DoesKillPixels() && !IsB128Off()) {
+     if (features_.demote_to_helper_invocation) {
+       builder_->addExtension("SPV_EXT_demote_to_helper_invocation");
+       builder_->addCapability(spv::Capability::DemoteToHelperInvocationEXT);
+@@ -3338,11 +3356,7 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
+             interpolated);
+       }
+     }
+-    id_vector_temp_.clear();
+-    id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<int>(i)));
+-    builder_->createStore(
+-        interpolated, builder_->CreateAccessChain(spv::StorageClass::Function, var_main_registers_,
+-                                                  id_vector_temp_));
++    builder_->createStore(interpolated, GetRegisterPointer(i));
+   }
+
+   if (param_gen_interpolator != UINT32_MAX) {
+@@ -3434,11 +3448,7 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
+     id_vector_temp_.push_back(param_gen_z);
+     id_vector_temp_.push_back(param_gen_w);
+     spv::Id param_gen = builder_->createCompositeConstruct(type_float4, id_vector_temp_);
+-    id_vector_temp_.clear();
+-    id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<int>(param_gen_interpolator)));
+-    builder_->createStore(
+-        param_gen, builder_->CreateAccessChain(spv::StorageClass::Function, var_main_registers_,
+-                                               id_vector_temp_));
++    builder_->createStore(param_gen, GetRegisterPointer(param_gen_interpolator));
+   }
+
+   if (!edram_fragment_shader_interlock_) {
+@@ -3486,22 +3496,26 @@ void SPIRVShaderTranslator::UpdateExecConditionals(ParsedExecInstruction::Type t
+   StartNewBlockIfTerminated();
+   spv::Id condition_id;
+   if (type == ParsedExecInstruction::Type::kConditional) {
+-    id_vector_temp_.clear();
+-    id_vector_temp_.push_back(const_int_0_);
+-    id_vector_temp_.push_back(
+-        builder_->makeIntConstant(static_cast<int>(bool_constant_index >> 7)));
+-    id_vector_temp_.push_back(
+-        builder_->makeIntConstant(static_cast<int>((bool_constant_index >> 5) & 3)));
+-    spv::Id bool_constant_scalar = builder_->createLoad(
+-        builder_->CreateAccessChain(spv::StorageClass::Uniform, uniform_bool_loop_constants_,
+-                                    id_vector_temp_),
+-        spv::NoPrecision);
+-    condition_id = builder_->createBinOp(
+-        spv::Op::OpINotEqual, type_bool,
+-        builder_->createBinOp(
+-            spv::Op::OpBitwiseAnd, type_uint, bool_constant_scalar,
+-            builder_->makeUintConstant(static_cast<u32>(1) << (bool_constant_index & 31))),
+-        const_uint_0_);
++    if (bool_constant_index == 128 && IsB128Off()) {
++      condition_id = builder_->makeBoolConstant(false);
++    } else {
++      id_vector_temp_.clear();
++      id_vector_temp_.push_back(const_int_0_);
++      id_vector_temp_.push_back(
++          builder_->makeIntConstant(static_cast<int>(bool_constant_index >> 7)));
++      id_vector_temp_.push_back(
++          builder_->makeIntConstant(static_cast<int>((bool_constant_index >> 5) & 3)));
++      spv::Id bool_constant_scalar = builder_->createLoad(
++          builder_->CreateAccessChain(spv::StorageClass::Uniform, uniform_bool_loop_constants_,
++                                      id_vector_temp_),
++          spv::NoPrecision);
++      condition_id = builder_->createBinOp(
++          spv::Op::OpINotEqual, type_bool,
++          builder_->createBinOp(
++              spv::Op::OpBitwiseAnd, type_uint, bool_constant_scalar,
++              builder_->makeUintConstant(static_cast<u32>(1) << (bool_constant_index & 31))),
++          const_uint_0_);
++    }
+     cf_exec_bool_constant_or_predicate_ = bool_constant_index;
+   } else if (type == ParsedExecInstruction::Type::kPredicated) {
+     condition_id = builder_->createLoad(var_main_predicate_, spv::NoPrecision);
+@@ -3582,6 +3596,24 @@ void SPIRVShaderTranslator::CloseExecConditionals() {
+   cf_exec_predicate_written_ = false;
+ }
+
++spv::Id SPIRVShaderTranslator::GetRegisterPointer(u32 index, u32 component) {
++  REX_ASSERT(index < GetRegisterCount());
++  spv::Id base = var_main_registers_;
++  id_vector_inner_temp_.clear();
++  if (base != spv::NoResult) {
++    id_vector_inner_temp_.push_back(builder_->makeIntConstant(static_cast<int>(index)));
++  } else {
++    base = var_main_static_registers_[index];
++    if (component == UINT32_MAX) {
++      return base;
++    }
++  }
++  if (component != UINT32_MAX) {
++    id_vector_inner_temp_.push_back(builder_->makeIntConstant(static_cast<int>(component)));
++  }
++  return builder_->CreateAccessChain(spv::StorageClass::Function, base, id_vector_inner_temp_);
++}
++
+ spv::Id SPIRVShaderTranslator::GetStorageAddressingIndex(
+     InstructionStorageAddressingMode addressing_mode, u32 storage_index, bool is_float_constant) {
+   const Shader::ConstantRegisterMap& constant_register_map =
+@@ -3624,6 +3656,11 @@ spv::Id SPIRVShaderTranslator::GetStorageAddressingIndex(
+ }
+
+ spv::Id SPIRVShaderTranslator::LoadOperandStorage(const InstructionOperand& operand) {
++  if (operand.storage_source == InstructionStorageSource::kRegister &&
++      operand.storage_addressing_mode == InstructionStorageAddressingMode::kAbsolute) {
++    StartNewBlockIfTerminated();
++    return builder_->createLoad(GetRegisterPointer(operand.storage_index), spv::NoPrecision);
++  }
+   spv::Id index =
+       GetStorageAddressingIndex(operand.storage_addressing_mode, operand.storage_index,
+                                 operand.storage_source == InstructionStorageSource::kConstantFloat);
+@@ -3767,22 +3804,24 @@ void SPIRVShaderTranslator::StoreResult(const InstructionResult& result, spv::Id
+     case InstructionStorageTarget::kNone:
+       break;
+     case InstructionStorageTarget::kRegister: {
++      if (result.storage_addressing_mode == InstructionStorageAddressingMode::kAbsolute) {
++        target_pointer = GetRegisterPointer(result.storage_index);
++        break;
++      }
+       REX_ASSERT(var_main_registers_ != spv::NoResult);
+       // Call GetStorageAddressingIndex first, as it uses id_vector_inner_temp_.
+       spv::Id register_index =
+           GetStorageAddressingIndex(result.storage_addressing_mode, result.storage_index);
+-      if (result.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute) {
+-        register_index =
+-            builder_->createBinOp(spv::Op::OpBitwiseAnd, type_int, register_index,
+-                                  builder_->makeIntConstant(xenos::kMaxShaderTempRegisters - 1));
+-        register_index = builder_->createTriOp(
+-            spv::Op::OpSelect, type_int,
+-            builder_->createBinOp(
+-                spv::Op::OpULessThan, type_bool,
+-                builder_->createUnaryOp(spv::Op::OpBitcast, type_uint, register_index),
+-                builder_->makeUintConstant(GetRegisterCount())),
+-            register_index, builder_->makeIntConstant(static_cast<int>(GetRegisterCount())));
+-      }
++      register_index =
++          builder_->createBinOp(spv::Op::OpBitwiseAnd, type_int, register_index,
++                                builder_->makeIntConstant(xenos::kMaxShaderTempRegisters - 1));
++      register_index = builder_->createTriOp(
++          spv::Op::OpSelect, type_int,
++          builder_->createBinOp(
++              spv::Op::OpULessThan, type_bool,
++              builder_->createUnaryOp(spv::Op::OpBitcast, type_uint, register_index),
++              builder_->makeUintConstant(GetRegisterCount())),
++          register_index, builder_->makeIntConstant(static_cast<int>(GetRegisterCount())));
+       id_vector_inner_temp_.clear();
+       id_vector_inner_temp_.push_back(register_index);
+       target_pointer = builder_->CreateAccessChain(spv::StorageClass::Function, var_main_registers_,
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp b/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
+@@ -1055,16 +1055,33 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+         }
+       }
+
+-      id_vector_temp_.clear();
+-      id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantTextureSwizzledSigns));
+-      id_vector_temp_.push_back(
+-          builder_->makeIntConstant(static_cast<int>(fetch_constant_index >> 4)));
+-      id_vector_temp_.push_back(
+-          builder_->makeIntConstant(static_cast<int>((fetch_constant_index >> 2) & 3)));
+-      spv::Id swizzled_signs_word = builder_->createLoad(
+-          builder_->CreateAccessChain(spv::StorageClass::Uniform, uniform_system_constants_,
+-                                      id_vector_temp_),
+-          spv::NoPrecision);
++      // A single SpecId per word, even if a material samples a texture many times.
++      // Let the driver fold the signed/unsigned sample choice and channel conversions.
++      const bool specialize = features_.specialize_pixel_textures && IsPixelShader() &&
++                              fetch_constant_index < kSpecializedTextures;
++      auto texture_spec_word = [&](u32 index) {
++        auto& id = texture_spec_ids_[index];
++        if (id == spv::NoResult) {
++          id = builder_->makeUintConstant(0, true);
++          builder_->addDecoration(id, spv::Decoration::SpecId, static_cast<int>(index));
++        }
++        return id;
++      };
++      spv::Id swizzled_signs_word;
++      if (specialize) {
++        swizzled_signs_word = texture_spec_word(fetch_constant_index >> 2);
++      } else {
++        id_vector_temp_.clear();
++        id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantTextureSwizzledSigns));
++        id_vector_temp_.push_back(
++            builder_->makeIntConstant(static_cast<int>(fetch_constant_index >> 4)));
++        id_vector_temp_.push_back(
++            builder_->makeIntConstant(static_cast<int>((fetch_constant_index >> 2) & 3)));
++        swizzled_signs_word = builder_->createLoad(
++            builder_->CreateAccessChain(spv::StorageClass::Uniform, uniform_system_constants_,
++                                        id_vector_temp_),
++            spv::NoPrecision);
++      }
+       u32 swizzled_signs_word_offset = 8 * (fetch_constant_index & 3);
+
+       spv::Builder::TextureParameters texture_parameters = {};
+@@ -1135,6 +1152,17 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+       } else {
+         REX_ASSERT(instr.opcode == xenos::ucode::FetchOpcode::kTextureFetch);
+
++        auto sampling_flag = [&](u32 flag) {
++          REX_ASSERT(specialize);
++          const u32 mask = flag << (fetch_constant_index * kTextureSamplingBits);
++          return builder_->createBinOp(
++              spv::Op::OpINotEqual, type_bool,
++              builder_->createBinOp(spv::Op::OpBitwiseAnd, type_uint,
++                                    texture_spec_word(kTextureSamplingWord),
++                                    builder_->makeUintConstant(mask)),
++              const_uint_0_);
++        };
++
+         spv::Id swizzled_signs[4] = {};
+         spv::Id result_is_signed[4] = {};
+         spv::Id is_all_signed = spv::NoResult;
+@@ -1147,10 +1175,18 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+           u32 result_component_index;
+           while (rex::bit_scan_forward(result_remaining_components, &result_component_index)) {
+             result_remaining_components &= ~(UINT32_C(1) << result_component_index);
+-            spv::Id result_component_sign = builder_->createTriOp(
+-                spv::Op::OpBitFieldUExtract, type_uint, swizzled_signs_word,
+-                builder_->makeUintConstant(swizzled_signs_word_offset + 2 * result_component_index),
+-                const_uint_2);
++            const auto shift =
++                builder_->makeUintConstant(swizzled_signs_word_offset + 2 * result_component_index);
++            // Shift and mask fold after specialization even on optimizers that
++            // leave OpBitFieldUExtract intact, dropping unused signed samples.
++            spv::Id result_component_sign =
++                specialize ? builder_->createBinOp(
++                                 spv::Op::OpBitwiseAnd, type_uint,
++                                 builder_->createBinOp(spv::Op::OpShiftRightLogical, type_uint,
++                                                       swizzled_signs_word, shift),
++                                 builder_->makeUintConstant(3))
++                           : builder_->createTriOp(spv::Op::OpBitFieldUExtract, type_uint,
++                                                   swizzled_signs_word, shift, const_uint_2);
+             swizzled_signs[result_component_index] = result_component_sign;
+             spv::Id is_component_signed = builder_->createBinOp(
+                 spv::Op::OpIEqual, type_bool, result_component_sign, const_uint_sign_signed);
+@@ -1197,6 +1233,12 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+             spv::NoPrecision);
+         spv::Id fetch_constant_word_4_signed =
+             builder_->createUnaryOp(spv::Op::OpBitcast, type_int, fetch_constant_word_4);
++        if (specialize) {
++          // Keep the original unsigned word for the volume filters and mip limits.
++          fetch_constant_word_4_signed =
++              builder_->createTriOp(spv::Op::OpSelect, type_int, sampling_flag(kTextureNoLODBias),
++                                    const_int_0_, fetch_constant_word_4_signed);
++        }
+
+         spv::Id lod = builder_->CreateNoContractionBinOp(
+             spv::Op::OpFMul, type_float,
+@@ -1368,16 +1410,21 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+         }
+
+         // GetTextureConversionBits of the fetch constant.
+-        id_vector_temp_.clear();
+-        id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantTextureConversionBits));
+-        id_vector_temp_.push_back(
+-            builder_->makeIntConstant(static_cast<int>(fetch_constant_index >> 2)));
+-        id_vector_temp_.push_back(
+-            builder_->makeIntConstant(static_cast<int>(fetch_constant_index & 3)));
+-        spv::Id conversion_bits = builder_->createLoad(
+-            builder_->CreateAccessChain(spv::StorageClass::Uniform, uniform_system_constants_,
+-                                        id_vector_temp_),
+-            spv::NoPrecision);
++        spv::Id conversion_bits;
++        if (specialize) {
++          conversion_bits = texture_spec_word(kTextureSignWords + fetch_constant_index);
++        } else {
++          id_vector_temp_.clear();
++          id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantTextureConversionBits));
++          id_vector_temp_.push_back(
++              builder_->makeIntConstant(static_cast<int>(fetch_constant_index >> 2)));
++          id_vector_temp_.push_back(
++              builder_->makeIntConstant(static_cast<int>(fetch_constant_index & 3)));
++          conversion_bits = builder_->createLoad(
++              builder_->CreateAccessChain(spv::StorageClass::Uniform, uniform_system_constants_,
++                                          id_vector_temp_),
++              spv::NoPrecision);
++        }
+         // Whether a single texel is sampled.
+         spv::Id is_point_sampled =
+             instr.IsPointSamplingPossible(use_computed_lod)
+@@ -1497,6 +1544,11 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+               spv::NoPrecision);
+           const u32 clamped_axis_count =
+               is_cube ? 2 : xenos::GetFetchOpDimensionComponentCount(instr.dimension);
++          if (specialize) {
++            fetch_constant_word_0 = builder_->createTriOp(spv::Op::OpSelect, type_uint,
++                                                          sampling_flag(kTextureNoShaderClamp),
++                                                          const_uint_0_, fetch_constant_word_0);
++          }
+           if (is_cube) {
+             // The clamp modes apply to what the filter takes past an edge of the face.
+             for (u32 i = 0; i < clamped_axis_count; ++i) {
+@@ -2055,9 +2107,32 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+           }
+           texture_parameters.coords =
+               builder_->createCompositeConstruct(type_float3, id_vector_temp_);
+-          SampleTexture(texture_parameters, image_operands_mask, image_2d_array_unsigned,
+-                        image_2d_array_signed, sampler, is_any_unsigned, is_any_signed,
+-                        sample_result_unsigned, sample_result_signed);
++          auto sample = [&] {
++            SampleTexture(texture_parameters, image_operands_mask, image_2d_array_unsigned,
++                          image_2d_array_signed, sampler, is_any_unsigned, is_any_signed,
++                          sample_result_unsigned, sample_result_signed);
++          };
++          if (specialize && use_computed_lod && instr.dimension == xenos::FetchOpDimension::k2D) {
++            // A single isotropic level with identical min/mag filters has no
++            // gradient dependence. Leave all coordinate and result fixups intact.
++            SPIRVBuilder::IfBuilder base_only(sampling_flag(kTextureBaseLevelOnly),
++                                              spv::SelectionControlMask::DontFlatten, *builder_);
++            spv::Builder::TextureParameters base_parameters = {};
++            base_parameters.coords = texture_parameters.coords;
++            base_parameters.lod = const_float_0;
++            spv::Id base_unsigned, base_signed;
++            SampleTexture(base_parameters, spv::ImageOperandsMask::Lod, image_2d_array_unsigned,
++                          image_2d_array_signed, sampler, is_any_unsigned, is_any_signed,
++                          base_unsigned, base_signed);
++            base_only.MakeBeginElse();
++            sample();
++            base_only.MakeEndIf();
++            sample_result_unsigned =
++                base_only.CreateMergePhi(base_unsigned, sample_result_unsigned);
++            sample_result_signed = base_only.CreateMergePhi(base_signed, sample_result_signed);
++          } else {
++            sample();
++          }
+         }
+
+         if (!features_.image_view_format_swizzle) {
+@@ -2212,6 +2287,11 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+             spv::Op::OpBitFieldSExtract, type_int, fetch_constant_word_3_signed,
+             builder_->makeUintConstant(fetch::kTextureExponentBiasField.offset),
+             builder_->makeUintConstant(fetch::kTextureExponentBiasField.width));
++        if (specialize) {
++          exponent_bias =
++              builder_->createTriOp(spv::Op::OpSelect, type_int, sampling_flag(kTextureNoExponent),
++                                    const_int_0_, exponent_bias);
++        }
+         // The swizzle's constant 1 isn't biased.
+         auto unless_constant = [&](u32 component, spv::Id biased) {
+           spv::Id swizzle_is_constant = builder_->createBinOp(
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator_alu.cpp b/src/gpu/xenos/pipeline/shader/spirv_translator_alu.cpp
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator_alu.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator_alu.cpp
+@@ -135,7 +135,7 @@ spv::Id SPIRVShaderTranslator::ALUCompare(spv::Op op, spv::Id a, spv::Id b) {
+
+ void SPIRVShaderTranslator::KillPixel(spv::Id condition,
+                                       u8 memexport_em_potentially_written_before) {
+-  if (!IsPixelShader()) {
++  if (!IsPixelShader() || IsB128Off()) {
+     return;
+   }
+   SPIRVBuilder::IfBuilder kill_if(condition, spv::SelectionControlMask::MaskNone, *builder_);
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator_rb.cpp b/src/gpu/xenos/pipeline/shader/spirv_translator_rb.cpp
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator_rb.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator_rb.cpp
+@@ -400,7 +400,7 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
+
+   bool fsi_pixel_potentially_killed = false;
+
+-  if (GetCurrentShader().DoesKillPixels()) {
++  if (GetCurrentShader().DoesKillPixels() && !IsB128Off()) {
+     if (edram_fragment_shader_interlock_) {
+       fsi_pixel_potentially_killed = true;
+       if (!features_.demote_to_helper_invocation) {

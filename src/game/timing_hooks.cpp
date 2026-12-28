@@ -18,10 +18,57 @@
 #include <rex/platform/perf.h>
 #include <rex/string/text.h>
 
+#ifdef __ANDROID__
+#include <rex/ppc/recompiled_code.h>
+#include <thread>
+
+namespace {
+// The guest fence poll starts with 32 db16cyc delay hints that codegen drops.
+// Keep short waits responsive and give the CPU a break during long GPU waits.
+constexpr bool pause_gpu_poll(unsigned& polls) {
+  if (++polls < 64)
+    return false;
+  polls = 0;
+  return true;
+}
+
+static_assert([] {
+  unsigned polls = 0;
+  for (unsigned i = 1; i <= 128; ++i)
+    if (pause_gpu_poll(polls) != (i % 64 == 0))
+      return false;
+  return true;
+}());
+
+void pace_gpu_poll() {
+  thread_local unsigned polls = 0;
+  if (pause_gpu_poll(polls))
+    std::this_thread::sleep_for(std::chrono::microseconds(100));
+}
+} // namespace
+
+// Override only the weak entry point. The original implementation still polls
+// the fence, checks the guest timeout and updates the guest thread's state.
+#ifdef LOLLIPOP_JAPAN_PREMIUM
+REX_EXTERN(__imp__sub_829EEB00);
+REX_EXTERN(sub_829EEB00) {
+  pace_gpu_poll();
+  __imp__sub_829EEB00(ctx, base);
+}
+#else
+REX_EXTERN(__imp__sub_829EE400);
+REX_EXTERN(sub_829EE400) {
+  pace_gpu_poll();
+  __imp__sub_829EE400(ctx, base);
+}
+#endif
+#endif
+
 namespace {
 std::atomic<bool> settings_paused{false};
 std::atomic<bool> cheats_paused{false};
 std::atomic<int> frame_rate{60};
+std::atomic<bool> uncapped{false};
 thread_local bool engine_tick_thread = false;
 thread_local double tick_delta = 0;
 
@@ -32,6 +79,7 @@ double lollipop::engine_tick_delta() { return tick_delta; }
 
 void lollipop::configure_frame_rate() {
   using settings::Source;
+  uncapped.store(settings::Query<bool>("lollipop_uncapped"), std::memory_order_relaxed);
   auto* fps = static_cast<rex::Setting<int32_t>*>(settings::GetFlagInfo("lollipop_fps"));
   const auto source = fps->GetLayer();
   const auto legacy = settings::GetFlagSource("lollipop_60fps");
@@ -63,12 +111,20 @@ void lollipop_settings_pause(PPCRegister& paused) {
 }
 
 void lollipop_present_interval(PPCRegister& interval) {
-  if (frame_rate.load(std::memory_order_relaxed) > 30) {
+  if (uncapped.load(std::memory_order_relaxed)) {
+    interval.u64 = 0;
+  } else if (frame_rate.load(std::memory_order_relaxed) > 30) {
     interval.u64 = 1;
   }
 }
 
 void lollipop_tick_limit(PPCRegister& limit) {
+  // UE3 skips the reciprocal and the wait when GetMaxTickRate returns zero.
+  // Keep the configured 30/60 Hz rate for the trail solver.
+  if (uncapped.load(std::memory_order_relaxed)) {
+    limit.f64 = 0.0;
+    return;
+  }
   const auto fps = frame_rate.load(std::memory_order_relaxed);
   if (fps > 30) {
     limit.f64 = double(fps);

@@ -34,11 +34,30 @@ int main(int argc, char **argv) {
     limit.f64 = 24.0;
     lollipop_present_interval(interval);
     lollipop_tick_limit(limit);
-    return interval.u64 == (explicit_fps ? 1 : 2) && limit.f64 == (explicit_fps ? 60.0 : 24.0) &&
-                   lollipop::settings::Query<double>("video_mode_refresh_rate") ==
-                       (explicit_fps ? 75.0 : 60.0)
-               ? 0
-               : 14;
+    if (interval.u64 != (explicit_fps ? 1 : 2) || limit.f64 != (explicit_fps ? 60.0 : 24.0) ||
+        lollipop::settings::Query<double>("video_mode_refresh_rate") !=
+            (explicit_fps ? 75.0 : 60.0))
+      return 14;
+
+    fixture.add("vsync", "true");
+    if (!lollipop::settings::SetFlagFromCommandLine("lollipop.uncapped", "true") ||
+        !lollipop::settings::SetFlagFromCommandLine("gpu.vsync", "false"))
+      return 25;
+    configure_frame_rate();
+    interval.u64 = 2;
+    limit.f64 = 30.0;
+    lollipop_present_interval(interval);
+    lollipop_tick_limit(limit);
+    if (interval.u64 != 0 || limit.f64 != 0.0 || lollipop::settings::Query<bool>("vsync"))
+      return 26;
+    PPCRegister minimum{};
+    minimum.f64 = 0.016;
+    lollipop_trail_minimum_step(minimum);
+    const int fps = explicit_fps ? 60 : 30;
+    if (lollipop::settings::Query<int32_t>("lollipop_fps") != fps || !std::isfinite(minimum.f64) ||
+        std::abs(minimum.f64 * fps - 0.016 * 30) > 1e-7)
+      return 27;
+    return 0;
   }
   for (const char* retired : {"90", "120"})
     if (lollipop::settings::SetFlagFromCommandLine("lollipop_fps", retired) ||

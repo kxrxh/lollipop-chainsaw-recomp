@@ -62,6 +62,118 @@ python tools.py run
 the disc manifest, generates C++, compiles the game and runs CTest.
 Rebuild after switching discs. The game checks `default.xex` at startup.
 
+### Test the shared Vulkan renderer
+
+For high frame rates on PC, choose a Vulkan profile. The commands below
+select 1280×720, 2560×1440 and 3840×2160 respectively.
+
+```sh
+python tools.py run --fast-vulkan
+python tools.py run --fast-vulkan 1440p
+python tools.py run --fast-vulkan 4k
+```
+
+This enables LC's native draw programs and render targets, keeps unchanged
+geometry resident and batches GPU submissions. It selects the SDK's
+conservative visibility fallback and disables the guest frame cap and VSync.
+The profile requests mailbox presentation where available. Devices without
+mailbox support may limit presentation to the display refresh rate.
+The saved profile stays unchanged. Use the normal launcher to return to
+the default settings. The in-game frame cap is inactive during an uncapped run.
+
+The 1440p and 4K presets use the game's texture filtering settings. The 4K
+preset also disables film grain because it adds bright red speckles to dark
+shadows at 3× scale. Append `-- --lollipop.film_grain=true` to re-enable it.
+New shader combinations can stall on the first run. For repeat measurements,
+use the same cache and compare the same camera angle in gameplay.
+
+To try just the LC shaders and native render targets at the original 720p
+resolution with normal frame pacing, run
+
+```sh
+python tools.py run -- --gpu.driver=vulkan --lollipop.resolution_scale=1 --gpu.vulkan.native_draws=true --gpu.vulkan.native_render_targets=true
+```
+
+For a throughput test, append `--lollipop.uncapped=true --gpu.vsync=false --gpu.frame_limit=0`.
+This disables guest timing waits and the host frame limit for this launch.
+Use an [isolated save](DEVELOPMENT.md#live-tests) for benchmarking. Gameplay
+above 60 FPS is experimental. The normal 30 and 60 FPS settings are unchanged.
+
+## Experimental Android build
+
+The Android target runs on ARM64 devices with Android 14 (API 34) or newer
+and Vulkan. Build it on a desktop with the [native tools](#requirements),
+a JDK (17 or newer) and the [Android SDK](https://developer.android.com/studio).
+Set `JAVA_HOME` to the JDK and `ANDROID_HOME` to the SDK. With the Android
+command-line tools, install the following packages.
+
+```sh
+sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools" "ndk;29.0.14206865"
+```
+
+After importing the disc, build the desktop code generator and the Android app.
+The Android command reuses the patched SDK source from the first command.
+Pass `--llvm-directory` to both commands if needed. Use `--android-home` and
+`--ndk-directory` to override the SDK and NDK paths.
+
+```sh
+python tools.py sdk
+python tools.py android
+```
+
+The debug-signed APK is `out/android/lollipop_android/Release/lollipop_android.apk`.
+It contains no disc files. Connect the phone with USB debugging authorized.
+The first install needs about 5 GB of free space for the extracted disc.
+
+```sh
+python tools.py android-deploy --game-directory game
+```
+
+For a disc outside the checkout, pass the same `--game-directory` to
+`android` and the first `android-deploy`. Use `--serial` if multiple devices
+are connected. The installer targets the primary Android user. It stages the
+disc under `Android/data/org.lcrecomp.lollipop/files/` and refuses to replace
+an existing `game/`. Saves, logs and caches stay in separate `user/`, `logs/`
+and `cache/` folders there. Uninstalling the app can remove all these files.
+
+For incremental C++ changes, keep the same build directory and debug key.
+With CMake and Ninja on the path, run the following commands.
+
+```sh
+cmake --build out/android --target lollipop_android
+python tools.py android-deploy
+```
+
+Launch **Lollipop Chainsaw** from the phone's app drawer. The touch controls
+hide when SDL detects a gamepad. In Options, press Down past the last category
+or setting to reach Apply. Use Left and Right for Apply, Default and Back,
+A to confirm and Up to return to the list.
+
+The Android build uses the original 720p render resolution and defaults to a
+60 FPS limit. Existing frame limit selections take precedence.
+Actual speed depends on the scene, GPU and phone temperature. The game compiles
+Vulkan pipelines in the background. New scenes can stall while the first
+pipelines compile. Later launches can reuse the local driver cache when the
+device and driver match. The desktop launcher, keyboard artwork and launcher
+achievements are excluded.
+
+Android enables the shared Vulkan shaders, including the radial blur used in
+the prologue bike sequence. It uses native render targets for supported 720p
+scene and display textures and updates only changed shadow regions. To
+measure uncapped performance, close the game and run
+
+```sh
+adb shell am start -W -n org.lcrecomp.lollipop/dev.rexglue.app.ReXActivity --esa args --lollipop.uncapped=true,--gpu.vsync=false,--gpu.frame_limit=0
+```
+
+For the standard SDK rendering path with the default frame limit, use
+
+```sh
+adb shell am start -W -n org.lcrecomp.lollipop/dev.rexglue.app.ReXActivity --esa args --gpu.vulkan.native_draws=false,--gpu.vulkan.native_render_targets=false
+```
+
+Close that session and launch from the app drawer to restore the default.
+
 ## Custom paths
 
 Defaults use the repository root. Explicit paths use the working directory.

@@ -15,6 +15,10 @@
 namespace lollipop {
 namespace {
 // GSystemSettings fields and the render-thread settings copy in the supported executable.
+constexpr uint32_t system_settings = guest_address(0x833692D0, 0x83369390);
+constexpr uint32_t screen_percentage = system_settings + 936;
+constexpr uint32_t upscale_screen_percentage = system_settings + 940;
+constexpr uint32_t editor_mode = system_settings + 1152;
 constexpr uint32_t max_shadow_resolution = lollipop::guest_address(0x833696A8, 0x83369768);
 constexpr uint32_t shadow_texels_per_pixel = lollipop::guest_address(0x833696B0, 0x83369770);
 constexpr uint32_t render_max_shadow_resolution = lollipop::guest_address(0x83369740, 0x83369800);
@@ -23,6 +27,25 @@ int32_t original_resolution = 0;
 float original_density = 0;
 std::atomic<uint32_t> light_resolution_limit{0};
 } // namespace
+
+void initialize_screen_percentage(uint8_t* memory) {
+  const auto wanted = settings::Query<int32_t>("lollipop.screen_percentage");
+  if (wanted < 25 || wanted >= 100)
+    return;
+
+  // The scene and final composite read these fields directly from GSystemSettings.
+  // Keep the display mode intact so Scaleform still draws at the original resolution.
+  const auto original = rex::memory::load_and_swap<float>(memory + screen_percentage);
+  const auto upscale = rex::memory::load_and_swap<uint32_t>(memory + upscale_screen_percentage);
+  if (!std::isfinite(original) || original <= 0 || original > 100 || upscale > 1 ||
+      rex::memory::load_and_swap<uint32_t>(memory + editor_mode) != 0) {
+    REXLOG_WARN("Skipping scene scaling because the native display settings are invalid");
+    return;
+  }
+  rex::memory::store_and_swap<uint32_t>(memory + upscale_screen_percentage, 1);
+  rex::memory::store_and_swap<float>(memory + screen_percentage, static_cast<float>(wanted));
+  REXLOG_INFO("Scene rendering set to {}% with native upscaling", wanted);
+}
 
 bool update_shadow_settings(uint8_t* memory) {
   if (!original_resolution)
@@ -69,8 +92,9 @@ void initialize_shadow_settings(uint8_t* memory) {
 } // namespace lollipop
 
 void lollipop_initialize_shadows() {
-  lollipop::initialize_shadow_settings(
-      rex::kernel::ThreadState::Get()->GetAddressSpace()->GetVirtualMembase());
+  auto* memory = rex::kernel::ThreadState::Get()->GetAddressSpace()->GetVirtualMembase();
+  lollipop::initialize_screen_percentage(memory);
+  lollipop::initialize_shadow_settings(memory);
 }
 
 void lollipop_update_shadows() {

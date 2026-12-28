@@ -25,6 +25,8 @@ namespace lollipop {
 namespace {
 constexpr const char* pages[] = {"Display", "Graphics", "Audio", "Camera", "Controls", "Effects"};
 constexpr int page_count = std::size(pages);
+constexpr const char* actions[] = {"Apply", "Default", "Back"};
+constexpr int action_count = std::size(actions);
 
 float menu_number(std::string_view text) {
   // Profiles and the SDK accept doubles, including deadzones smaller than a float.
@@ -65,6 +67,7 @@ private:
       status_.clear();
       discard_ = false;
       selected_ = 0;
+      action_ = -1;
       categories_ = true;
       previous_buttons_ = 0xFFFF;
       if (!release_pending_)
@@ -263,13 +266,13 @@ private:
     const auto now = std::chrono::steady_clock::now();
     if ((buttons & 15) != (previous_buttons_ & 15)) {
       repeat_at_ = now + std::chrono::milliseconds(350);
-    } else if ((buttons & 15) && now >= repeat_at_) {
+    } else if (action_ < 0 && (buttons & 15) && now >= repeat_at_) {
       pressed |= buttons & 15;
       repeat_at_ = now + std::chrono::milliseconds(100);
     }
     previous_buttons_ = buttons;
-    auto key = [](ImGuiKey k) {
-      return ImGui::IsKeyPressed(k, k != ImGuiKey_Enter && k != ImGuiKey_Escape &&
+    auto key = [this](ImGuiKey k) {
+      return ImGui::IsKeyPressed(k, action_ < 0 && k != ImGuiKey_Enter && k != ImGuiKey_Escape &&
                                         k != ImGuiKey_Backspace);
     };
     const bool back = (pressed & 0x2010) || key(ImGuiKey_Escape) || key(ImGuiKey_Backspace);
@@ -286,6 +289,7 @@ private:
       if (turn) {
         page_ = (page_ + turn + page_count) % page_count;
         selected_ = 0;
+        action_ = -1;
         status_.clear();
       }
     }
@@ -317,52 +321,67 @@ private:
                                    (active ? "#ff3939" : "#ffffff") + "\" letterSpacing=\"" +
                                    spacing + "\" kerning=\"1\">" + value + "</font></p>";
     };
-    std::vector<const pc_setting*> rows;
-    for (const auto& setting : pc_settings())
-      if (setting.page == page_)
-        rows.push_back(&setting);
-    const int count = int(rows.size());
-    const bool entering_list = !modal_was_open && categories_ && (accept || horizontal > 0);
+    const bool entering_list =
+        !modal_was_open && action_ < 0 && categories_ && (accept || horizontal > 0);
     bool close = false, save = false, reset = false;
     if (!modal_was_open) {
-      if (categories_) {
+      if (action_ >= 0) {
+        // The footer is a single horizontal row. Keep the source column and row for Up.
+        if (back || vertical < 0) {
+          action_ = -1;
+          if (back)
+            categories_ = true;
+        } else if (horizontal) {
+          action_ = (action_ + horizontal + action_count) % action_count;
+        }
+        if (back || vertical < 0 || horizontal)
+          status_.clear();
+      } else if (categories_) {
         if (vertical) {
-          page_ = (page_ + vertical + page_count) % page_count;
+          if (vertical > 0 && page_ == page_count - 1)
+            action_ = 0;
+          else
+            page_ = (page_ + vertical + page_count) % page_count;
           selected_ = 0;
           status_.clear();
-          rows.clear();
-          for (const auto& setting : pc_settings())
-            if (setting.page == page_)
-              rows.push_back(&setting);
         }
-        if (accept || horizontal > 0)
+        if (entering_list && action_ < 0)
           categories_ = false;
         close = back;
       } else if (back) {
         categories_ = true;
-      } else {
-        selected_ = (selected_ + vertical + count + 3) % (count + 3);
-        if (selected_ >= count && horizontal)
-          selected_ = count + (selected_ - count + horizontal + 3) % 3;
-        if (vertical)
-          status_.clear();
+      } else if (vertical) {
+        const auto count = std::ranges::count_if(
+            pc_settings(), [this](const auto& setting) { return setting.page == page_; });
+        if (vertical > 0 && selected_ == count - 1)
+          action_ = 0;
+        else if (vertical < 0 && selected_ == 0)
+          action_ = action_count - 1;
+        else
+          selected_ += vertical;
+        status_.clear();
       }
     }
     ImGui::BeginDisabled(modal_was_open);
     for (int p = 0; p < page_count; ++p) {
       text("category" + std::to_string(p), tr(pages[p]), page_ == p);
-      fields["categoryArrow" + std::to_string(p) + "._visible"] = page_ == p ? "true" : "false";
+      fields["categoryArrow" + std::to_string(p) + "._visible"] =
+          action_ < 0 && page_ == p ? "true" : "false";
       if (hit(pages[p], 145, 165.0f + p * 65, 370, 50)) {
         page_ = p;
         selected_ = 0;
+        action_ = -1;
         categories_ = false;
         status_.clear();
       }
     }
-    const pc_setting* help = selected_ < int(rows.size()) ? rows[selected_] : nullptr;
+    std::vector<const pc_setting*> rows;
+    for (const auto& setting : pc_settings())
+      if (setting.page == page_)
+        rows.push_back(&setting);
     for (int i = 0; i < 6; ++i) {
       const auto suffix = std::to_string(i);
-      const bool active = !categories_ && selected_ == i;
+      const bool active = action_ < 0 && !categories_ && selected_ == i;
       const bool visible = i < int(rows.size()) && !modal_was_open;
       fields["rowLine" + suffix + "._visible"] = visible ? "true" : "false";
       fields["rowArrow" + suffix + "._visible"] = active && visible ? "true" : "false";
@@ -395,32 +414,32 @@ private:
       text("value" + suffix, value, active, language_ == "INT" ? 28 : 24, true);
       if (hit(setting.name, 550, 145.0f + i * 70, 575, 65)) {
         selected_ = i;
+        action_ = -1;
         categories_ = false;
         adjust(setting, io.MousePos.x < point(810, 0).x ? -1 : 1);
-      } else if (!entering_list && active && (horizontal || accept))
+      } else if (!entering_list && !vertical && active && (horizontal || accept))
         adjust(setting, horizontal ? horizontal : 1);
     }
-    const int row_count = int(rows.size());
     std::string caption = tr(status_.c_str());
     if (caption.empty()) {
       if (restart_needed())
         caption = tr("Restart required to apply changes.");
-      else if (help) {
+      else if (action_ >= 0) {
+        constexpr const char* descriptions[] = {"Save changes.", "Restore this section's defaults.",
+                                                "Return to the game."};
+        caption = tr(descriptions[action_]);
+      } else if (selected_ < int(rows.size())) {
+        const auto* help = rows[selected_];
         caption = tr(help->help);
         if (requires_restart(help->name, driver_))
           caption += " " + std::string(tr("Restart required."));
-      } else {
-        constexpr const char* actions[] = {"Save changes.", "Restore this section's defaults.",
-                                           "Return to the game."};
-        caption = tr(actions[selected_ - row_count]);
       }
     }
     text("help", caption, false, language_ == "INT" ? 18 : 16);
-    constexpr const char* actions[] = {"Apply", "Default", "Back"};
     constexpr float action_x[] = {160, 405, 895};
-    bool clicked[3]{};
-    for (int i = 0; i < 3; ++i) {
-      const bool active = !modal_was_open && !categories_ && selected_ == row_count + i;
+    bool clicked[action_count]{};
+    for (int i = 0; i < action_count; ++i) {
+      const bool active = !modal_was_open && action_ == i;
       fields["actionCursor" + std::to_string(i) + "._visible"] = active ? "true" : "false";
       std::string label = tr(actions[i]);
       if (i == 0 && draft_ != saved_)
@@ -439,7 +458,7 @@ private:
         for (const auto& setting : pc_settings())
           if (setting.page == page_)
             draft_[setting.name] = setting.recommended;
-        if (page_ == 0)
+        if (page_ == 0 && !REX_PLATFORM_ANDROID)
           draft_["window_height"] = "1440";
       }
       if (save)
@@ -508,7 +527,7 @@ private:
   bool visible_ = false, preview_ = false, discard_ = false, release_pending_ = false;
   bool modal_no_ = false;
   bool game_ready_seen_ = false;
-  int page_ = 0, selected_ = 0;
+  int page_ = 0, selected_ = 0, action_ = -1;
   uint16_t previous_buttons_ = 0;
   std::chrono::steady_clock::time_point deadline_{}, repeat_at_{};
   std::string status_;
