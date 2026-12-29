@@ -310,12 +310,17 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
 
    if (edram_fragment_shader_interlock) {
      std::vector<u8> depth_only_fragment_shader_code =
-@@ -154,9 +164,14 @@ bool VulkanPipelineCache::Initialize() {
+@@ -154,9 +164,19 @@ bool VulkanPipelineCache::Initialize() {
    if (!logical_processor_count) {
      logical_processor_count = 6;
    }
++#if REX_PLATFORM_WIN32 || REX_PLATFORM_ANDROID
++  // Read streamed LOD bias from the texture fetch constants on both backends.
++  // The synchronous deferred pipeline binding policy remains Windows-only.
++  dynamic_lod_bias_ = command_processor_.GetVulkanSettings().native_draws.Get();
++#endif
 +#if REX_PLATFORM_WIN32
-+  pc_native_draws_ = command_processor_.GetVulkanSettings().native_draws.Get();
++  pc_native_draws_ = dynamic_lod_bias_;
 +#endif
    creation_threads_busy_ = 0;
    creation_completion_event_ = rex::platform::Event::CreateManualResetEvent(true);
@@ -326,7 +331,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
    creation_completion_set_event_ = false;
    creation_threads_shutdown_from_ = SIZE_MAX;
    if (command_processor_.GetVulkanSettings().pipeline_creation_threads.Get() != 0) {
-@@ -168,19 +183,102 @@ bool VulkanPipelineCache::Initialize() {
+@@ -168,19 +188,102 @@ bool VulkanPipelineCache::Initialize() {
            static_cast<u32>(command_processor_.GetVulkanSettings().pipeline_creation_threads.Get()),
            logical_processor_count);
      }
@@ -436,7 +441,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
                                                    u32 title_id, bool blocking) {
    ShutdownShaderStorage();
 
-@@ -198,13 +296,14 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -198,13 +301,14 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
          "Failed to create the shareable shader storage directory, persistent "
          "shader storage will be disabled: {}, {}",
          rex::string::PathToUTF8(shader_storage_shareable_root), storage_ec.message());
@@ -452,7 +457,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
    std::set<std::pair<u64, u64>> shader_translations_needed;
    auto pipeline_storage_file_path =
        shader_storage_shareable_root /
-@@ -215,9 +314,8 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -215,9 +319,8 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
          "Failed to open the Vulkan pipeline description storage file for "
          "writing, persistent shader storage will be disabled: {}",
          rex::string::PathToUTF8(pipeline_storage_file_path));
@@ -463,7 +468,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
    // 'XEPS'.
    const u32 pipeline_storage_magic = 0x53504558;
    const u32 pipeline_storage_magic_api = edram_fragment_shader_interlock ? 1u : 0u;
-@@ -276,23 +374,10 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -276,23 +379,10 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
            continue;
          }
          pipeline_stored_descriptions[pipeline_storage_kept_count++] = pipeline_stored_description;
@@ -489,7 +494,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
        if (pipeline_storage_skipped_unsupported_count || pipeline_storage_skipped_generic_count ||
            pipeline_storage_skipped_corrupted_count) {
          REXGPU_INFO(
-@@ -313,10 +398,9 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -313,10 +403,9 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
          "shader storage will be disabled: {}",
          rex::string::PathToUTF8(shader_storage_file_path));
      storage_.pipeline_file.close();
@@ -501,7 +506,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
    struct {
      u32 magic;
      be_u32 version;
-@@ -337,25 +421,32 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -337,25 +426,32 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
            sizeof(shader_header)) {
          break;
        }
@@ -538,7 +543,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
      platform::ResetStorageFile(storage_.shader_file, storage_.shader_file_path,
                                 shader_storage_valid_bytes);
    } else {
-@@ -366,6 +457,39 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -366,6 +462,39 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
                                  sizeof(shader_storage_file_header));
    }
 
@@ -578,7 +583,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
    u64 shader_translation_start = rex::Clock::GetHostTickCount();
    // One group per shader, so only one thread changes the translations of a shader.
    struct TranslationGroup {
-@@ -389,7 +513,9 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -389,7 +518,9 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
      string::StringBuffer ucode_disasm_buffer;
    };
    const std::string dump_shaders_path = command_processor_.GetXenosSettings().dump_shaders.Get();
@@ -589,7 +594,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
    RunTranslationGroups(
        translation_groups.size(), std::max<size_t>(rex::platform::GetLogicalProcessorCount(), 2) - 1,
        [this] {
-@@ -398,38 +524,68 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -398,38 +529,68 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
          return state;
        },
        [&](TranslationThreadState& state, size_t group_index) {
@@ -654,7 +659,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
 +    // Keep the validated disk record intact. Merge older LOD bias variants
 +    // in memory before looking up or creating the pipeline.
 +    PipelineDescription pipeline_description = pipeline_stored_description.description;
-+    if (pc_native_draws_) {
++    if (dynamic_lod_bias_) {
 +      for (u32 slot = 0; slot < SPIRVShaderTranslator::kSpecializedTextures; ++slot) {
 +        pipeline_description.texture_spec[SPIRVShaderTranslator::kTextureSamplingWord] &=
 +            ~(SPIRVShaderTranslator::kTextureNoLODBias
@@ -664,7 +669,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
 
      auto find_it = pipelines_.find(pipeline_description);
      if (find_it != pipelines_.end()) {
-@@ -441,6 +597,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -441,6 +602,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
      if (!TryGetPipelineCreationArgumentsForDescription(pipeline_description, &pipeline,
                                                         creation_arguments)) {
        pipelines_.erase(pipeline_description);
@@ -672,7 +677,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
        continue;
      }
      u32 bound_rts = 0;
-@@ -461,6 +618,11 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -461,6 +623,11 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
      pipeline_creations.push_back(creation_arguments);
    }
 
@@ -684,7 +689,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
    if (!pipeline_creations.empty()) {
      u32 logical_processor_count = rex::platform::GetLogicalProcessorCount();
      if (!logical_processor_count) {
-@@ -483,19 +645,18 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -483,19 +650,18 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
      creation_thread_count = std::min(creation_thread_count, pipeline_creations.size());
 
      std::atomic<size_t> next_creation_index(0);
@@ -712,7 +717,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
        }
      };
 
-@@ -503,26 +664,40 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -503,26 +669,40 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
        creation_worker();
      } else {
        std::vector<std::unique_ptr<rex::platform::Thread>> creation_threads;
@@ -760,7 +765,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
    platform::ResetStorageFile(
        storage_.pipeline_file, storage_.pipeline_file_path,
        static_cast<u64>(sizeof(pipeline_storage_file_header) +
-@@ -536,36 +711,50 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+@@ -536,36 +716,50 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
                                  sizeof(pipeline_storage_file_header));
    }
 
@@ -833,7 +838,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
  }
 
  void VulkanPipelineCache::Shutdown() {
-@@ -598,14 +787,21 @@ void VulkanPipelineCache::Shutdown() {
+@@ -598,14 +792,21 @@ void VulkanPipelineCache::Shutdown() {
    const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
    const VkDevice device = vulkan_device->GetDevice();
 
@@ -855,7 +860,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
 
    gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyShaderModule, device,
                                               depth_only_fragment_shader_);
-@@ -659,6 +855,10 @@ VulkanShader* VulkanPipelineCache::LoadShader(xenos::ShaderType shader_type,
+@@ -659,6 +860,10 @@ VulkanShader* VulkanPipelineCache::LoadShader(xenos::ShaderType shader_type,
    }
    auto shader = std::make_unique<VulkanShader>(command_processor_.GetVulkanDevice(), shader_type,
                                                 data_hash, host_address, dword_count);
@@ -866,7 +871,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
    VulkanShader* raw = shader.get();
    shaders_.emplace(data_hash, std::move(shader));
    return raw;
-@@ -763,12 +963,16 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
+@@ -763,12 +968,16 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
                                                    ? DepthStencilMode::kFloat24Rounding
                                                    : DepthStencilMode::kFloat24Truncating;
      } else {
@@ -889,7 +894,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
        }
      }
      // The command processor divides 16-bit fixed colors by 32 under the same condition.
-@@ -846,28 +1050,9 @@ bool VulkanPipelineCache::ConfigurePipeline(
+@@ -846,28 +1055,9 @@ bool VulkanPipelineCache::ConfigurePipeline(
    if (!TranslateShaders(vertex_shader, pixel_shader)) {
      return false;
    }
@@ -921,7 +926,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
 
    PipelineDescription description;
    if (!GetCurrentStateDescription(vertex_shader, pixel_shader, primitive_processing_result,
-@@ -913,9 +1098,10 @@ bool VulkanPipelineCache::ConfigurePipeline(
+@@ -913,9 +1103,10 @@ bool VulkanPipelineCache::ConfigurePipeline(
      }
    }
 
@@ -935,7 +940,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
    u8 async_priority = pipeline_priority::kPriorityLowest;
    if (use_async) {
      u32 bound_rts = pipeline_priority::GetBoundRTMaskFromNormalizedColorMask(normalized_color_mask);
-@@ -931,7 +1117,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
+@@ -931,7 +1122,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
    if (it != pipelines_.end()) {
      REX_PERF_INC("pipeline_cache_hits");
      await_if_queued(it->second);
@@ -944,7 +949,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
      bool pending = it->second.is_placeholder.load(std::memory_order_acquire);
      VkPipeline found_pipeline = it->second.pipeline.load(std::memory_order_acquire);
      if (!pending && found_pipeline == VK_NULL_HANDLE) {
-@@ -953,6 +1139,10 @@ bool VulkanPipelineCache::ConfigurePipeline(
+@@ -953,6 +1144,10 @@ bool VulkanPipelineCache::ConfigurePipeline(
          return false;
        }
        REX_PERF_INC("pipelines_created_on_gpu_thread");
@@ -955,7 +960,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
        found_pipeline = it->second.pipeline.load(std::memory_order_acquire);
      }
      const IPipelineLayoutProvider* found_pipeline_layout =
-@@ -978,7 +1168,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
+@@ -978,7 +1173,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
 
    if (use_async) {
      creation_arguments_real.priority = async_priority;
@@ -964,7 +969,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
      pipeline.second.pipeline_layout.store(creation_arguments_real.pipeline_layout,
                                            std::memory_order_release);
      pipeline.second.is_placeholder.store(true, std::memory_order_release);
-@@ -995,18 +1185,8 @@ bool VulkanPipelineCache::ConfigurePipeline(
+@@ -995,18 +1190,8 @@ bool VulkanPipelineCache::ConfigurePipeline(
      REX_PERF_INC("pipelines_created_on_gpu_thread");
    }
 
@@ -985,7 +990,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
    last_pipeline_ = &pipeline;
    pipeline_out = pipeline.second.pipeline.load(std::memory_order_acquire);
    pipeline_layout_out = pipeline.second.pipeline_layout.load(std::memory_order_acquire);
-@@ -1049,6 +1229,21 @@ void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
+@@ -1049,6 +1234,21 @@ void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
    bool is_placeholder = pipeline->is_placeholder.load(std::memory_order_acquire);
    pipeline_out = pipeline->pipeline.load(std::memory_order_acquire);
    pipeline_layout_out = pipeline->pipeline_layout.load(std::memory_order_acquire);
@@ -1007,7 +1012,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
    if (is_placeholder_out) {
      *is_placeholder_out = is_placeholder;
    }
-@@ -1172,6 +1367,50 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
+@@ -1172,6 +1372,50 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
    if (pixel_shader) {
      description_out.pixel_shader_hash = pixel_shader->GetShader().GetUcodeDataHash();
      description_out.pixel_shader_modification = pixel_shader->GetModification();
@@ -1030,7 +1035,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
 +        flags |= SPIRVShaderTranslator::kTextureNoExponent;
 +      // LC streams mip levels independently on each texture. Reading bias
 +      // from the fetch constant avoids a new pipeline for every combination.
-+      if (!pc_native_draws_ && !binding.lod_bias)
++      if (!dynamic_lod_bias_ && !binding.lod_bias)
 +        flags |= SPIRVShaderTranslator::kTextureNoLODBias;
 +      if (!(binding.dword_0 & fetch::GetTextureCoordinateClampBits(3)))
 +        flags |= SPIRVShaderTranslator::kTextureNoShaderClamp;
@@ -1058,7 +1063,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
      SPIRVShaderTranslator::Modification pixel_shader_modification(
          description_out.pixel_shader_modification);
      description_out.sample_rate_shading = SPIRVShaderTranslator::IsSampleRateShading(
-@@ -1813,6 +2052,17 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
+@@ -1813,6 +2057,17 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
    shader_stage_fragment.module = VK_NULL_HANDLE;
    shader_stage_fragment.pName = "main";
    shader_stage_fragment.pSpecializationInfo = nullptr;
@@ -1076,7 +1081,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
    if (creation_arguments.pixel_shader) {
      REX_ASSERT(creation_arguments.pixel_shader->IsTranslated());
      if (!creation_arguments.pixel_shader->IsValid()) {
-@@ -2177,9 +2427,31 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
+@@ -2177,9 +2432,31 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
 
    const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
    const VkDevice device = vulkan_device->GetDevice();
@@ -1111,7 +1116,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
    if (create_result != VK_SUCCESS) {
      u64 ps_hash = creation_arguments.pixel_shader
                        ? creation_arguments.pixel_shader->GetShader().GetUcodeDataHash()
-@@ -2197,6 +2469,7 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
+@@ -2197,6 +2474,7 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
          creation_arguments.tessellation_patch_control_points, description.render_pass_key.key,
          static_cast<u32>(use_dynamic_rendering));
    }
@@ -1119,7 +1124,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
    creation_arguments.pipeline->second.pipeline.store(pipeline, std::memory_order_release);
    creation_arguments.pipeline->second.pipeline_layout.store(creation_arguments.pipeline_layout,
                                                              std::memory_order_release);
-@@ -2248,51 +2521,8 @@ void VulkanPipelineCache::StorageWriteThread() {
+@@ -2248,51 +2526,8 @@ void VulkanPipelineCache::StorageWriteThread() {
    std::vector<u32> ucode_guest_endian;
    ucode_guest_endian.reserve(0xFFFF);
 
@@ -1173,7 +1178,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
        shader_header.ucode_data_hash = shader->GetUcodeDataHash();
        shader_header.ucode_dword_count = shader->GetUcodeDwordCount();
        shader_header.type = shader->GetType();
-@@ -2306,14 +2536,13 @@ void VulkanPipelineCache::StorageWriteThread() {
+@@ -2306,14 +2541,13 @@ void VulkanPipelineCache::StorageWriteThread() {
          platform::AppendStorageFile(storage_.shader_file, ucode_guest_endian.data(),
                                      shader_header.ucode_dword_count * sizeof(u32));
        }
@@ -1279,7 +1284,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.h b/src/gpu/xenos/vulkan/pipeli
    VulkanCommandProcessor& command_processor_;
    const xenos::RegisterFile& register_file_;
    VulkanRenderTargetCache& render_target_cache_;
-@@ -389,10 +403,24 @@ class VulkanPipelineCache {
+@@ -389,10 +403,25 @@ class VulkanPipelineCache {
    std::unordered_map<PipelineDescription, Pipeline, PipelineDescription::Hasher> pipelines_;
 
    const std::pair<const PipelineDescription, Pipeline>* last_pipeline_ = nullptr;
@@ -1287,6 +1292,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.h b/src/gpu/xenos/vulkan/pipeli
 +  std::vector<const std::pair<const PipelineDescription, Pipeline>*> pending_recordings_;
 +  void RecordReadyPipelines();
 +  bool pc_native_draws_ = false;
++  bool dynamic_lod_bias_ = false;
 +  bool binds_pending_ = false;
    void StorageWriteThread();
    gpu::ShaderStorage<Shader, PipelineStoredDescription> storage_;
