@@ -813,7 +813,24 @@ diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp b/src/gpu/
 diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator_alu.cpp b/src/gpu/xenos/pipeline/shader/spirv_translator_alu.cpp
 --- a/src/gpu/xenos/pipeline/shader/spirv_translator_alu.cpp
 +++ b/src/gpu/xenos/pipeline/shader/spirv_translator_alu.cpp
-@@ -135,7 +135,7 @@ spv::Id SPIRVShaderTranslator::ALUCompare(spv::Op op, spv::Id a, spv::Id b) {
+@@ -18,12 +18,13 @@
+
+ #include <SPIRV/GLSL.std.450.h>
+
+-#include <rex/assert.h>
+-#include "xenos/shader/alu_flush_code.h"
+-#include "xenos/shader/alu_precision_code.h"
+ #include "gpu/xenos/pipeline/shader/spirv_alu_code_emitter.h"
+ #include "gpu/xenos/pipeline/shader/spirv_translator.h"
++#include "xenos/shader/alu_flush_code.h"
++#include "xenos/shader/alu_precision_code.h"
++#include <rex/assert.h>
+ #include <rex/bit.h>
++#include <rex/gpu/lc_color_grading.h>
+
+ namespace rex::gpu {
+
+@@ -135,7 +136,7 @@ spv::Id SPIRVShaderTranslator::ALUCompare(spv::Op op, spv::Id a, spv::Id b) {
 
  void SPIRVShaderTranslator::KillPixel(spv::Id condition,
                                        u8 memexport_em_potentially_written_before) {
@@ -822,6 +839,24 @@ diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator_alu.cpp b/src/gpu/xe
      return;
    }
    SPIRVBuilder::IfBuilder kill_if(condition, spv::SelectionControlMask::MaskNone, *builder_);
+@@ -501,6 +502,17 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
+       if (instr.vector_opcode != xenos::ucode::AluVectorOpcode::kTrunc) {
+         operand = ALUFlushCompareOperand(operand);
+       }
++      if (instr.vector_opcode == xenos::ucode::AluVectorOpcode::kFrc) {
++        if (const float bias =
++                LCColorGradingBias(GetCurrentShader().GetUcodeDataHash(), draw_resolution_scale_x_,
++                                   used_result_components)) {
++          const spv::Id shift = builder_->makeFloatConstant(bias);
++          return ALUSubtract(builder_->CreateUnaryBuiltinCall(result_type, ext_inst_glsl_std_450_,
++                                                              GLSLstd450Fract,
++                                                              ALUAdd(operand, shift)),
++                             shift);
++        }
++      }
+       return builder_->CreateUnaryBuiltinCall(result_type, ext_inst_glsl_std_450_,
+                                               GetVectorBuiltin(instr.vector_opcode), operand);
+     }
 diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator_rb.cpp b/src/gpu/xenos/pipeline/shader/spirv_translator_rb.cpp
 --- a/src/gpu/xenos/pipeline/shader/spirv_translator_rb.cpp
 +++ b/src/gpu/xenos/pipeline/shader/spirv_translator_rb.cpp

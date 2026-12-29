@@ -81,9 +81,8 @@ mailbox support may limit presentation to the display refresh rate.
 The saved profile stays unchanged. Use the normal launcher to return to
 the default settings. The in-game frame cap is inactive during an uncapped run.
 
-The 1440p and 4K presets use the game's texture filtering settings. The 4K
-preset also disables film grain because it adds bright red speckles to dark
-shadows at 3× scale. Append `-- --lollipop.film_grain=true` to re-enable it.
+The 1440p and 4K presets use the game's texture filtering and film grain
+settings. Append `-- --lollipop.film_grain=false` to disable grain for one run.
 New shader combinations can stall on the first run. For repeat measurements,
 use the same cache and compare the same camera angle in gameplay.
 

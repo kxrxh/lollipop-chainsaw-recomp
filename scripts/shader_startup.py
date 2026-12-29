@@ -1,5 +1,6 @@
 """Check cold and warm shader preparation in a new cache and save directory."""
 
+import csv
 import re
 import struct
 
@@ -55,18 +56,37 @@ def verify_d3d12_recording(data, api, preparation_log=None):
             raise RuntimeError(f"Shader preparation did not match saved pipelines. Expected '{expected}'.")
 
 
+def verify_vulkan_workers(trace):
+    # A cold run must queue work and still present complete frames.
+    misses, immediate = 0, 0
+    with trace.open(newline="") as stream:
+        for row in csv.DictReader(stream):
+            if int(row["async_placeholder_draws_skipped"]) or int(row["frames_skipped_incomplete"]):
+                raise RuntimeError(f"Vulkan skipped work on frame {row['frame_index']}. See {trace}")
+            misses += int(row["pipeline_cache_misses"])
+            immediate += int(row["pipelines_created_on_gpu_thread"])
+    if misses <= immediate:
+        raise RuntimeError(f"No Vulkan pipelines reached the creation workers. See {trace}")
+
+
 def check_renderer_switch(args, root):
     cache = root / "cache"
     shareable = cache / "shaders/shareable"
     rtv = shareable / "565707D0.rtv.d3d12.xpso"
     library = cache / "shaders/disc-library.xsh"
-    for name in ("rtv", "vulkan", "rtv-return", "vulkan-repair", "rtv-retry"):
+    trace = root / "vulkan-workers.csv"
+    for name in ("rtv", "vulkan-workers", "vulkan", "rtv-return", "vulkan-repair", "rtv-retry"):
         vulkan = name.startswith("vulkan")
+        workers = name == "vulkan-workers"
+        asynchronous = "false" if workers else "true"
         log, progress, control = root / f"{name}.log", root / f"{name}.txt", root / name
         flags = [f"--log.file_name={log}", f"--lollipop.shader_progress={progress}",
                  f"--lollipop.test_directory={control}", "--gpu.xenos.store_shaders=true",
                  "--lollipop.window_hidden=true", "--ui.fullscreen=false", "--apu.mute=true",
-                 "--gpu.xenos.async_shader_compilation=true"]
+                 f"--gpu.xenos.async_shader_compilation={asynchronous}"]
+        if workers:
+            flags.extend(["--gpu.vulkan.native_draws=true", "--gpu.vulkan.pipeline_creation_threads=2",
+                          f"--perf.counters_csv={trace}"])
         if vulkan:
             flags.append("--gpu.driver=vulkan")
         else:
@@ -89,8 +109,11 @@ def check_renderer_switch(args, root):
                     raise
 
             game.wait(captured, 600, "Renderer did not reach a frame", interval=0.25)
-            if game.command("get gpu.xenos.async_shader_compilation") != "ok true":
-                raise RuntimeError("Asynchronous compilation was not enabled.")
+            if game.command("get gpu.xenos.async_shader_compilation") != f"ok {asynchronous}":
+                raise RuntimeError(f"Unexpected shader compilation setting for {name}.")
+            if workers:
+                # The first frame can contain just one synchronous transfer.
+                game.log_contains("LC native Vulkan color draws: 1", 60)
             if not vulkan and game.command("get gpu.d3d12.bindless") != "ok true":
                 raise RuntimeError("D3D12 bindless rendering was not enabled.")
             game.command("quit")
@@ -100,7 +123,8 @@ def check_renderer_switch(args, root):
             if not re.fullmatch(r"([1-9]\d*) \1 0 Complete", status):
                 raise RuntimeError(f"Vulkan preparation failed. See {log}")
             verify_vulkan_library(cache, int(status.split()[0]))
-            if name == "vulkan":
+            if workers:
+                verify_vulkan_workers(trace)
                 original = library.read_bytes()
             elif library.read_bytes() != original:
                 raise RuntimeError("A changed disc shader library was not rebuilt.")

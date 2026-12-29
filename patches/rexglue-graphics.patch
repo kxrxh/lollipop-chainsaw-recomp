@@ -612,3 +612,62 @@ diff --git a/src/gpu/xenos/xenos_settings.h b/src/gpu/xenos/xenos_settings.h
    REX_SETTING(bool, store_shaders, true,
                "Keep compiled shaders on disk and load them on later runs to avoid stutter");
    REX_SETTING(bool, mrt_edram_used_range_clamp_to_min, true,
+diff --git a/src/gpu/xenos/pipeline/shader/dxbc_translator_alu.cpp b/src/gpu/xenos/pipeline/shader/dxbc_translator_alu.cpp
+--- a/src/gpu/xenos/pipeline/shader/dxbc_translator_alu.cpp
++++ b/src/gpu/xenos/pipeline/shader/dxbc_translator_alu.cpp
+@@ -15,12 +15,13 @@
+ #include <span>
+ #include <utility>
+
+-#include <rex/assert.h>
+-#include "xenos/shader/alu_flush_code.h"
+-#include "xenos/shader/alu_precision_code.h"
+ #include "gpu/xenos/pipeline/shader/dxbc_alu_code_emitter.h"
+ #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
++#include "xenos/shader/alu_flush_code.h"
++#include "xenos/shader/alu_precision_code.h"
++#include <rex/assert.h>
+ #include <rex/bit.h>
++#include <rex/gpu/lc_color_grading.h>
+
+ namespace rex::gpu {
+ using namespace xenos::ucode;
+@@ -197,7 +198,16 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
+
+     case AluVectorOpcode::kFrc: {
+       ALUCodeEmitter emitter(*this, used_result_components);
+-      a_.OpFrc(per_component_dest, ALUFlushCompareOperand(emitter, operands[0]));
++      const auto input = ALUFlushCompareOperand(emitter, operands[0]);
++      if (const float bias = LCColorGradingBias(GetCurrentShader().GetUcodeDataHash(),
++                                                draw_resolution_scale_x_, used_result_components)) {
++        const auto shifted = dxbc::Src::R(system_temp_result_);
++        a_.OpAdd(per_component_dest, input, dxbc::Src::LF(bias));
++        a_.OpFrc(per_component_dest, shifted);
++        a_.OpAdd(per_component_dest, shifted, dxbc::Src::LF(-bias));
++      } else {
++        a_.OpFrc(per_component_dest, input);
++      }
+     } break;
+     case AluVectorOpcode::kTrunc:
+       a_.OpRoundZ(per_component_dest, operands[0]);
+diff --git a/include/rex/gpu/lc_color_grading.h b/include/rex/gpu/lc_color_grading.h
+new file mode 100644
+--- /dev/null
++++ b/include/rex/gpu/lc_color_grading.h
+@@ -0,0 +1,16 @@
++#pragma once
++
++#include <cstdint>
++
++namespace rex::gpu {
++
++// LC packs 16 slices of its color grading LUT side by side. Its only FRC
++// extracts red from the horizontal coordinate, and the difference gives the
++// blue slice. On a scaled surface the first sample may be just below zero.
++// Move the wrap half a texel to the left, then remove the bias to keep
++// the original values at texel centers and the correct blue slice.
++inline constexpr float LCColorGradingBias(uint64_t hash, uint32_t scale_x, uint32_t mask) {
++  return hash == 0xDCD7AE521A3139AEull && scale_x > 1 && mask == 0b1000 ? 0.5f / 16.0f : 0.0f;
++}
++
++} // namespace rex::gpu

@@ -72,9 +72,6 @@ def launch_arguments(game, user, cache, arguments, precompile=False, *, fast_vul
             defaults["ui.window_height"] = 720 * scale
             # Use the material's sampler instead of forcing 16x filtering.
             defaults["gpu.anisotropic_override"] = -1
-            if scale == 3:
-                # The guest's grain pass adds red speckling to dark areas at 3x.
-                defaults["lollipop.film_grain"] = "false"
     elif WINDOWS:
         defaults["gpu.d3d12.pipeline_creation_threads"] = 4
         defaults["gpu.d3d12.render_target_path"] = "rov"

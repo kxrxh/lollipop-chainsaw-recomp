@@ -25,7 +25,7 @@ These checks isolate saves, caches and captures under `out/`.
 | Command | Coverage |
 | --- | --- |
 | `python tools.py test-shaders` | Cold and warm shader caches |
-| `python tools.py test-shaders --switch-backends` | Windows RTV and Vulkan replay, asynchronous compilation and disc cache repair |
+| `python tools.py test-shaders --switch-backends` | Windows RTV and Vulkan replay, parallel pipeline creation, asynchronous compilation and disc cache repair |
 | `python tools.py test-settings` | Windows D3D12 display changes, effects, render-scale rollback and [FPS limits](../scripts/live_settings.py) |
 
 To test with a copy of existing saves, add `--save-directory user` to `test-settings`.
@@ -190,8 +190,12 @@ Vulkan specializes sign, format and sampling operations for pixel textures
 For flat 2D textures with only level zero, the shader can omit gradients
 when every sampler on that slot uses equal minification and magnification
 filters and no anisotropy. Exponent, coordinate clamp and LOD bias each
-have a separate check. A pipeline storage version change invalidates old
-records automatically. Allow for compilation on the first launch.
+have a separate check. With native draws on Windows, the shader reads
+LOD bias from each texture's fetch constant. Streaming mip levels can then
+change bias without compiling a pipeline for each combination. The loader
+validates old records and merges variants that differ only in this flag
+in memory. Other sampling and conversion flags still distinguish pipelines.
+Allow for compilation on the first launch or after a storage version change.
 Early depth testing can also apply when guest boolean 128 is clear, every
 discard is guarded by that condition and neither the shader exports nor
 the coverage state require late tests. Validate dumped SPIR-V with the
@@ -201,6 +205,19 @@ For diagnostic runs, `--lollipop.screen_percentage=50` requests UE3's
 scene upscaler at half width and height. The HUD keeps its original size.
 The default of 100 leaves the guest settings alone. Smaller rectangles can
 show bands and incorrect colors on Adreno, so use 100 for visual checks.
+
+### Color grading at higher resolutions
+
+LC generates a 16-slice color lookup table in a horizontal strip.
+The red coordinate starts at zero in each slice. At higher resolutions a
+sample just before that position can wrap to full red and select the
+previous blue slice. Both shader translators shift the wrap by half a
+lookup texel for this shader and undo the shift after taking the fraction.
+The original 1× path stays unchanged.
+
+Check the overturned car at the prologue barricade and the shadows during
+a zombie grab. At 3×, test with film grain both on and off. The shadows
+should stay dark and hit flashes and blood should keep their original colors.
 
 ### Shared Vulkan rendering
 
@@ -222,15 +239,28 @@ with the SDK's host shader compiler. Test the switches independently.
   temporary buffer. It defaults on for Android and off for PC.
   Set both switches to `false` for the SDK baseline.
 
-With native render targets enabled, LC can clear just the stencil aspect
-of a 1280×720 depth buffer. The original 640×360 four-sample surface maps
-to the same memory. A constant stencil value covers all samples, so the
-renderer can keep the original depth image and avoid two conversions.
-This requires a full rectangle, a matching depth format, one owner for
-all affected tiles and a full stencil write mask. Other draws use the
-regular ownership and transfer code. Fullscreen color draws can also
-skip copying pixels that two triangles provably overwrite. Verify both
-paths with the school gate shadows, the crowd, HUD and video playback.
+On Windows, native draws can compile independent pipelines on the Vulkan
+workers while the command processor records the rest of the submission.
+With asynchronous shader compilation disabled, the submission waits for
+those pipelines before binding them. Draws with export or transfer
+dependencies still compile immediately. Set `gpu.vulkan.pipeline_creation_threads=0`
+to check the serial path. Use a fresh cache when comparing first-use stalls.
+On the synchronous path, both `async_placeholder_draws_skipped` and
+`frames_skipped_incomplete` should remain zero.
+
+LC clears the scene and shadow buffers through four-sample surfaces.
+Each pixel covers a 2×2 block of the single-sample depth image. With
+native render targets enabled, a constant stencil clear can go directly
+to that image when the renderer proves exact rectangle coverage, a full
+write mask and one matching owner for all affected tiles. Depth stays
+intact unless the draw also unconditionally writes zero depth with an
+identity Z transform and no depth bias. Other draws use the regular
+ownership and transfer code.
+
+The renderer can skip copies under fully overwritten rectangles and
+fullscreen color quads. On devices with depth clamping, a rectangle
+whose depth falls just below zero can still cover all its pixels.
+Verify the school gate shadows, the crowd, HUD and video playback.
 
 Direct resolves require dynamic rendering, one attachment owning the whole
 source and an exact match for a previously sampled texture. The front
@@ -238,12 +268,29 @@ buffer and HDR passes support uniform 1×, 2× and 3× scales. At 2× and 3×,
 full-frame RGBA8, RGB10 and floating-point depth copies can also resolve
 directly. The RGB10 pass preserves the bit pattern of the scene's 7e3
 colors. The depth pass keeps stencil in the backing buffer and samples the
-quantized depth. Partial color copies still take the SDK path.
+quantized depth. A full-width RGBA8 or RGB10 copy starting at the origin
+and ending on a tile row can reuse the same pass. The shader reads the
+remaining rows from the tiled buffer without overwriting them.
+
+For LC's 640×360 post-processing target at 2× and 3×, a single draw
+converts signed fixed-point pixels into the sampled image and writes
+the tiled copy. The expanded view samples reduced-precision values
+while the tiled copy keeps the original half-float bits. The normalized
+view uses an exponent bias of −5. Other combinations and devices
+without an unsigned integer view use the regular conversion path.
+
+Scaled texture loads can draw directly into the sampled image for
+RGBA16_EXPAND and for RGBA8 with gamma on RGB only. Check both the
+brightness of the scene and the colors and transparency of the HUD.
 
 At higher scales, each tiled 16-byte run expands in column-major order in
 the scaled resolve buffer. The draw scale is a shader specialization constant.
-The pass writes both the Vulkan image and its tiled copy so other views and
-partial resolves see the same data. The first use and unsupported layouts
+The pass produces both the Vulkan image and its tiled copy so other views and
+partial resolves see the same data. For consecutive full HDR resolves to the
+same scaled range in one command buffer, only the last needs to write the
+tiled copy. Any intervening access to the scaled buffer keeps the earlier
+write. Both sampled images are always rendered.
+The first use and unsupported layouts
 use the SDK resolve path. Keep eligible repeat writes to the HDR texture on
 the native path. Switching back to a generic resolve mid-frame produced a
 yellow-green cast at the school gate on Adreno 740. Check the prologue bike

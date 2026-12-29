@@ -174,7 +174,7 @@ class ToolingTest(unittest.TestCase):
                 self.assertIn(f"--ui.window_width={width}", args)
                 self.assertIn(f"--ui.window_height={height}", args)
                 self.assertIn("--gpu.anisotropic_override=-1", args)
-                self.assertEqual("--lollipop.film_grain=false" in args, scale == 3)
+                self.assertFalse(any(arg.startswith("--lollipop.film_grain=") for arg in args))
         overrides = ["--lollipop_film_grain=true", "--anisotropic_override=5"]
         args = run_game.launch_arguments(self.root, self.root / "user", self.root / "cache",
                                          overrides, fast_vulkan="4k")
@@ -209,6 +209,17 @@ class ToolingTest(unittest.TestCase):
                 run_game.main(parser.parse_args(["--build-directory", str(build)]))
             self.assertTrue((self.root / "logs").is_dir())
             self.assertIn(f"--log.file_name={self.root.resolve() / 'logs/lollipop.log'}", run.call_args.args[0])
+
+    def test_vulkan_workers_require_queued_work_and_complete_frames(self):
+        trace = self.root / "vulkan-workers.csv"
+        header = ("frame_index,pipeline_cache_misses,pipelines_created_on_gpu_thread,"
+                  "async_placeholder_draws_skipped,frames_skipped_incomplete\n")
+        trace.write_text(header + "0,1,1,0,0\n1,3,1,0,0\n")
+        shader_startup.verify_vulkan_workers(trace)
+        for row in ("", "1,2,2,0,0", "1,2,1,1,0", "1,2,1,0,1"):
+            trace.write_text(header + row)
+            with self.subTest(row=row), self.assertRaises(RuntimeError):
+                shader_startup.verify_vulkan_workers(trace)
 
     def test_d3d12_recordings_require_current_complete_unique_records(self):
         header = b"XEPSDXRO\xd0\x4c\x24\x44"
