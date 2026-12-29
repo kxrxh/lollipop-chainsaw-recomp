@@ -1,0 +1,79 @@
+diff --git a/include/rex/gpu/lc_color_grading.h b/include/rex/gpu/lc_color_grading.h
+new file mode 100644
+--- /dev/null
++++ b/include/rex/gpu/lc_color_grading.h
+@@ -0,0 +1,16 @@
++#pragma once
++
++#include <cstdint>
++
++namespace rex::gpu {
++
++// LC packs 16 slices of its color grading LUT side by side. Its only FRC
++// extracts red from the horizontal coordinate, and the difference gives the
++// blue slice. On a scaled surface the first sample may be just below zero.
++// Move the wrap half a texel to the left, then remove the bias to keep
++// the original values at texel centers and the correct blue slice.
++inline constexpr float LCColorGradingBias(uint64_t hash, uint32_t scale_x, uint32_t mask) {
++  return hash == 0xDCD7AE521A3139AEull && scale_x > 1 && mask == 0b1000 ? 0.5f / 16.0f : 0.0f;
++}
++
++} // namespace rex::gpu
+diff --git a/src/gpu/xenos/pipeline/shader/dxbc_translator_alu.cpp b/src/gpu/xenos/pipeline/shader/dxbc_translator_alu.cpp
+--- a/src/gpu/xenos/pipeline/shader/dxbc_translator_alu.cpp
++++ b/src/gpu/xenos/pipeline/shader/dxbc_translator_alu.cpp
+@@ -21,6 +21,7 @@
+ #include "gpu/xenos/pipeline/shader/dxbc_alu_code_emitter.h"
+ #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
+ #include <rex/bit.h>
++#include <rex/gpu/lc_color_grading.h>
+
+ namespace rex::gpu {
+ using namespace xenos::ucode;
+@@ -197,7 +198,16 @@ void DXBCShaderTranslator::ProcessVectorAluOperation(const ParsedALUInstruction&
+
+     case AluVectorOpcode::kFrc: {
+       ALUCodeEmitter emitter(*this, used_result_components);
+-      a_.OpFrc(per_component_dest, ALUFlushCompareOperand(emitter, operands[0]));
++      const auto input = ALUFlushCompareOperand(emitter, operands[0]);
++      if (const float bias = LCColorGradingBias(GetCurrentShader().GetUcodeDataHash(),
++                                                draw_resolution_scale_x_, used_result_components)) {
++        const auto shifted = dxbc::Src::R(system_temp_result_);
++        a_.OpAdd(per_component_dest, input, dxbc::Src::LF(bias));
++        a_.OpFrc(per_component_dest, shifted);
++        a_.OpAdd(per_component_dest, shifted, dxbc::Src::LF(-bias));
++      } else {
++        a_.OpFrc(per_component_dest, input);
++      }
+     } break;
+     case AluVectorOpcode::kTrunc:
+       a_.OpRoundZ(per_component_dest, operands[0]);
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator_alu.cpp b/src/gpu/xenos/pipeline/shader/spirv_translator_alu.cpp
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator_alu.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator_alu.cpp
+@@ -24,6 +24,7 @@
+ #include "gpu/xenos/pipeline/shader/spirv_alu_code_emitter.h"
+ #include "gpu/xenos/pipeline/shader/spirv_translator.h"
+ #include <rex/bit.h>
++#include <rex/gpu/lc_color_grading.h>
+
+ namespace rex::gpu {
+
+@@ -501,6 +502,17 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
+       if (instr.vector_opcode != xenos::ucode::AluVectorOpcode::kTrunc) {
+         operand = ALUFlushCompareOperand(operand);
+       }
++      if (instr.vector_opcode == xenos::ucode::AluVectorOpcode::kFrc) {
++        if (const float bias =
++                LCColorGradingBias(GetCurrentShader().GetUcodeDataHash(), draw_resolution_scale_x_,
++                                   used_result_components)) {
++          const spv::Id shift = builder_->makeFloatConstant(bias);
++          return ALUSubtract(builder_->CreateUnaryBuiltinCall(result_type, ext_inst_glsl_std_450_,
++                                                              GLSLstd450Fract,
++                                                              ALUAdd(operand, shift)),
++                             shift);
++        }
++      }
+       return builder_->CreateUnaryBuiltinCall(result_type, ext_inst_glsl_std_450_,
+                                               GetVectorBuiltin(instr.vector_opcode), operand);
+     }

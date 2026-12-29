@@ -30,6 +30,20 @@ These checks isolate saves, caches and captures under `out/`.
 
 To test with a copy of existing saves, add `--save-directory user` to `test-settings`.
 
+### Color grading at higher resolutions
+
+The game packs 16 slices of its color lookup table into a horizontal strip.
+At higher render scales, the first sample in a slice can fall just before
+its left edge. This wraps dark reds to full intensity and selects the
+previous blue slice. On D3D12 and Vulkan, the shader translators move the
+wrap point left by half a lookup texel for this shader and subtract the
+offset after taking the fractional part. The 1× path stays unchanged.
+
+Check the shadows around the overturned car at the prologue barricade and
+during a zombie grab. Switch from 2× to 3× and back with character shadows
+at 1024. At 3×, check with film grain on and off. Shadows should stay dark
+and hit flashes and blood should keep their original colors.
+
 ### Reading performance logs
 
 Check `Video settings at launch` and any later changes to `Frame output`.

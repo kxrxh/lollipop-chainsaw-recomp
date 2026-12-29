@@ -16,7 +16,8 @@
     "rexglue-gpu-lifetime.patch",
     "rexglue-shader-storage.patch",
     "rexglue-recovery.patch",
-    "rexglue-latency.patch"
+    "rexglue-latency.patch",
+    "rexglue-color-grading.patch"
   ],
   "windows": {
     "runtime": [

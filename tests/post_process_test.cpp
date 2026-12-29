@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <iostream>
+#include <rex/gpu/lc_color_grading.h>
 #include <rex/memory.h>
 #include <stdexcept>
 
@@ -18,6 +20,27 @@ int main() try {
     if (!value)
       throw std::runtime_error(message);
   };
+
+  // LC writes its 16 color lookup slices into one horizontal strip.
+  constexpr uint64_t grading = 0xDCD7AE521A3139AEull;
+  using rex::gpu::LCColorGradingBias;
+  check(!LCColorGradingBias(grading, 1, 8) && !LCColorGradingBias(grading, 3, 1) &&
+            !LCColorGradingBias(grading ^ 1, 3, 8),
+        "Preserve unscaled and unrelated fractional instructions");
+  for (uint32_t scale = 2; scale <= 7; ++scale) {
+    const float bias = LCColorGradingBias(grading, scale, 8);
+    for (int slice = 0; slice < 16; ++slice) {
+      for (uint32_t sample = 0; sample < 16 * scale; ++sample) {
+        const float red = ((sample + 0.5f) / scale - 0.5f) / 16.0f;
+        // Interpolation can land just below a whole slice at the black end.
+        const float x = std::nextafter(slice + red, -1.0f);
+        const float shifted = x + bias;
+        const float fraction = (shifted - std::floor(shifted)) - bias;
+        check(std::abs(fraction - red) < 0.00001f, "Dark red must not wrap to full intensity");
+        check(std::abs(x - fraction - slice) < 0.00001f, "Preserve the blue slice index");
+      }
+    }
+  }
 
   memory.fill(0x55);
   auto expected = memory;
